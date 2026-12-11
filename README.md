@@ -11,31 +11,39 @@ conversions, weather, web search, AI chat and custom scripts) in about
 
 ## Status
 
-Early prototype, built to measure memory before the real build order. It
-has:
+Early, but usable for apps, files and clipboard history:
 
-- a daemon that keeps the window between uses, and a client that starts it
-  when needed and talks to it over `$XDG_RUNTIME_DIR/rn.sock`
-- a layer-shell window with compact mode: the field alone until you type
-- applications from desktop entries, ranked by fuzzy score, with their
-  actions, launched detached
-- views and prefixes: root search and `a:` for applications; `:` lists them
-- `rn mem`, the daemon's memory split into anonymous and file-backed
+- **Apps** from desktop entries, with their actions, launched detached.
+- **Files**: `rn index` walks your home at idle priority (honouring
+  `.gitignore` and skipping caches, `node_modules`, `target` and the like)
+  into a flat list of paths; the daemon maps it and searches it on every
+  core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
+- **Clipboard history**: text, links, file copies and images, kept in
+  SQLite with thumbnails for images. Password-manager copies are skipped.
+  A split view lists the history beside a preview of the selected entry and
+  its details.
+- **Ranking** by match, then by how often and how lately you picked
+  something here, and for files when they were last edited and created. A
+  better match still wins; among close ones, what you use wins.
+- **Debounced search**: file queries wait 80 ms for the next key, and a newer
+  key cancels an older search.
+- **Compact mode**: the field alone until you type.
 
-Measured on cairo: about 40 MB PSS at start, 60-70 MB after use, flat over
-repeated show and hide.
+Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
+and hide; showing the window or typing a key takes about 1 ms end to end.
 
-Everything else is planned in [DESIGN.md](DESIGN.md), with the build order
-at its end.
+The rest (calculator, scripts, web search, AI, the API) is planned in
+[DESIGN.md](DESIGN.md), with the build order at its end.
 
 ## Building
 
-Needs Rust 1.88 or later, GTK 4.12 or later and `gtk4-layer-shell` (on Arch:
-`pacman -S gtk4 gtk4-layer-shell`).
+Needs Rust 1.88 or later, GTK 4.12 or later and `gtk4-layer-shell`, plus
+`wl-clipboard` for the clipboard history and `xdg-open` to open files (on
+Arch: `pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`).
 
 ```sh
-make                  # release build: target/release/rn
-make install          # to ~/.local/bin; PREFIX=/usr/local, DESTDIR as usual
+make                  # release build: target/release/rn and rn-daemon
+make install          # both to ~/.local/bin; PREFIX=/usr/local, DESTDIR as usual
 make test lint        # tests, rustfmt and clippy
 ```
 
@@ -46,22 +54,93 @@ the new one.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle apps        # show or hide it on a view
-rn open apps fire     # show a view with a query typed
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard
+rn open files notes   # show a view with a query typed
+rn index              # rebuild the file index now
+rn rows               # what the window lists
 rn mem                # the daemon's memory
 rn quit               # stop the daemon
 ```
 
-In sway:
+In sway, starting the daemon with the session so the first key press is
+instant:
 
 ```
+exec rn daemon
 bindsym $mod+d exec rn toggle
 bindsym $mod+Shift+d exec rn toggle apps
+bindsym $mod+v exec rn toggle clipboard
 ```
 
-Keys in the window: type to filter, Up and Down (or Ctrl+J and Ctrl+K) to
-move, Return to launch, Backspace on an empty field to leave a view, Escape
-to hide.
+### Views
+
+| Prefix | View | Lists |
+|---|---|---|
+| | root | apps whose name matches, then files (from 2 characters), then other apps |
+| `a:` | Applications | apps; all of them, most used first, before you type |
+| `f:` | Files | files and directories |
+| `c:` | Clipboard | the history, newest first, with a preview |
+| `:` | | the views |
+
+Type a prefix in root to switch, Backspace on an empty field to go back.
+
+### Keys
+
+| Key | Does |
+|---|---|
+| Up, Down, Ctrl+J, Ctrl+K | move |
+| Return | launch, open, or copy back the clipboard entry |
+| Ctrl+Return | open a file's folder |
+| Ctrl+Shift+C | copy a file's path |
+| Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
+| Delete | remove a clipboard entry (with the cursor at the end of the field) |
+| Escape | hide |
+
+### Config
+
+`~/.config/rn/config.toml`, every key optional:
+
+```toml
+[files]
+dirs = ["~"]               # directories to index
+exclude = ["Library"]      # names or paths to skip, besides the built-in list
+rescan_minutes = 30
+
+[clipboard]
+enabled = true
+max_entries = 2000         # oldest unpinned entries go past either limit; 0: none
+max_total = "200MB"
+```
+
+Data lives in `~/.cache/rn/files.idx` (the index), `~/.local/share/rn/`
+(clipboard history and the use counts behind the ranking).
+
+## Testing
+
+```sh
+make test             # unit tests and end-to-end tests in a headless sway
+make perf             # speed and memory against their budgets (release build)
+make fuzz             # every fuzz target for FUZZ_TIME seconds (nightly, cargo-fuzz)
+```
+
+The end-to-end tests run the real daemon in a private headless sway, with
+its own home, clipboard and data directories: they never show a window on
+your screen or touch your clipboard. They are skipped when sway is not
+installed.
+
+Each performance budget is about three times what was measured when it was
+set:
+
+| Check | Measured | Budget |
+|---|---|---|
+| Show or hide, client included | 1.1 ms | 10 ms |
+| A key typed in root or apps | 1.2 ms | 10 ms |
+| A key typed in a 2000-entry clipboard history | 1.3 ms | 10 ms |
+| File search, 1M paths | 10 ms | 30 ms |
+| Recording a copy | 0.6 ms | 2 ms |
+| Cold start to shown | 70 ms | 300 ms |
+| Memory with apps shown | 58 MB | 120 MB |
+| Memory growth over 40 show and hide cycles | 0 MB | 4 MB |
 
 ## License
 
