@@ -20,6 +20,8 @@ pub enum Icon {
     Name(String),
     /// An image file, as some desktop entries give.
     Path(String),
+    /// A file or directory found by search: its type's icon.
+    File { path: String, is_dir: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,8 @@ pub enum Action {
     Launch(usize),
     /// Switches to `VIEWS[i]`.
     OpenView(usize),
+    /// Opens a file or directory.
+    OpenPath(String),
 }
 
 #[derive(Debug, Clone)]
@@ -235,6 +239,11 @@ impl RowList {
                     })
                     .clone();
                 image.set_paintable(Some(&paintable));
+            }
+            Icon::File { is_dir: true, .. } => image.set_icon_name(Some("folder")),
+            Icon::File { path, .. } => {
+                let (content_type, _) = gio::content_type_guess(Some(path.as_str()), None);
+                image.set_from_gicon(&gio::content_type_get_icon(&content_type));
             }
         }
     }

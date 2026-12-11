@@ -1,0 +1,98 @@
+//! File search off the main thread. A query waits `DEBOUNCE` for the next
+//! key before it runs, so typing a word costs one search rather than one
+//! per letter; a newer query cancels an older one waiting or running.
+//! Results come back to the main loop over a channel.
+
+use gtk4::glib;
+use rn::files::{self, Candidate, FileIndex};
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+/// How long a file query waits for the next key.
+pub const DEBOUNCE: Duration = Duration::from_millis(80);
+
+pub struct Found {
+    pub generation: u64,
+    pub query: String,
+    pub candidates: Vec<Candidate>,
+}
+
+pub struct FileSearch {
+    path: PathBuf,
+    index: RefCell<Arc<FileIndex>>,
+    stamp: Cell<Option<SystemTime>>,
+    /// The newest query's generation: a search for an older one stops.
+    current: Arc<AtomicU64>,
+    waiting: Rc<RefCell<Option<glib::SourceId>>>,
+    found: async_channel::Sender<Found>,
+}
+
+impl FileSearch {
+    pub fn new(path: PathBuf) -> (Self, async_channel::Receiver<Found>) {
+        let (found, receiver) = async_channel::unbounded();
+        let search = Self {
+            index: RefCell::new(Arc::new(FileIndex::open(&path))),
+            stamp: Cell::new(modified(&path)),
+            path,
+            current: Arc::default(),
+            waiting: Rc::default(),
+            found,
+        };
+        (search, receiver)
+    }
+
+    /// Maps the index again when the file was replaced since.
+    pub fn reload_if_changed(&self) {
+        let stamp = modified(&self.path);
+        if stamp != self.stamp.get() {
+            self.stamp.set(stamp);
+            *self.index.borrow_mut() = Arc::new(FileIndex::open(&self.path));
+        }
+    }
+
+    /// Searches for `query` after the debounce, keeping the best `limit`
+    /// candidates by match; anything older is cancelled.
+    pub fn request(&self, generation: u64, query: String, limit: usize) {
+        self.cancel(generation);
+        let index = self.index.borrow().clone();
+        let (current, found, waiting) = (
+            self.current.clone(),
+            self.found.clone(),
+            self.waiting.clone(),
+        );
+        let source = glib::timeout_add_local_once(DEBOUNCE, move || {
+            waiting.borrow_mut().take();
+            std::thread::spawn(move || {
+                let stale = || current.load(Ordering::Relaxed) != generation;
+                let Some(hits) = index.search(&query, limit, &stale) else {
+                    return;
+                };
+                let candidates = files::with_times(hits);
+                if !stale() {
+                    let _ = found.send_blocking(Found {
+                        generation,
+                        query,
+                        candidates,
+                    });
+                }
+            });
+        });
+        *self.waiting.borrow_mut() = Some(source);
+    }
+
+    /// Drops any query waiting or running; `generation` is the newest.
+    pub fn cancel(&self, generation: u64) {
+        self.current.store(generation, Ordering::Relaxed);
+        if let Some(source) = self.waiting.borrow_mut().take() {
+            source.remove();
+        }
+    }
+}
+
+fn modified(path: &std::path::Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}

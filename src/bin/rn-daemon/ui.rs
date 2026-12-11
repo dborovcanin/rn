@@ -4,6 +4,7 @@
 
 use crate::daemon;
 use crate::rows::{Action, Icon, Row, RowList};
+use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -23,6 +24,16 @@ const BODY_HEIGHT: i32 = HEIGHT - 76;
 const ICON_THEME: &str = "Papirus-Dark";
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
+/// In root: up to this many apps whose name matches first, then the files,
+/// then the other apps.
+const ROOT_APPS_FIRST: usize = 6;
+const ROOT_FILES: usize = 10;
+/// Root searches files from this many characters.
+const ROOT_FILES_FROM: usize = 2;
+const FILES_LIMIT: usize = 100;
+/// The search keeps this many times the shown files by match, then ranks
+/// them again by use and time.
+const FILE_CANDIDATES: usize = 4;
 
 /// Every node the window draws is styled here, since the user's own GTK
 /// stylesheet (loaded just below this one) colours entries, lists, rows and
@@ -68,9 +79,16 @@ pub struct Launcher {
     view: Cell<usize>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
+    /// Counts refreshes; results for an older one are dropped.
+    generation: Cell<u64>,
     apps: Vec<App>,
     ranker: RefCell<Ranker>,
     frecency: RefCell<Frecency>,
+    files: FileSearch,
+    /// Root: the apps of the current query, which the files go between,
+    /// after the first `root_split`.
+    root_apps: RefCell<Vec<Row>>,
+    root_split: Cell<usize>,
 }
 
 impl Launcher {
@@ -125,6 +143,7 @@ impl Launcher {
         frame.append(&body);
         window.set_child(Some(&frame));
 
+        let (files, found) = FileSearch::new(rn::index::path());
         let launcher = Rc::new(Self {
             window,
             entry,
@@ -133,11 +152,21 @@ impl Launcher {
             rows,
             view: Cell::new(0),
             quiet: Cell::new(false),
+            generation: Cell::new(0),
             apps: apps::load(),
             ranker: RefCell::default(),
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
+            files,
+            root_apps: RefCell::default(),
+            root_split: Cell::new(0),
         });
         launcher.connect();
+        let this = launcher.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(found) = found.recv().await {
+                this.files_found(found);
+            }
+        });
         launcher.refresh();
         launcher
     }
@@ -146,7 +175,7 @@ impl Launcher {
         let this = self.clone();
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
-        self.rows.connect_activate(move |i| this.activate(i));
+        self.rows.connect_activate(move |i| this.activate(i, false));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = self.clone();
@@ -164,6 +193,11 @@ impl Launcher {
         }
     }
 
+    /// Called when the index was rebuilt.
+    pub fn index_changed(&self) {
+        self.files.reload_if_changed();
+    }
+
     /// Shows `view`, or hides the window when it shows that view already.
     pub fn toggle(self: &Rc<Self>, view: usize) {
         if self.window.is_visible() && self.view.get() == view {
@@ -176,6 +210,9 @@ impl Launcher {
     /// Shows `view` with `query` typed.
     pub fn open(self: &Rc<Self>, view: usize, query: &str) {
         let shown = self.window.is_visible();
+        if !shown {
+            self.files.reload_if_changed();
+        }
         if view != self.view.get() || self.entry.text() != query {
             self.set_view(view);
             self.set_query(query);
@@ -193,6 +230,7 @@ impl Launcher {
     /// costs nothing.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
+        self.files.cancel(self.next_generation());
         // glibc keeps what was freed unless asked to hand it back.
         glib::timeout_add_local_once(Duration::from_millis(300), || unsafe {
             libc::malloc_trim(0);
@@ -212,6 +250,11 @@ impl Launcher {
             self.entry.set_text(query);
             self.quiet.set(false);
         }
+    }
+
+    fn next_generation(&self) -> u64 {
+        self.generation.set(self.generation.get() + 1);
+        self.generation.get()
     }
 
     fn changed(self: &Rc<Self>) {
@@ -235,8 +278,10 @@ impl Launcher {
         self.refresh();
     }
 
-    /// Lists what the view finds for the query.
+    /// Lists what the view finds for the query. Apps are ranked at once;
+    /// files arrive from the search thread (`files_found`).
     fn refresh(&self) {
+        let generation = self.next_generation();
         let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
         // Compact: the field alone until something is typed. A shown window
@@ -250,9 +295,34 @@ impl Launcher {
             }
         }
         match view.kind {
-            Kind::Root if text == ":" => self.rows.set(view_rows(), false),
-            Kind::Root => self.rows.set(self.root_app_rows(&text).0, false),
-            Kind::Apps => self.rows.set(self.app_rows(&text, MAX_APPS), false),
+            Kind::Root if text == ":" => {
+                self.files.cancel(generation);
+                self.rows.set(view_rows(), false);
+            }
+            Kind::Root => {
+                let (apps, by_name) = self.root_app_rows(&text);
+                self.rows.set(apps.clone(), false);
+                *self.root_apps.borrow_mut() = apps;
+                self.root_split.set(by_name.min(ROOT_APPS_FIRST));
+                if text.trim().chars().count() >= ROOT_FILES_FROM {
+                    self.files
+                        .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
+                } else {
+                    self.files.cancel(generation);
+                }
+            }
+            Kind::Apps => {
+                self.files.cancel(generation);
+                self.rows.set(self.app_rows(&text, MAX_APPS), false);
+            }
+            Kind::Files if text.trim().is_empty() => {
+                self.files.cancel(generation);
+                self.rows.set(Vec::new(), false);
+            }
+            // The rows of the last query stay until this one's arrive.
+            Kind::Files => self
+                .files
+                .request(generation, text, FILES_LIMIT * FILE_CANDIDATES),
         }
     }
 
@@ -315,8 +385,72 @@ impl Launcher {
             .collect()
     }
 
+    /// Search results, ranked again with use and time, and files picked
+    /// before that match.
+    fn files_found(&self, found: Found) {
+        if found.generation != self.generation.get() {
+            return;
+        }
+        let kind = VIEWS[self.view.get()].kind;
+        let limit = if kind == Kind::Root {
+            ROOT_FILES
+        } else {
+            FILES_LIMIT
+        };
+        let now = clipboard::now();
+        let frecency = self.frecency.borrow();
+        let picked = rn::files::match_paths(
+            &found.query,
+            frecency.keys_with("file:").map(|(key, _)| &key[5..]),
+        );
+        let mut candidates = found.candidates;
+        candidates.extend(rn::files::with_times(picked));
+        let ranked = rn::files::rank(
+            candidates,
+            |path| frecency.signals(&format!("file:{path}")),
+            now,
+            limit,
+        );
+        drop(frecency);
+        let files: Vec<Row> = ranked
+            .into_iter()
+            .map(|c| {
+                let path = c.hit.path;
+                let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+                Row {
+                    title: name.to_string(),
+                    subtitle: rn::dirs::tilde(if dir.is_empty() { "/" } else { dir }),
+                    icon: Icon::File {
+                        path: path.clone(),
+                        is_dir: c.hit.is_dir,
+                    },
+                    accessory: match kind {
+                        Kind::Root if c.hit.is_dir => "Folder".into(),
+                        Kind::Root => "File".into(),
+                        _ => c
+                            .modified
+                            .map(|t| clipboard::age_short(now - t))
+                            .unwrap_or_default(),
+                    },
+                    action: Action::OpenPath(path),
+                }
+            })
+            .collect();
+        if kind == Kind::Root {
+            let apps = self.root_apps.borrow();
+            let split = self.root_split.get().min(apps.len());
+            let mut rows = apps[..split].to_vec();
+            rows.extend(files);
+            rows.extend_from_slice(&apps[split..]);
+            self.rows.set(rows, true);
+        } else {
+            self.rows.set(files, false);
+        }
+    }
+
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         if key == gdk::Key::Escape {
             self.hide();
         } else if key == gdk::Key::Down || ctrl && (key == gdk::Key::j || key == gdk::Key::n) {
@@ -325,8 +459,10 @@ impl Launcher {
             self.rows.step(-1);
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if let Some(i) = self.rows.selected() {
-                self.activate(i);
+                self.activate(i, ctrl);
             }
+        } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
+            self.copy_path();
         } else if key == gdk::Key::BackSpace && self.entry.text().is_empty() && self.view.get() != 0
         {
             self.set_view(0);
@@ -337,8 +473,8 @@ impl Launcher {
         glib::Propagation::Stop
     }
 
-    /// Return, or a click.
-    fn activate(self: &Rc<Self>, i: usize) {
+    /// Return, or Ctrl+Return (`second`): files open their folder instead.
+    fn activate(self: &Rc<Self>, i: usize, second: bool) {
         let Some(action) = self.rows.action(i) else {
             return;
         };
@@ -362,6 +498,32 @@ impl Launcher {
                 self.set_query("");
                 self.refresh();
             }
+            Action::OpenPath(path) => {
+                let target = if second {
+                    path.rsplit_once('/')
+                        .map_or("/", |(dir, _)| if dir.is_empty() { "/" } else { dir })
+                } else {
+                    &path
+                };
+                if let Err(error) = apps::spawn_detached(&["xdg-open".into(), target.into()], &[]) {
+                    eprintln!("rn: cannot open {target}: {error}");
+                }
+                self.frecency
+                    .borrow_mut()
+                    .record(&format!("file:{path}"), now);
+                self.hide();
+            }
+        }
+    }
+
+    /// Ctrl+Shift+C on a file: copies its path.
+    fn copy_path(self: &Rc<Self>) {
+        if let Some(Action::OpenPath(path)) = self.rows.selected().and_then(|i| self.rows.action(i))
+        {
+            if let Err(error) = clipboard::copy("text/plain;charset=utf-8", path.as_bytes()) {
+                eprintln!("rn: {error}");
+            }
+            self.hide();
         }
     }
 

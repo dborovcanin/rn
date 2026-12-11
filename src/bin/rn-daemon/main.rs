@@ -2,9 +2,11 @@
 //! A binary of its own so that `rn`, which runs on every key press and every
 //! copy, does not load GTK.
 
+mod background;
 mod daemon;
 mod mem;
 mod rows;
+mod search;
 mod ui;
 
 fn main() -> std::process::ExitCode {

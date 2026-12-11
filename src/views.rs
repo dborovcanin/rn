@@ -6,9 +6,10 @@ pub const ROOT: &str = "root";
 /// What a view lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    /// Apps.
+    /// Apps, then files.
     Root,
     Apps,
+    Files,
 }
 
 pub struct View {
@@ -38,6 +39,13 @@ pub const VIEWS: &[View] = &[
         lists_when_empty: true,
         kind: Kind::Apps,
     },
+    View {
+        name: "files",
+        title: "Files",
+        prefix: Some("f"),
+        lists_when_empty: false,
+        kind: Kind::Files,
+    },
 ];
 
 pub fn index(name: &str) -> Option<usize> {
@@ -65,5 +73,9 @@ mod tests {
         assert_eq!(split_prefix("ab:fire"), None);
         assert_eq!(split_prefix("http://x"), None);
         assert_eq!(split_prefix("fire"), None);
+        assert_eq!(
+            split_prefix("f:report"),
+            Some((index("files").unwrap(), "report"))
+        );
     }
 }

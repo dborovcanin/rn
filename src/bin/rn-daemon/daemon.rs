@@ -1,7 +1,7 @@
 //! The daemon: the window, kept between uses, and the socket that shows
 //! and hides it.
 
-use crate::{mem, ui};
+use crate::{background::Background, mem, ui};
 use gtk4::glib;
 use rn::ipc::{self, Request};
 use rn::views;
@@ -49,6 +49,14 @@ pub fn run() -> ExitCode {
     listener.set_nonblocking(true).ok();
 
     let launcher = ui::Launcher::new();
+    let config = rn::config::load();
+    let reload = Rc::downgrade(&launcher);
+    // Kept until the daemon exits: it owns the index timer.
+    let _background = Background::start(&config, move || {
+        if let Some(launcher) = reload.upgrade() {
+            launcher.index_changed();
+        }
+    });
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
     let quit = main_loop.clone();
