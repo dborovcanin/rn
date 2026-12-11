@@ -1,0 +1,627 @@
+//! File search over the mapped index. Paths whose name matches the query
+//! rank above paths where only the directories do. The index's pages are
+//! file-backed and clean, so the kernel can drop them and they never reach
+//! swap; nothing of it is copied into the heap. A query is matched by every
+//! core at once, each over a slice of the file, after a byte prefilter that
+//! rejects most lines before any scoring.
+
+use memchr::{memchr, memchr_iter, memchr2, memrchr};
+use memmap2::Mmap;
+use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
+use nucleo_matcher::{Config, Matcher, Utf32Str};
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// One path a query found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    /// Absolute, without the trailing `/` of a directory.
+    pub path: String,
+    pub is_dir: bool,
+    /// The name matched, not only the directories: these rank first.
+    pub name_match: bool,
+    pub score: u32,
+}
+
+/// The index, mapped read-only. Empty when there is no index yet.
+pub struct FileIndex {
+    map: Option<Mmap>,
+    /// Left out when matching directories: `$HOME/`, which every path in a
+    /// home index starts with and whose letters would match any query.
+    prefix: Vec<u8>,
+}
+
+/// `$HOME/`, or nothing without a home.
+fn home_prefix() -> Vec<u8> {
+    match std::env::var_os("HOME") {
+        Some(home) if !home.is_empty() => {
+            let mut prefix = home.into_encoded_bytes();
+            if !prefix.ends_with(b"/") {
+                prefix.push(b'/');
+            }
+            prefix
+        }
+        _ => Vec::new(),
+    }
+}
+
+impl FileIndex {
+    pub fn open(path: &Path) -> Self {
+        let map = std::fs::File::open(path).ok().and_then(|file| {
+            // SAFETY: the index is replaced by rename, never written in
+            // place, so the mapped file does not change under us.
+            unsafe { Mmap::map(&file) }.ok()
+        });
+        if let Some(map) = &map {
+            let _ = map.advise(memmap2::Advice::Random);
+        }
+        Self {
+            map,
+            prefix: home_prefix(),
+        }
+    }
+
+    /// Leaves `prefix` out when matching directories, in place of `$HOME/`.
+    pub fn with_prefix(mut self, prefix: &str) -> Self {
+        self.prefix = prefix.as_bytes().to_vec();
+        self
+    }
+
+    /// An index of the lines in `bytes`, held in an anonymous mapping: for
+    /// tests, and for matching a handful of paths with the same rules.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut map = memmap2::MmapMut::map_anon(bytes.len().max(1)).unwrap();
+        map[..bytes.len()].copy_from_slice(bytes);
+        let mut index = Self {
+            map: Some(map.make_read_only().unwrap()),
+            prefix: home_prefix(),
+        };
+        if bytes.is_empty() {
+            index.map = None;
+        }
+        index
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.map.as_deref().unwrap_or_default()
+    }
+
+    /// The number of paths.
+    pub fn len(&self) -> usize {
+        memchr_iter(b'\n', self.bytes()).count()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.bytes().is_empty()
+    }
+
+    /// The best `limit` paths for `query`, best first. `cancelled` is asked
+    /// now and then; when it says yes the search stops and returns `None`.
+    pub fn search(
+        &self,
+        query: &str,
+        limit: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<Vec<Hit>> {
+        self.search_with(query, limit, cancelled, true)
+    }
+
+    /// `search`, with the prefilter turned off when `prefilter` is false:
+    /// the results must be the same, which the fuzz target checks.
+    #[doc(hidden)]
+    pub fn search_with(
+        &self,
+        query: &str,
+        limit: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+        prefilter: bool,
+    ) -> Option<Vec<Hit>> {
+        let bytes = self.bytes();
+        if query.trim().is_empty() || bytes.is_empty() || limit == 0 {
+            return Some(Vec::new());
+        }
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let needles = if prefilter {
+            needles(query)
+        } else {
+            Vec::new()
+        };
+        let threads = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(bytes.len() / (256 << 10) + 1);
+        let chunks = split(bytes, threads);
+        let name_hits = AtomicUsize::new(0);
+        let heaps: Vec<Option<Heap>> = std::thread::scope(|scope| {
+            let workers: Vec<_> = chunks
+                .iter()
+                .map(|&(start, end)| {
+                    let (pattern, needles, name_hits) = (&pattern, &needles, &name_hits);
+                    scope.spawn(move || {
+                        let chunk = Chunk {
+                            bytes,
+                            start,
+                            end,
+                            pattern,
+                            needles,
+                            limit,
+                            prefix: &self.prefix,
+                        };
+                        search_chunk(chunk, name_hits, cancelled)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().ok().flatten())
+                .collect()
+        });
+        let mut all: Vec<Entry> = Vec::new();
+        for heap in heaps {
+            all.extend(heap?.into_iter().map(|Reverse(e)| e));
+        }
+        all.sort_by(|a, b| b.cmp(a));
+        all.truncate(limit);
+        Some(
+            all.into_iter()
+                .map(|(tier, score, _, start, len)| {
+                    let line = &bytes[start..start + len as usize];
+                    let is_dir = line.ends_with(b"/");
+                    let line = if is_dir {
+                        &line[..line.len() - 1]
+                    } else {
+                        line
+                    };
+                    Hit {
+                        path: String::from_utf8_lossy(line).into_owned(),
+                        is_dir,
+                        name_match: tier == NAME,
+                        score,
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+/// A path found, with its times, ready to rank.
+#[derive(Debug, Clone)]
+pub struct Candidate {
+    pub hit: Hit,
+    pub modified: Option<i64>,
+    pub created: Option<i64>,
+}
+
+/// `hits` with their modified and created times; paths that no longer exist
+/// are dropped (the index is up to half an hour old).
+pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
+    let secs = |t: std::io::Result<std::time::SystemTime>| {
+        t.ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+    };
+    hits.into_iter()
+        .filter_map(|hit| {
+            let meta = std::fs::symlink_metadata(&hit.path).ok()?;
+            Some(Candidate {
+                modified: secs(meta.modified()),
+                created: secs(meta.created()),
+                hit,
+            })
+        })
+        .collect()
+}
+
+/// The best `limit` of `candidates`: name matches first, then by match
+/// score times `1 + boost`, the boost from use (`uses` gives a path's use
+/// signals) and from the times. Duplicate paths count once.
+pub fn rank(
+    mut candidates: Vec<Candidate>,
+    uses: impl Fn(&str) -> crate::rank::Signals,
+    now: i64,
+    limit: usize,
+) -> Vec<Candidate> {
+    let mut seen = std::collections::HashSet::new();
+    candidates.retain(|c| seen.insert(c.hit.path.clone()));
+    let mut scored: Vec<(bool, f64, usize, Candidate)> = candidates
+        .into_iter()
+        .map(|c| {
+            let signals = crate::rank::Signals {
+                modified: c.modified,
+                created: c.created,
+                ..uses(&c.hit.path)
+            };
+            let boost = crate::rank::boost(&signals, crate::rank::Weights::FILES, now);
+            let len = c.hit.path.len();
+            (c.hit.name_match, c.hit.score as f64 * (1.0 + boost), len, c)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, _, _, c)| c).collect()
+}
+
+/// Which of `paths` match `query`, by the same rules as the index: for the
+/// files picked before, which may rank higher than the index alone finds.
+pub fn match_paths<'a>(query: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Hit> {
+    let mut text = String::new();
+    for path in paths.filter(|p| !p.contains('\n')) {
+        text.push_str(path);
+        text.push('\n');
+    }
+    let index = FileIndex::from_bytes(text.as_bytes());
+    index
+        .search(query, usize::MAX >> 1, &|| false)
+        .unwrap_or_default()
+}
+
+/// Tier (the name matches, or only the directories), score, then shorter
+/// first (as `Reverse` length), then position: the order of results.
+type Entry = (u8, u32, Reverse<u32>, usize, u32);
+const NAME: u8 = 1;
+const PATH: u8 = 0;
+/// The best entries so far, the worst on top so it can be dropped.
+type Heap = BinaryHeap<Reverse<Entry>>;
+
+/// One thread's share of a search.
+struct Chunk<'a> {
+    bytes: &'a [u8],
+    start: usize,
+    end: usize,
+    pattern: &'a Pattern,
+    needles: &'a [Vec<u8>],
+    limit: usize,
+    prefix: &'a [u8],
+}
+
+/// `name_hits` counts name matches over all threads: once it reaches
+/// `limit`, no thread needs to score directory-only matches, which could
+/// not make the results.
+fn search_chunk(
+    chunk: Chunk,
+    name_hits: &AtomicUsize,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Heap> {
+    let Chunk {
+        bytes,
+        start,
+        end,
+        pattern,
+        needles,
+        limit,
+        prefix,
+    } = chunk;
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buf = Vec::new();
+    let mut heap = Heap::with_capacity(limit.min(4096) + 1);
+    let mut line_start = start;
+    let mut seen = 0u32;
+    let keep = |heap: &mut Heap, entry: Entry| {
+        if heap.len() < limit {
+            heap.push(Reverse(entry));
+        } else if heap.peek().is_some_and(|Reverse(worst)| entry > *worst) {
+            heap.pop();
+            heap.push(Reverse(entry));
+        }
+    };
+    for nl in memchr_iter(b'\n', &bytes[start..end]) {
+        let line_end = start + nl;
+        let line = &bytes[line_start..line_end];
+        let at = line_start;
+        line_start = line_end + 1;
+        seen = seen.wrapping_add(1);
+        if seen.is_multiple_of(16384) && cancelled() {
+            return None;
+        }
+        let trimmed = line.strip_suffix(b"/").unwrap_or(line);
+        let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
+        let len = line.len() as u32;
+        // Non-ASCII text goes to the matcher regardless: it folds accents,
+        // which the byte prefilter cannot.
+        if (!name.is_ascii() || needles.iter().all(|n| has_subsequence(name, n)))
+            && let Ok(text) = std::str::from_utf8(name)
+            && let Some(score) = pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
+        {
+            name_hits.fetch_add(1, Ordering::Relaxed);
+            keep(&mut heap, (NAME, score, Reverse(len), at, len));
+            continue;
+        }
+        // Only the directories match. Nothing in this tier can outrank the
+        // name matches, so once there are enough of those it is skipped.
+        let rest = line.strip_prefix(prefix).unwrap_or(line);
+        if name_hits.load(Ordering::Relaxed) >= limit
+            || (rest.is_ascii() && !needles.iter().all(|n| has_subsequence(rest, n)))
+        {
+            continue;
+        }
+        if let Ok(text) = std::str::from_utf8(rest)
+            && let Some(score) = pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
+        {
+            keep(&mut heap, (PATH, score, Reverse(len), at, len));
+        }
+    }
+    Some(heap)
+}
+
+/// `threads` byte ranges covering `bytes`, each ending at a line end.
+fn split(bytes: &[u8], threads: usize) -> Vec<(usize, usize)> {
+    let mut chunks = Vec::with_capacity(threads);
+    let mut start = 0;
+    for i in 1..=threads {
+        let mut end = bytes.len() * i / threads;
+        if i < threads {
+            match memchr(b'\n', &bytes[end.max(start)..]) {
+                Some(nl) => end = end.max(start) + nl + 1,
+                None => end = bytes.len(),
+            }
+        }
+        if end > start {
+            chunks.push((start, end));
+        }
+        start = end;
+        if start >= bytes.len() {
+            break;
+        }
+    }
+    chunks
+}
+
+/// Lowercase ASCII words of the query that every match must contain in
+/// order. Words the matcher treats specially (negations, and words with
+/// non-ASCII letters, which normalisation may match differently) are left
+/// to the matcher.
+fn needles(query: &str) -> Vec<Vec<u8>> {
+    if query.contains('\\') {
+        // Escapes (`foo\ bar` is one word) are the matcher's business.
+        return Vec::new();
+    }
+    // Split and trimmed the way nucleo's `Pattern::parse` does: words are
+    // separated by spaces only, other whitespace is part of a word.
+    query
+        .split(' ')
+        .filter(|w| !w.starts_with('!'))
+        .map(|w| {
+            let w = w.strip_prefix(['^', '\'']).unwrap_or(w);
+            w.strip_suffix('$').unwrap_or(w)
+        })
+        .filter(|w| !w.is_empty() && w.is_ascii())
+        .map(|w| w.to_ascii_lowercase().into_bytes())
+        .collect()
+}
+
+/// Whether `needle` (lowercase) appears in `hay` in order, ignoring ASCII
+/// case.
+pub fn has_subsequence(hay: &[u8], needle: &[u8]) -> bool {
+    let mut at = 0;
+    for &c in needle {
+        let rest = &hay[at..];
+        let found = if c.is_ascii_lowercase() {
+            memchr2(c, c.to_ascii_uppercase(), rest)
+        } else {
+            memchr(c, rest)
+        };
+        match found {
+            Some(i) => at += i + 1,
+            None => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn never() -> bool {
+        false
+    }
+
+    fn index(paths: &[&str]) -> FileIndex {
+        let mut text = paths.join("\n");
+        text.push('\n');
+        FileIndex::from_bytes(text.as_bytes())
+    }
+
+    fn found(index: &FileIndex, query: &str) -> Vec<String> {
+        index
+            .search(query, 10, &never)
+            .unwrap()
+            .into_iter()
+            .map(|h| h.path)
+            .collect()
+    }
+
+    #[test]
+    fn matches_in_the_name_rank_above_matches_in_the_dirs() {
+        let index = index(&[
+            "/home/u/report/notes.txt",
+            "/home/u/docs/report.md",
+            "/home/u/src/main.rs",
+        ]);
+        assert_eq!(
+            found(&index, "report"),
+            ["/home/u/docs/report.md", "/home/u/report/notes.txt"]
+        );
+        assert_eq!(found(&index, "MAIN"), ["/home/u/src/main.rs"]);
+        assert!(found(&index, "zzz").is_empty());
+    }
+
+    #[test]
+    fn directories_are_marked_and_lose_their_slash() {
+        let index = index(&["/home/u/Projects/", "/home/u/Projects/rn/"]);
+        let hits = index.search("projects", 10, &never).unwrap();
+        assert_eq!(hits[0].path, "/home/u/Projects");
+        assert!(hits[0].is_dir);
+    }
+
+    #[test]
+    fn every_word_must_match() {
+        let index = index(&["/a/rust/book.pdf", "/a/rust/notes.md", "/a/go/book.pdf"]);
+        assert_eq!(found(&index, "rust book"), ["/a/rust/book.pdf"]);
+    }
+
+    #[test]
+    fn empty_index_and_query_find_nothing() {
+        assert!(found(&FileIndex::from_bytes(b""), "x").is_empty());
+        assert!(found(&index(&["/a"]), "  ").is_empty());
+    }
+
+    #[test]
+    fn cancelling_stops_the_search() {
+        let paths: Vec<String> = (0..100_000).map(|i| format!("/x/file{i}")).collect();
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        assert!(index(&refs).search("file", 10, &|| true).is_none());
+    }
+
+    #[test]
+    fn chunks_cover_everything_on_line_ends() {
+        let text = b"aa\nbbbb\nc\ndddddd\ne\n";
+        for threads in 1..8 {
+            let chunks = split(text, threads);
+            assert_eq!(chunks.first().unwrap().0, 0);
+            assert_eq!(chunks.last().unwrap().1, text.len());
+            for pair in chunks.windows(2) {
+                assert_eq!(pair[0].1, pair[1].0);
+                assert_eq!(text[pair[0].1 - 1], b'\n');
+            }
+        }
+    }
+
+    #[test]
+    fn prefilter_agrees_with_the_matcher_on_odd_queries() {
+        // Found by the file_search fuzz target.
+        let index = FileIndex::from_bytes("\u{1}-\n\r\n/a/b&c\n/x/Résumé.pdf\n/a b/c\n".as_bytes());
+        for query in [
+            "!\n&", "!4", "resume", "^/a", "c$", "'b&", "a\\ b", "!x", "\t",
+        ] {
+            assert_eq!(
+                index.search_with(query, 10, &never, true),
+                index.search_with(query, 10, &never, false),
+                "{query:?}"
+            );
+        }
+        assert_eq!(found(&index, "resume"), ["/x/Résumé.pdf"]);
+    }
+
+    #[test]
+    fn use_and_recent_edits_lift_similar_matches() {
+        let hit = |path: &str, score| Hit {
+            path: path.into(),
+            is_dir: false,
+            name_match: true,
+            score,
+        };
+        let now = 1_000_000_000;
+        let candidates = vec![
+            Candidate {
+                hit: hit("/a/report-old.md", 100),
+                modified: Some(now - 400 * 86_400),
+                created: None,
+            },
+            Candidate {
+                hit: hit("/a/report-new.md", 95),
+                modified: Some(now - 3600),
+                created: None,
+            },
+            Candidate {
+                hit: hit("/a/report-used.md", 90),
+                modified: None,
+                created: None,
+            },
+            Candidate {
+                hit: hit("/a/report.md", 300),
+                modified: None,
+                created: None,
+            },
+        ];
+        let uses = |path: &str| crate::rank::Signals {
+            uses: if path.ends_with("used.md") { 20 } else { 0 },
+            last_used: now,
+            ..Default::default()
+        };
+        let order: Vec<String> = rank(candidates, uses, now, 10)
+            .into_iter()
+            .map(|c| c.hit.path)
+            .collect();
+        // The far better match first; then use, then a recent edit, beat a
+        // slightly better score.
+        assert_eq!(
+            order,
+            [
+                "/a/report.md",
+                "/a/report-used.md",
+                "/a/report-new.md",
+                "/a/report-old.md"
+            ]
+        );
+    }
+
+    #[test]
+    fn name_matches_stay_above_directory_matches_whatever_the_boost() {
+        let c = |path: &str, name_match, score| Candidate {
+            hit: Hit {
+                path: path.into(),
+                is_dir: false,
+                name_match,
+                score,
+            },
+            modified: None,
+            created: None,
+        };
+        let uses = |path: &str| crate::rank::Signals {
+            uses: if path == "/report/x" { 100 } else { 0 },
+            last_used: 0,
+            ..Default::default()
+        };
+        let order: Vec<String> = rank(
+            vec![c("/report/x", false, 500), c("/a/report", true, 100)],
+            uses,
+            0,
+            10,
+        )
+        .into_iter()
+        .map(|c| c.hit.path)
+        .collect();
+        assert_eq!(order, ["/a/report", "/report/x"]);
+    }
+
+    #[test]
+    fn picked_paths_match_like_the_index_and_vanished_files_drop() {
+        let found = match_paths("rep", ["/a/report.md", "/b/notes.txt"].into_iter());
+        assert_eq!(found.len(), 1);
+        assert!(with_times(found).is_empty(), "/a/report.md does not exist");
+        let here = env!("CARGO_MANIFEST_DIR");
+        let kept = with_times(match_paths(
+            "cargo",
+            [format!("{here}/Cargo.toml").as_str()].into_iter(),
+        ));
+        assert!(kept[0].modified.is_some());
+    }
+
+    #[test]
+    fn the_home_prefix_does_not_match() {
+        let index = FileIndex::from_bytes(b"/home/dusan/a/Cargo.toml\n/home/dusan/notes/x.md\n")
+            .with_prefix("/home/dusan/");
+        let found = |q: &str| -> Vec<String> {
+            index
+                .search(q, 10, &|| false)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.path)
+                .collect()
+        };
+        assert!(
+            found("dusan").is_empty(),
+            "the letters of the home do not count"
+        );
+        assert_eq!(found("notes"), ["/home/dusan/notes/x.md"]);
+    }
+
+    #[test]
+    fn subsequence_ignores_case() {
+        assert!(has_subsequence(b"/Home/Report.MD", b"rpt"));
+        assert!(!has_subsequence(b"/home/report", b"tr"));
+        assert!(has_subsequence(b"anything", b""));
+    }
+}
