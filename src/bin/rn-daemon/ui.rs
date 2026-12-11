@@ -277,6 +277,7 @@ impl Launcher {
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
         self.files.cancel(self.next_generation());
+        self.files.release();
         self.preview.clear();
         self.clip.borrow_mut().take();
         // glibc keeps what was freed unless asked to hand it back.

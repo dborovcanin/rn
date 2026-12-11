@@ -31,6 +31,9 @@ pub struct FileIndex {
     /// Left out when matching directories: `$HOME/`, which every path in a
     /// home index starts with and whose letters would match any query.
     prefix: Vec<u8>,
+    /// Mapped from the index file, not copied into anonymous memory: only
+    /// then can its pages be let go and read back.
+    from_file: bool,
 }
 
 /// `$HOME/`, or nothing without a home.
@@ -60,6 +63,7 @@ impl FileIndex {
         Self {
             map,
             prefix: home_prefix(),
+            from_file: true,
         }
     }
 
@@ -77,11 +81,26 @@ impl FileIndex {
         let mut index = Self {
             map: Some(map.make_read_only().unwrap()),
             prefix: home_prefix(),
+            from_file: false,
         };
         if bytes.is_empty() {
             index.map = None;
         }
         index
+    }
+
+    /// Lets go of the index pages this process holds. Every search reads
+    /// the whole index, so after one all of it (74 MB for a home of 760k
+    /// paths) counts as this process's memory, though it is clean page
+    /// cache. The pages stay in the cache; the next search maps them again
+    /// for a millisecond or two.
+    pub fn release(&self) {
+        if let Some(map) = self.map.as_ref().filter(|_| self.from_file) {
+            // SAFETY: the mapping is read-only and backed by a file that is
+            // replaced by rename, never written: dropping its pages loses
+            // nothing, they are read back from the file when touched.
+            let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
+        }
     }
 
     fn bytes(&self) -> &[u8] {
@@ -597,6 +616,60 @@ mod tests {
             [format!("{here}/Cargo.toml").as_str()].into_iter(),
         ));
         assert!(kept[0].modified.is_some());
+    }
+
+    #[test]
+    fn released_pages_read_back_and_copies_are_kept() {
+        let file = std::env::temp_dir().join(format!("rn-release-{}.idx", std::process::id()));
+        std::fs::write(&file, "/a/report.md\n/b/notes.txt\n").unwrap();
+        let index = FileIndex::open(&file);
+        let found = |index: &FileIndex| index.search("notes", 5, &|| false).unwrap().len();
+        assert_eq!(found(&index), 1);
+        index.release();
+        assert_eq!(found(&index), 1, "read back from the file");
+        let copy = FileIndex::from_bytes(b"/a/report.md\n");
+        copy.release();
+        assert_eq!(
+            copy.search("report", 5, &|| false).unwrap().len(),
+            1,
+            "a copy is never dropped"
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+
+    /// Resident kB of this process's mapping of `file`, from smaps.
+    fn resident_kb(file: &std::path::Path) -> u64 {
+        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
+        let name = file.to_string_lossy();
+        let mut inside = false;
+        let mut kb = 0;
+        for line in smaps.lines() {
+            if line.contains('-') && line.split_whitespace().nth(1).is_some_and(|p| p.len() == 4) {
+                inside = line.ends_with(name.as_ref());
+            } else if inside && let Some(rest) = line.strip_prefix("Rss:") {
+                kb += rest
+                    .trim()
+                    .trim_end_matches(" kB")
+                    .parse::<u64>()
+                    .unwrap_or(0);
+            }
+        }
+        kb
+    }
+
+    #[test]
+    fn a_search_leaves_no_index_pages_behind_once_released() {
+        let file = std::env::temp_dir().join(format!("rn-resident-{}.idx", std::process::id()));
+        let text: String = (0..100_000)
+            .map(|i| format!("/home/u/dir{}/file{i}.txt\n", i % 97))
+            .collect();
+        std::fs::write(&file, text).unwrap();
+        let index = FileIndex::open(&file);
+        index.search("file9", 10, &|| false).unwrap();
+        assert!(resident_kb(&file) > 1000, "a search reads the whole index");
+        index.release();
+        assert_eq!(resident_kb(&file), 0);
+        std::fs::remove_file(file).unwrap();
     }
 
     #[test]

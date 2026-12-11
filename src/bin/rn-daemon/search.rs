@@ -84,6 +84,13 @@ impl FileSearch {
         *self.waiting.borrow_mut() = Some(source);
     }
 
+    /// Lets go of the index pages the searches mapped in, for a hidden
+    /// window: clean page cache, but counted as this process's memory while
+    /// mapped (74 MB for a home of 760k paths).
+    pub fn release(&self) {
+        self.index.borrow().release();
+    }
+
     /// Drops any query waiting or running; `generation` is the newest.
     pub fn cancel(&self, generation: u64) {
         self.current.store(generation, Ordering::Relaxed);
