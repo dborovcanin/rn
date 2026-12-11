@@ -20,6 +20,9 @@ const ICON_THEME: &str = "Papirus-Dark";
 /// Rows shown for a query; an empty query in a view that lists lists all.
 const MAX_ROWS: usize = 50;
 
+/// Every node the window draws is styled here, since the user's own GTK
+/// stylesheet (loaded just below this one) colours entries, lists, rows and
+/// selections for ordinary apps.
 const CSS: &str = r#"
 window.rn { background: transparent; }
 .frame {
@@ -27,18 +30,25 @@ window.rn { background: transparent; }
   border: 3px solid #89b4fa; border-radius: 16px; padding: 10px;
   font-family: "JetBrainsMonoNL NF"; font-size: 12pt;
 }
-.bar entry {
+.bar entry, .bar entry > text {
   background: transparent; border: none; box-shadow: none; outline: none;
-  color: inherit; font-size: 15pt; min-height: 36px; padding: 4px 8px;
+  color: inherit;
 }
+.bar entry { font-size: 15pt; min-height: 36px; padding: 4px 8px; }
+.bar entry > text > placeholder { color: alpha(#cdd6f4, 0.5); }
+.bar entry selection { background: alpha(#89b4fa, 0.4); color: inherit; }
 .chip {
   background: #89b4fa; color: #1e1e2e; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
 }
-scrolledwindow { margin-top: 8px; background: transparent; }
-listview { background: transparent; }
-listview > row { border-radius: 10px; padding: 6px 10px; }
-listview > row:selected { background: alpha(#89b4fa, 0.25); }
+scrolledwindow { margin-top: 8px; background: transparent; color: inherit; }
+listview { background: transparent; color: inherit; }
+listview > row {
+  background: transparent; color: inherit;
+  border-radius: 10px; padding: 6px 10px;
+}
+listview > row:hover { background: alpha(#89b4fa, 0.10); }
+listview > row:selected { background: alpha(#89b4fa, 0.25); color: inherit; }
 .subtitle { opacity: 0.6; font-size: 10pt; }
 "#;
 
