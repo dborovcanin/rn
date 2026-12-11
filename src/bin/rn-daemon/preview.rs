@@ -46,16 +46,12 @@ impl Preview {
             .row_spacing(4)
             .build();
         details.add_css_class("details");
-        let hint = gtk::Label::new(Some("↵ Copy    ^P Pin    Del Remove"));
-        hint.add_css_class("hint");
-        hint.set_xalign(0.0);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.add_css_class("preview");
         root.set_hexpand(true);
         root.append(&stack);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&details);
-        root.append(&hint);
         Self {
             root,
             stack,

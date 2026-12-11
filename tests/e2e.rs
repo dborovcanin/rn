@@ -188,3 +188,86 @@ fn calculator_answers_in_root_and_in_its_own_view() {
     session.rn(&["open", "calc", "pi"]);
     session.wait_titles("calc for pi", |t| t == ["≈ 3.1415926536"]);
 }
+
+#[test]
+fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[footer]\ntime_format = \"%Y\"\n",
+    )
+    .unwrap();
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(300));
+    copy(&session, &[], b"footer entry");
+    session.rn(&["open", "clipboard"]);
+    session.wait_titles("history", |t| t == ["footer entry"]);
+    let year = glib_year();
+    let footer = session.rn(&["footer"]).0;
+    assert_eq!(
+        footer.trim_end(),
+        format!("{year}\t1 item\tCopy ↵ | Pin Ctrl+P | Delete Del | Pause Ctrl+Shift+P")
+    );
+
+    session.rn(&["open", "calc", "6*7"]);
+    session.wait_titles("calc for 6*7", |t| t == ["42"]);
+    let footer = session.rn(&["footer"]).0;
+    assert_eq!(
+        footer.trim_end(),
+        format!("{year}\t\tCopy ↵ | Copy with expression Ctrl+↵")
+    );
+
+    // An empty format hides the clock; `rn reload` reads it.
+    std::fs::write(config.join("config.toml"), "[footer]\ntime_format = \"\"\n").unwrap();
+    session.rn(&["reload"]);
+    assert!(session.rn(&["footer"]).0.starts_with("\t\tCopy ↵"));
+}
+
+fn glib_year() -> String {
+    let out = std::process::Command::new("date")
+        .arg("+%Y")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+#[test]
+fn a_paused_clipboard_records_nothing_until_resumed() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(300));
+    copy(&session, &[], b"before");
+    session.rn(&["open", "clipboard"]);
+    session.wait_titles("history", |t| t == ["before"]);
+
+    assert_eq!(session.rn(&["clip", "pause"]).0.trim(), "paused");
+    copy(&session, &[], b"while paused");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(session.rn(&["footer"]).0.contains("1 item · paused\t"));
+    assert!(session.rn(&["footer"]).0.trim_end().ends_with("Resume Ctrl+Shift+P"));
+
+    // The pause outlasts the daemon.
+    session.rn(&["quit"]);
+    assert_eq!(session.rn(&["clip"]).0.trim(), "rn: the daemon is not running");
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    assert_eq!(session.rn(&["clip"]).0.trim(), "paused");
+
+    // Resuming does not record what the clipboard got while paused.
+    assert_eq!(session.rn(&["clip", "toggle"]).0.trim(), "recording");
+    std::thread::sleep(Duration::from_millis(300));
+    copy(&session, &[], b"after");
+    session.rn(&["open", "clipboard"]);
+    let titles = session.wait_titles("history", |t| t.len() == 2);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(titles, ["after", "before"]);
+    assert_eq!(session.wait_titles("history", |_| true), ["after", "before"]);
+}

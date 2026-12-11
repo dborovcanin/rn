@@ -32,6 +32,19 @@ pub fn data() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share")
 }
 
+/// `$XDG_STATE_HOME/rn`: what rn keeps between runs, such as whether the
+/// clipboard history is paused.
+pub fn state() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state")
+}
+
+/// `$XDG_RUNTIME_DIR` (the temporary directory without it): the socket.
+pub fn runtime() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// `~` and `~/…` expanded to the home directory.
 pub fn expand(path: &str) -> PathBuf {
     match path.strip_prefix('~') {

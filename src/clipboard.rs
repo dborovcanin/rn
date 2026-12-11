@@ -618,6 +618,9 @@ pub fn now() -> i64 {
 /// recorded.
 pub fn store_from_wl_paste() -> Result<bool, String> {
     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+    if skip_once() {
+        return Ok(false);
+    }
     match std::env::var("CLIPBOARD_STATE").as_deref() {
         Ok("sensitive") | Ok("nil") | Ok("clear") => return Ok(false),
         _ => {}
@@ -637,6 +640,24 @@ pub fn store_from_wl_paste() -> Result<bool, String> {
         .insert(mime, &bytes, now(), Limits::from_config(&config.clipboard))
         .map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+/// Left by the daemon when it resumes the history: a watcher reports what
+/// the clipboard holds as it starts, which was copied while paused.
+pub fn skip_marker() -> PathBuf {
+    crate::dirs::runtime().join("rn-clip-skip")
+}
+
+/// Whether this copy is that first report: the marker is taken, and only
+/// counts while fresh, so a marker left behind cannot drop a later copy.
+fn skip_once() -> bool {
+    let path = skip_marker();
+    let fresh = std::fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(5));
+    std::fs::remove_file(&path).is_ok() && fresh
 }
 
 fn wl_paste(args: &[&str]) -> Result<Vec<u8>, String> {

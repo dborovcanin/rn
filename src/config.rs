@@ -9,6 +9,23 @@ use serde::Deserialize;
 pub struct Config {
     pub files: Files,
     pub clipboard: Clipboard,
+    pub footer: Footer,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Footer {
+    /// The clock's format in GLib's `g_date_time_format` codes (strftime's,
+    /// such as "%H:%M" or "%l:%M %p"); "" hides the clock.
+    pub time_format: String,
+}
+
+impl Default for Footer {
+    fn default() -> Self {
+        Self {
+            time_format: "%H:%M".into(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,6 +125,7 @@ mod tests {
         assert_eq!(config.files.exclude, ["Music"]);
         assert_eq!(config.clipboard.max_entries, 2000);
         assert_eq!(config.clipboard.max_total_bytes(), 200 << 20);
+        assert_eq!(config.footer.time_format, "%H:%M");
     }
 
     #[test]

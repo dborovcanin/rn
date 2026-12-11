@@ -183,7 +183,17 @@ list.rows > row.card.selected .calc {{ background: {selected}; }}
 textview, textview text {{ background: transparent; color: inherit; }}
 .preview-text {{ font-size: {preview}; }}
 .details {{ font-size: {small}; }}
-.hint {{ opacity: 0.5; font-size: {small}; }}
+.footer {{
+  margin: 8px -10px -10px -10px; padding: 6px 14px;
+  border-top: 1px solid {line}; background: {footer}; font-size: {small};
+}}
+.footer .clock, .footer .status, .footer .hint-label {{ opacity: 0.6; }}
+.footer .hint-main, .footer .hint-label {{ margin-right: 6px; }}
+.keycap {{
+  background: {pill}; border-radius: 4px; padding: 0 6px; margin-left: 3px;
+  min-width: 10px;
+}}
+.footer separator.hint-bar {{ background: {line}; min-width: 1px; margin: 2px 10px; }}
 "#,
             placeholder = fg.alpha(0.5),
             entry_selection = accent.alpha(0.4),
@@ -192,6 +202,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
             rule = fg.alpha(0.25),
             pill = fg.alpha(0.10),
             line = fg.alpha(0.12),
+            footer = fg.alpha(0.03),
         )
     }
 }

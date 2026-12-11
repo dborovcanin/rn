@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | rows | reload | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | clip [status | pause | resume | toggle] | mem | rows | footer | reload | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,8 +39,13 @@ fn main() -> ExitCode {
             view: (*view).into(),
             query: query.join(" "),
         },
+        ["clip"] | ["clip", "status"] => clip(ipc::ClipOp::Status),
+        ["clip", "pause"] => clip(ipc::ClipOp::Pause),
+        ["clip", "resume"] => clip(ipc::ClipOp::Resume),
+        ["clip", "toggle"] => clip(ipc::ClipOp::Toggle),
         ["mem"] => ipc::Request::Mem,
         ["rows"] => ipc::Request::Rows,
+        ["footer"] => ipc::Request::Footer,
         ["reload"] => ipc::Request::Reload,
         ["quit"] => ipc::Request::Quit,
         _ => {
@@ -71,6 +76,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn clip(op: ipc::ClipOp) -> ipc::Request {
+    ipc::Request::Clipboard { op }
 }
 
 /// `rn index`: rebuilds the file index at idle priority.

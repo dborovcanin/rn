@@ -26,19 +26,32 @@ pub enum Request {
     /// the selected one first marked with `*` in its accessory: for tests
     /// and for seeing what a query finds.
     Rows,
+    /// The footer as shown: time, status and key hints, tab-separated.
+    Footer,
     /// The clipboard history changed: sent by `rn clip-store`, so a shown
     /// history lists the new entry.
     ClipChanged,
-    /// Read the theme again.
+    /// Pause or resume the clipboard history, or only ask; the reply is
+    /// its state after: "recording", "paused" or "off" (off in the config).
+    Clipboard {
+        op: ClipOp,
+    },
+    /// Read the theme and the footer's time format again.
     Reload,
     Quit,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipOp {
+    Status,
+    Pause,
+    Resume,
+    Toggle,
+}
+
 pub fn socket_path() -> PathBuf {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("rn.sock")
+    crate::dirs::runtime().join("rn.sock")
 }
 
 /// Sends `request` to the daemon, starting it first when nothing answers.
@@ -48,7 +61,12 @@ pub fn send(request: &Request) -> Result<String, String> {
         Err(_)
             if matches!(
                 request,
-                Request::Quit | Request::Mem | Request::Rows | Request::ClipChanged
+                Request::Quit
+                    | Request::Mem
+                    | Request::Rows
+                    | Request::Footer
+                    | Request::Clipboard { op: ClipOp::Status }
+                    | Request::ClipChanged
             ) =>
         {
             return Err("the daemon is not running".into());

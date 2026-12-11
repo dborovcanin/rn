@@ -3,7 +3,9 @@
 //! not destroyed, so showing it is instant; and showing it again on the same
 //! view and query rebuilds nothing.
 
+use crate::background::{Background, ClipState};
 use crate::daemon;
+use crate::footer::{Footer, Hint, hint};
 use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, Row, RowList};
 use crate::search::{FileSearch, Found};
@@ -13,6 +15,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::frecency::Frecency;
+use rn::ipc::ClipOp;
 use rn::rank::{self, Ranker, Weights};
 use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
@@ -20,9 +23,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 const WIDTH: i32 = 960;
-const HEIGHT: i32 = 600;
+/// The footer's share of the height, under the list.
+const FOOTER_HEIGHT: i32 = 32;
+const HEIGHT: i32 = 600 + FOOTER_HEIGHT;
 /// The list's share of the height, under the search field.
-const BODY_HEIGHT: i32 = HEIGHT - 76;
+const BODY_HEIGHT: i32 = HEIGHT - 76 - FOOTER_HEIGHT;
 /// The list's width beside the clipboard preview.
 const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
@@ -66,6 +71,7 @@ pub struct Launcher {
     body: gtk::Box,
     rows: Rc<RowList>,
     preview: Preview,
+    footer: Footer,
     preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
@@ -82,6 +88,8 @@ pub struct Launcher {
     root_apps: RefCell<Vec<Row>>,
     root_split: Cell<usize>,
     clip: RefCell<Option<Clip>>,
+    /// The watcher, to pause and resume the clipboard history.
+    background: RefCell<Option<Rc<Background>>>,
 }
 
 impl Launcher {
@@ -134,6 +142,10 @@ impl Launcher {
         frame.set_overflow(gtk::Overflow::Hidden);
         frame.append(&bar);
         frame.append(&body);
+        let footer = Footer::new();
+        footer.set_time_format(&rn::config::load().footer.time_format);
+        footer.root.set_size_request(-1, FOOTER_HEIGHT);
+        frame.append(&footer.root);
         window.set_child(Some(&frame));
 
         let (files, found) = FileSearch::new(rn::index::path());
@@ -145,6 +157,7 @@ impl Launcher {
             body,
             rows,
             preview,
+            footer,
             preview_wait: Rc::default(),
             view: Cell::new(0),
             quiet: Cell::new(false),
@@ -156,6 +169,7 @@ impl Launcher {
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             clip: RefCell::new(None),
+            background: RefCell::default(),
         });
         launcher.connect();
         let this = launcher.clone();
@@ -177,6 +191,7 @@ impl Launcher {
         self.rows.connect_selected(move |_| {
             if let Some(this) = this.upgrade() {
                 this.schedule_preview();
+                this.show_hints();
             }
         });
         let keys = gtk::EventControllerKey::new();
@@ -201,12 +216,43 @@ impl Launcher {
         if self.window.is_visible() && VIEWS[self.view.get()].kind == Kind::Clipboard {
             self.clip.borrow_mut().take();
             self.rows.set(self.clip_rows(&self.entry.text()), false);
+            self.show_clip_status();
         }
     }
 
-    /// Reads the theme again: `rn reload`.
-    pub fn reload_theme(&self) {
+    pub fn set_background(&self, background: Rc<Background>) {
+        *self.background.borrow_mut() = Some(background);
+    }
+
+    fn clip_state(&self) -> ClipState {
+        self.background
+            .borrow()
+            .as_ref()
+            .map_or(ClipState::Off, |b| b.clip_state())
+    }
+
+    /// `rn clip …` and Ctrl+Shift+P: the reply is the state after, or an
+    /// error; a shown clipboard view's footer follows.
+    pub fn clip(&self, op: ClipOp) -> String {
+        let Some(background) = self.background.borrow().clone() else {
+            return "error: the daemon is starting".into();
+        };
+        let reply = match background.clip(op) {
+            Ok(state) => state.as_str().to_string(),
+            Err(error) => format!("error: {error}"),
+        };
+        if VIEWS[self.view.get()].kind == Kind::Clipboard {
+            self.show_clip_status();
+            self.show_hints();
+        }
+        reply
+    }
+
+    /// Reads the theme and the footer's time format again: `rn reload`.
+    pub fn reload(&self) {
         apply_theme(&self.css);
+        self.footer
+            .set_time_format(&rn::config::load().footer.time_format);
     }
 
     /// Called when the index was rebuilt.
@@ -237,6 +283,7 @@ impl Launcher {
             self.refresh();
         }
         if !shown {
+            self.footer.start_clock();
             self.window.set_visible(true);
             self.window.present();
         }
@@ -248,6 +295,7 @@ impl Launcher {
     /// costs nothing; pictures and the clipboard store are let go.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
+        self.footer.stop_clock();
         self.files.cancel(self.next_generation());
         self.files.release();
         self.preview.clear();
@@ -260,6 +308,7 @@ impl Launcher {
 
     fn set_view(&self, view: usize) {
         self.view.set(view);
+        self.footer.set_status("");
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
         let clipboard = VIEWS[view].kind == Kind::Clipboard;
@@ -320,6 +369,7 @@ impl Launcher {
         let full = !text.is_empty() || view.lists_when_empty;
         if self.body.get_visible() != full {
             self.body.set_visible(full);
+            self.footer.root.set_visible(full);
             if let Some(surface) = self.window.surface() {
                 surface.request_layout();
             }
@@ -359,6 +409,7 @@ impl Launcher {
             Kind::Clipboard => {
                 self.files.cancel(generation);
                 self.rows.set(self.clip_rows(&text), false);
+                self.show_clip_status();
             }
             Kind::Calc => {
                 self.files.cancel(generation);
@@ -593,6 +644,11 @@ impl Launcher {
             }
         } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
             self.copy_path();
+        } else if clipboard && ctrl && shift && (key == gdk::Key::P || key == gdk::Key::p) {
+            let reply = self.clip(ClipOp::Toggle);
+            if let Some(error) = reply.strip_prefix("error: ") {
+                eprintln!("rn: {error}");
+            }
         } else if clipboard && ctrl && key == gdk::Key::p {
             self.edit_clip(|store, entry| store.set_pinned(entry.id, !entry.pinned));
         } else if clipboard && key == gdk::Key::Delete && at_end {
@@ -711,6 +767,42 @@ impl Launcher {
         if count > 0 {
             self.rows.select(Some(selected.min(count - 1)));
         }
+        self.show_clip_status();
+    }
+
+    /// The keys for the selected row, in the footer.
+    fn show_hints(&self) {
+        let action = self.rows.selected().and_then(|i| self.rows.action(i));
+        let mut hints = action.map_or(Vec::new(), |a| hints(&a));
+        if VIEWS[self.view.get()].kind == Kind::Clipboard {
+            const KEYS: &[&str] = &["Ctrl", "Shift", "P"];
+            match self.clip_state() {
+                ClipState::Recording => hints.push(hint("Pause", KEYS)),
+                ClipState::Paused => hints.push(hint("Resume", KEYS)),
+                ClipState::Off => {}
+            }
+        }
+        self.footer.set_hints(&hints);
+    }
+
+    /// The clipboard view's count, in the footer.
+    fn show_clip_status(&self) {
+        let count = self.clip.borrow().as_ref().map_or(0, |c| c.entries.len());
+        let items = format!("{count} item{}", if count == 1 { "" } else { "s" });
+        self.footer.set_status(&match self.clip_state() {
+            ClipState::Recording => items,
+            ClipState::Paused => format!("{items} · paused"),
+            ClipState::Off => format!("{items} · off"),
+        });
+    }
+
+    /// The footer's texts, for `rn footer`: time, status, hints. Empty while
+    /// the window is hidden.
+    pub fn footer(&self) -> [String; 3] {
+        if !self.window.is_visible() {
+            return Default::default();
+        }
+        self.footer.texts()
     }
 
     /// The rows shown, for `rn rows`; the selected row's accessory starts
@@ -783,6 +875,32 @@ fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
             }
         })
         .collect()
+}
+
+/// What the keys do to a row with `action`: Return first.
+fn hints(action: &Action) -> Vec<Hint> {
+    const RETURN: &[&str] = &["↵"];
+    const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
+    match action {
+        Action::Launch(_) => vec![hint("Open application", RETURN)],
+        Action::OpenView(_) => vec![hint("Open view", RETURN)],
+        Action::OpenPath(_) => vec![
+            hint("Open", RETURN),
+            hint("Open folder", CTRL_RETURN),
+            hint("Copy path", &["Ctrl", "Shift", "C"]),
+        ],
+        Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],
+        Action::Copy { .. } => vec![
+            hint("Copy", RETURN),
+            hint("Copy with expression", CTRL_RETURN),
+        ],
+        Action::Clip(_) => vec![
+            hint("Copy", RETURN),
+            hint("Pin", &["Ctrl", "P"]),
+            hint("Delete", &["Del"]),
+        ],
+        Action::Nothing => Vec::new(),
+    }
 }
 
 /// Every view with a prefix, for `:`.

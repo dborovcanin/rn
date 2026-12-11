@@ -1,0 +1,200 @@
+//! The strip under the list, as in vicinae: the time and a view's status on
+//! the left, what the keys do to the selected row on the right. Shown with
+//! the list, not in the compact window; the clock ticks only while shown.
+
+use gtk4::prelude::*;
+use gtk4::{self as gtk, glib};
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// A key hint: what it does, then the keys, each drawn as a cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    pub label: &'static str,
+    pub keys: &'static [&'static str],
+}
+
+pub const fn hint(label: &'static str, keys: &'static [&'static str]) -> Hint {
+    Hint { label, keys }
+}
+
+pub struct Footer {
+    pub root: gtk::Box,
+    clock: gtk::Label,
+    status: gtk::Label,
+    hints: gtk::Box,
+    shown: RefCell<Vec<Hint>>,
+    /// GLib's `g_date_time_format` codes; empty hides the clock.
+    format: Rc<RefCell<String>>,
+    tick: Rc<RefCell<Option<glib::SourceId>>>,
+}
+
+impl Footer {
+    pub fn new() -> Self {
+        let clock = gtk::Label::new(None);
+        clock.add_css_class("clock");
+        let status = gtk::Label::new(None);
+        status.add_css_class("status");
+        status.set_visible(false);
+        let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        hints.set_hexpand(true);
+        hints.set_halign(gtk::Align::End);
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        root.add_css_class("footer");
+        root.append(&clock);
+        root.append(&status);
+        root.append(&hints);
+        Self {
+            root,
+            clock,
+            status,
+            hints,
+            shown: RefCell::default(),
+            format: Rc::default(),
+            tick: Rc::default(),
+        }
+    }
+
+    pub fn set_time_format(&self, format: &str) {
+        *self.format.borrow_mut() = format.to_string();
+        if self.tick.borrow().is_some() {
+            self.start_clock();
+        }
+    }
+
+    /// Shows the time and keeps it current until `stop_clock`.
+    pub fn start_clock(&self) {
+        self.stop_clock();
+        tick(self.clock.clone(), self.format.clone(), self.tick.clone());
+    }
+
+    pub fn stop_clock(&self) {
+        if let Some(source) = self.tick.borrow_mut().take() {
+            source.remove();
+        }
+    }
+
+    /// Text after the time, such as the clipboard's count; empty hides it.
+    pub fn set_status(&self, text: &str) {
+        self.status.set_text(text);
+        self.status.set_visible(!text.is_empty());
+    }
+
+    /// The hints, separated by bars; unchanged hints rebuild nothing, so the
+    /// selection can move fast.
+    pub fn set_hints(&self, hints: &[Hint]) {
+        if *self.shown.borrow() == hints {
+            return;
+        }
+        while let Some(child) = self.hints.first_child() {
+            self.hints.remove(&child);
+        }
+        for (i, hint) in hints.iter().enumerate() {
+            if i > 0 {
+                let bar = gtk::Separator::new(gtk::Orientation::Vertical);
+                bar.add_css_class("hint-bar");
+                self.hints.append(&bar);
+            }
+            let label = gtk::Label::new(Some(hint.label));
+            label.add_css_class(if i == 0 { "hint-main" } else { "hint-label" });
+            self.hints.append(&label);
+            for key in hint.keys {
+                let cap = gtk::Label::new(Some(key));
+                cap.add_css_class("keycap");
+                self.hints.append(&cap);
+            }
+        }
+        *self.shown.borrow_mut() = hints.to_vec();
+    }
+
+    /// The texts shown, for `rn rows` and the tests: time, status, hints.
+    pub fn texts(&self) -> [String; 3] {
+        let hints: Vec<String> = self
+            .shown
+            .borrow()
+            .iter()
+            .map(|h| format!("{} {}", h.label, h.keys.join("+")))
+            .collect();
+        [
+            self.clock.text().to_string(),
+            self.status.text().to_string(),
+            hints.join(" | "),
+        ]
+    }
+}
+
+/// Sets the time and waits for the next second or minute, whichever the
+/// format shows.
+fn tick(
+    clock: gtk::Label,
+    format: Rc<RefCell<String>>,
+    source: Rc<RefCell<Option<glib::SourceId>>>,
+) {
+    let Ok(now) = glib::DateTime::now_local() else {
+        return;
+    };
+    let text = format_time(&now, &format.borrow());
+    clock.set_visible(!text.is_empty());
+    clock.set_text(&text);
+    if text.is_empty() {
+        return;
+    }
+    let ms_left = 1000 - u64::from((now.microsecond() / 1000).clamp(0, 999) as u32);
+    let wait = if shows_seconds(&format.borrow()) {
+        ms_left
+    } else {
+        (59 - now.second().clamp(0, 59) as u64) * 1000 + ms_left
+    };
+    let next = source.clone();
+    let id = glib::timeout_add_local_once(Duration::from_millis(wait + 5), move || {
+        next.borrow_mut().take();
+        tick(clock, format, next);
+    });
+    *source.borrow_mut() = Some(id);
+}
+
+/// `now` in `format`; empty when the format is empty or GLib refuses it.
+pub fn format_time(now: &glib::DateTime, format: &str) -> String {
+    if format.is_empty() {
+        return String::new();
+    }
+    // `%l` pads single-digit hours with a space.
+    now.format(format)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Whether `format` shows seconds, so the clock ticks every second.
+fn shows_seconds(format: &str) -> bool {
+    let mut codes = format.split('%').skip(1);
+    codes.any(|code| {
+        code.trim_start_matches(['-', '_', '0', 'E', 'O'])
+            .starts_with(['S', 'T', 'r', 'X', 's', 'c'])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_follow_the_format() {
+        let at = glib::DateTime::from_local(2026, 12, 11, 22, 59, 7.0).unwrap();
+        assert_eq!(format_time(&at, "%H:%M"), "22:59");
+        assert_eq!(format_time(&at, "%l:%M %p"), "10:59 PM");
+        let morning = glib::DateTime::from_local(2026, 12, 11, 9, 5, 0.0).unwrap();
+        assert_eq!(format_time(&morning, "%l:%M %p"), "9:05 AM");
+        assert_eq!(format_time(&at, "%a %-d %b %H:%M"), "Fri 11 Dec 22:59");
+        assert_eq!(format_time(&at, ""), "");
+    }
+
+    #[test]
+    fn the_clock_ticks_each_second_only_when_seconds_show() {
+        assert!(!shows_seconds("%H:%M"));
+        assert!(!shows_seconds("%a %-d %b %l:%M %p"));
+        assert!(shows_seconds("%H:%M:%S"));
+        assert!(shows_seconds("%T"));
+        assert!(shows_seconds("%-S"));
+    }
+}

@@ -56,6 +56,7 @@ pub fn run() -> ExitCode {
             launcher.index_changed();
         }
     });
+    launcher.set_background(background.clone());
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
     let quit = main_loop.clone();
@@ -97,15 +98,17 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }
+        Ok(Request::Clipboard { op }) => launcher.clip(op),
         Ok(Request::ClipChanged) => {
             launcher.clip_changed();
             String::new()
         }
         Ok(Request::Reload) => {
-            launcher.reload_theme();
+            launcher.reload();
             String::new()
         }
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
+        Ok(Request::Footer) => launcher.footer().join("\t"),
         Ok(Request::Quit) => {
             main_loop.quit();
             String::new()

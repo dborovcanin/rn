@@ -4,6 +4,7 @@
 
 mod background;
 mod daemon;
+mod footer;
 mod mem;
 mod preview;
 mod rows;
