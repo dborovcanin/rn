@@ -57,7 +57,8 @@ pub fn load() -> Vec<App> {
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
-            if let Some(app) = parse(&text, &file, &desktops) {
+            if let Some(mut app) = parse(&text, &file, &desktops) {
+                app.icon = usable_icon(app.icon);
                 apps.push(app);
             }
         }
@@ -229,6 +230,20 @@ pub fn spawn_detached(argv: &[String], unset: &[&str]) -> io::Result<()> {
     command.spawn()?.wait().map(drop)
 }
 
+/// `icon`, or for an image file that does not exist (an entry naming an icon
+/// theme that is not installed), the file's stem as a theme icon name:
+/// `/usr/share/icons/Humanity/devices/48/printer.svg` becomes `printer`.
+fn usable_icon(icon: String) -> String {
+    if !icon.starts_with('/') || Path::new(&icon).exists() {
+        return icon;
+    }
+    Path::new(&icon)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .filter(|stem| !stem.is_empty())
+        .unwrap_or_else(|| "application-x-executable".into())
+}
+
 /// `%c`, `%k` and `%%` inside a word.
 fn expand(word: &str, app: &App) -> String {
     let mut out = String::new();
@@ -283,6 +298,15 @@ fn split(exec: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_icon_files_fall_back_to_a_theme_name() {
+        let missing = "/usr/share/icons/Nowhere/devices/48/printer.svg";
+        assert_eq!(usable_icon(missing.into()), "printer");
+        assert_eq!(usable_icon("firefox".into()), "firefox");
+        let here = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        assert_eq!(usable_icon(here.into()), here);
+    }
 
     fn app(exec: &str) -> App {
         parse(
