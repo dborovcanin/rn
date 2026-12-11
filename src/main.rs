@@ -1,12 +1,9 @@
-//! rn: a small launcher for sway. One binary: the daemon, a client for
-//! it, and helper commands. The plan is in DESIGN.md.
+//! rn: a small launcher for sway. This is the client and the helper
+//! commands; the window is `rn-daemon`, started when needed. Neither this
+//! binary nor the library loads GTK, so a key press costs a few
+//! milliseconds. The plan is in DESIGN.md.
 
-mod apps;
-mod daemon;
-mod ipc;
-mod mem;
-mod ui;
-mod views;
+use rn::{ipc, views};
 
 use std::process::ExitCode;
 
@@ -16,7 +13,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match args.as_slice() {
-        ["daemon"] => return daemon::run(),
+        ["daemon"] => return ipc::exec_daemon(),
         [] | ["toggle"] => ipc::Request::Toggle {
             view: views::ROOT.into(),
         },

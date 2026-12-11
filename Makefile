@@ -2,7 +2,7 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 CARGO ?= cargo
 
-BIN := target/release/rn
+BINS := rn rn-daemon
 
 .PHONY: all build debug test lint fmt install uninstall clean
 
@@ -25,10 +25,10 @@ fmt:
 	$(CARGO) fmt
 
 install: build
-	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/rn
+	for bin in $(BINS); do install -Dm755 target/release/$$bin $(DESTDIR)$(BINDIR)/$$bin; done
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/rn
+	for bin in $(BINS); do rm -f $(DESTDIR)$(BINDIR)/$$bin; done
 
 clean:
 	$(CARGO) clean

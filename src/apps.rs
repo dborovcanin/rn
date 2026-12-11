@@ -87,7 +87,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
 
 /// The `[Desktop Entry]` group of an entry to show; `None` for one hidden
 /// from this desktop or whose program is missing.
-fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
+pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
     let mut group = false;
     let (mut name, mut generic, mut comment, mut keywords) = (None, None, None, None);
     let (mut icon, mut exec, mut try_exec) = (None, None, None);
@@ -151,7 +151,7 @@ fn installed(program: &str) -> bool {
 impl App {
     /// The command line from `Exec`, field codes expanded: files and URLs
     /// are dropped (none is given), `%i`, `%c` and `%k` filled in.
-    fn argv(&self) -> Vec<String> {
+    pub fn argv(&self) -> Vec<String> {
         let mut argv = Vec::new();
         for word in split(&self.exec) {
             match word.as_str() {
@@ -164,45 +164,54 @@ impl App {
     }
 
     /// Starts the app detached from the daemon: not its child, in a session
-    /// of its own, in the home directory.
-    pub fn launch(&self) -> io::Result<()> {
+    /// of its own, in the home directory, without the variables in `unset`.
+    pub fn launch(&self, unset: &[&str]) -> io::Result<()> {
         let mut argv = self.argv();
         if self.terminal {
             argv.splice(0..0, TERMINAL.iter().map(|s| s.to_string()));
         }
-        let Some((program, args)) = argv.split_first() else {
+        if argv.is_empty() {
             return Err(io::Error::other("the entry has no command"));
-        };
-        let mut command = Command::new(program);
-        command
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        if let Some(home) = std::env::var_os("HOME") {
-            command.current_dir(home);
         }
-        if crate::daemon::renderer_was_chosen() {
-            // The renderer chosen for this window is not the app's to inherit.
-            command.env_remove("GSK_RENDERER");
-        }
-        // SAFETY: fork, setsid and _exit are async-signal-safe. The middle
-        // process exits at once and is reaped below, so the app is not the
-        // daemon's child and leaves no zombie when it ends.
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            command.pre_exec(|| {
-                match libc::fork() {
-                    -1 => return Err(io::Error::last_os_error()),
-                    0 => {}
-                    _ => libc::_exit(0),
-                }
-                libc::setsid();
-                Ok(())
-            });
-        }
-        command.spawn()?.wait().map(drop)
+        spawn_detached(&argv, unset)
     }
+}
+
+/// Starts `argv` detached from the daemon: not its child, in a session of
+/// its own, in the home directory, without the variables in `unset`, so it
+/// outlives the daemon and leaves no zombie.
+pub fn spawn_detached(argv: &[String], unset: &[&str]) -> io::Result<()> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(io::Error::other("nothing to run"));
+    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("HOME") {
+        command.current_dir(home);
+    }
+    for name in unset {
+        command.env_remove(name);
+    }
+    // SAFETY: fork, setsid and _exit are async-signal-safe. The middle
+    // process exits at once and is reaped below, so the app is not the
+    // daemon's child and leaves no zombie when it ends.
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        command.pre_exec(|| {
+            match libc::fork() {
+                -1 => return Err(io::Error::last_os_error()),
+                0 => {}
+                _ => libc::_exit(0),
+            }
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command.spawn()?.wait().map(drop)
 }
 
 /// `%c`, `%k` and `%%` inside a word.

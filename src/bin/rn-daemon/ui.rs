@@ -1,13 +1,14 @@
 //! The window: a search field and a list, on a layer surface above other
 //! windows. Hidden between uses, not destroyed, so showing it is instant.
 
-use crate::apps::{self, App};
-use crate::views::{self, VIEWS};
+use crate::daemon;
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use rn::apps::{self, App};
+use rn::views::{self, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -352,7 +353,12 @@ impl Launcher {
         let action = object.borrow::<Row>().action;
         match action {
             Action::Launch(i) => {
-                if let Err(error) = self.apps[i].launch() {
+                if let Err(error) = self.apps[i].launch(if daemon::renderer_was_chosen() {
+                    // The renderer chosen for this window is not the app's.
+                    &["GSK_RENDERER"]
+                } else {
+                    &[]
+                }) {
                     eprintln!("rn: cannot start {}: {error}", self.apps[i].name);
                 }
                 self.hide();

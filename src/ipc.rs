@@ -61,14 +61,29 @@ fn exchange(mut stream: UnixStream, request: &Request) -> Result<String, String>
     Ok(reply.trim_end().to_string())
 }
 
-/// Starts `rn daemon` in a session of its own, so it outlives the key
+/// `rn-daemon`, beside this executable.
+fn daemon_exe() -> Result<std::path::PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(exe.with_file_name("rn-daemon"))
+}
+
+/// `rn daemon`: becomes `rn-daemon` in the foreground, to see its output.
+pub fn exec_daemon() -> std::process::ExitCode {
+    use std::os::unix::process::CommandExt;
+    let error = match daemon_exe() {
+        Ok(exe) => Command::new(exe).exec().to_string(),
+        Err(error) => error,
+    };
+    eprintln!("rn: cannot start rn-daemon: {error}");
+    std::process::ExitCode::FAILURE
+}
+
+/// Starts `rn-daemon` in a session of its own, so it outlives the key
 /// binding or terminal that started it.
 fn start_daemon() -> Result<(), String> {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let mut command = Command::new(exe);
+    let mut command = Command::new(daemon_exe()?);
     command
-        .arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());

@@ -1,9 +1,10 @@
 //! `rn daemon`: the window, kept between uses, and the socket that shows
 //! and hides it.
 
-use crate::ipc::{self, Request};
-use crate::{mem, ui, views};
+use crate::{mem, ui};
 use gtk4::glib;
+use rn::ipc::{self, Request};
+use rn::views;
 use std::io::{BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
