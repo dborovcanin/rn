@@ -34,10 +34,13 @@ Needs Rust 1.88 or later, GTK 4.12 or later and `gtk4-layer-shell` (on Arch:
 `pacman -S gtk4 gtk4-layer-shell`).
 
 ```sh
-cargo build --release
+make                  # release build: target/release/rn
+make install          # to ~/.local/bin; PREFIX=/usr/local, DESTDIR as usual
+make test lint        # tests, rustfmt and clippy
 ```
 
-The binary is `target/release/rn`.
+After installing over a running daemon, `rn quit` so the next key starts
+the new one.
 
 ## Usage
 
