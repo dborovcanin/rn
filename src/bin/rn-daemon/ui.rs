@@ -5,7 +5,7 @@
 
 use crate::daemon;
 use crate::preview::Preview;
-use crate::rows::{Action, Icon, Row, RowList};
+use crate::rows::{Action, Card, Icon, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
@@ -75,6 +75,23 @@ list.rows > row {
 list.rows > row:hover { background: alpha(#89b4fa, 0.10); }
 list.rows > row.selected { background: alpha(#89b4fa, 0.25); }
 .subtitle { opacity: 0.6; font-size: 10pt; }
+list.rows > row.card, list.rows > row.card:hover, list.rows > row.card.selected {
+  background: transparent; padding: 2px 0 8px 0;
+}
+.card-heading { opacity: 0.6; font-size: 10pt; margin-left: 4px; }
+.calc {
+  background: alpha(#cdd6f4, 0.05); border-radius: 12px;
+  min-height: 108px; padding: 12px;
+}
+list.rows > row.card:hover .calc { background: alpha(#89b4fa, 0.10); }
+list.rows > row.card.selected .calc { background: alpha(#89b4fa, 0.25); }
+.card-value { font-size: 17pt; }
+.card-arrow { opacity: 0.6; font-size: 13pt; }
+.calc separator { background: alpha(#cdd6f4, 0.25); min-width: 1px; }
+.pill {
+  background: alpha(#cdd6f4, 0.10); border-radius: 6px;
+  padding: 1px 8px; font-size: 10pt; opacity: 0.8;
+}
 .accessory { opacity: 0.6; font-size: 10pt; margin-left: 8px; }
 .preview { margin-left: 12px; padding-left: 12px; border-left: 1px solid alpha(#cdd6f4, 0.12); }
 .preview separator { background: alpha(#cdd6f4, 0.12); min-height: 1px; }
@@ -449,6 +466,7 @@ impl Launcher {
                     },
                     accessory: String::new(),
                     action: Action::Launch(i),
+                    card: None,
                 }
             })
             .collect()
@@ -502,6 +520,7 @@ impl Launcher {
                             .unwrap_or_default(),
                     },
                     action: Action::OpenPath(path),
+                    card: None,
                 }
             })
             .collect();
@@ -561,6 +580,7 @@ impl Launcher {
                     ),
                     accessory: if e.pinned { format!("★ {age}") } else { age },
                     action: Action::Clip(e.id),
+                    card: None,
                 }
             })
             .collect()
@@ -771,25 +791,41 @@ impl Launcher {
 /// The calculator's answers to `query`; `eager` in its own view, where
 /// anything is evaluated, not only what looks like a calculation.
 fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
+    let mut carded = false;
     rn::calc::answers(query, eager)
         .into_iter()
-        .map(|answer| Row {
-            title: answer.title,
-            subtitle: answer.subtitle,
-            icon: Icon::Name("accessories-calculator".into()),
-            accessory: if answer.error {
-                String::new()
-            } else {
-                "Copy".into()
-            },
-            action: if answer.error {
-                Action::Nothing
-            } else {
-                Action::Copy {
-                    main: answer.copy,
-                    alt: answer.copy_alt,
+        .map(|answer| {
+            // The first result is a card; more (a temperature in two other
+            // scales) and errors stay lines.
+            let card = (!answer.error && !carded).then(|| {
+                carded = true;
+                Card {
+                    heading: "Calculator".into(),
+                    from: answer.expression.clone(),
+                    from_label: "Expression".into(),
+                    to: answer.title.clone(),
+                    to_label: "Result".into(),
                 }
-            },
+            });
+            Row {
+                title: answer.title,
+                subtitle: answer.subtitle,
+                icon: Icon::Name("accessories-calculator".into()),
+                accessory: if answer.error {
+                    String::new()
+                } else {
+                    "Copy".into()
+                },
+                action: if answer.error {
+                    Action::Nothing
+                } else {
+                    Action::Copy {
+                        main: answer.copy,
+                        alt: answer.copy_alt,
+                    }
+                },
+                card,
+            }
         })
         .collect()
 }
@@ -806,6 +842,7 @@ fn view_rows() -> Vec<Row> {
                 icon: Icon::Name("view-list-symbolic".into()),
                 accessory: String::new(),
                 action: Action::OpenView(i),
+                card: None,
             })
         })
         .collect()

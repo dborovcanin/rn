@@ -25,7 +25,8 @@ Early, but usable for apps, files, clipboard history and calculations:
 - **Calculator and conversions**, offline: arithmetic, units (`5 ft to cm`),
   bases (`0xff to binary`), percentages, data sizes and temperatures (`25c`
   gives °F and K), with `fend-core`. In root only what looks like a
-  calculation becomes a row; `=` evaluates anything. Currency, weather,
+  calculation becomes a result; `=` evaluates anything. The answer shows as
+  a card, the expression on the left and the result on the right. Currency, weather,
   stocks and news come later.
 - **Ranking** by match, then by how often and how lately you picked
   something here, and for files when they were last edited and created. A

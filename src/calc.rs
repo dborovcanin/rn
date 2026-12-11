@@ -28,6 +28,8 @@ pub struct Answer {
     pub title: String,
     /// What it is: `5 ft to cm`, `Temperature`.
     pub subtitle: String,
+    /// What was calculated, as typed or tidied: `5 ft to cm`, `25 °C`.
+    pub expression: String,
     /// Copied by Return: the result without "approx.".
     pub copy: String,
     /// Copied by Ctrl+Return: `query = result`, or the bare number for a
@@ -75,6 +77,7 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
             format!("≈ {value}")
         },
         subtitle: query.into(),
+        expression: query.trim().into(),
         copy: value.into(),
         copy_alt: format!("{query} = {value}"),
         error: false,
@@ -219,6 +222,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
         return Some(vec![Answer {
             title: "Below absolute zero".into(),
             subtitle: format!("{} {}", round(value), scale.symbol()),
+            expression: format!("{} {}", round(value), scale.symbol()),
             copy: String::new(),
             copy_alt: String::new(),
             error: true,
@@ -239,6 +243,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
                 Answer {
                     title: format!("{number} {}", to.symbol()),
                     subtitle: format!("{} {} · Temperature", round(value), scale.symbol()),
+                    expression: format!("{} {}", round(value), scale.symbol()),
                     copy: format!("{number} {}", to.symbol()),
                     copy_alt: number,
                     error: false,

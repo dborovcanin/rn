@@ -48,6 +48,29 @@ pub struct Row {
     /// Right-aligned: a time, a kind.
     pub accessory: String,
     pub action: Action,
+    /// Drawn as a card instead of a line; title and subtitle stay for
+    /// `rn rows`.
+    pub card: Option<Card>,
+}
+
+/// A calculation: `from` on the left, `to` on the right, an arrow between.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub heading: String,
+    pub from: String,
+    pub from_label: String,
+    pub to: String,
+    pub to_label: String,
+}
+
+/// A card's widgets, made for a slot the first time it shows one.
+struct CardSlot {
+    root: gtk::Box,
+    heading: gtk::Label,
+    from: gtk::Label,
+    from_label: gtk::Label,
+    to: gtk::Label,
+    to_label: gtk::Label,
 }
 
 /// Called with the new selection.
@@ -55,6 +78,9 @@ type OnSelect = Box<dyn Fn(Option<usize>)>;
 
 struct Slot {
     row: gtk::ListBoxRow,
+    /// The line: icon, texts, accessory.
+    line: gtk::Box,
+    card: RefCell<Option<CardSlot>>,
     icon: gtk::Image,
     title: gtk::Label,
     subtitle: gtk::Label,
@@ -139,6 +165,11 @@ impl RowList {
         }
         let shown_before = self.rows.borrow().len();
         for (slot, row) in slots.iter().zip(&rows) {
+            slot.show_card(row.card.as_ref());
+            if row.card.is_some() {
+                slot.row.set_visible(true);
+                continue;
+            }
             set_text(&slot.title, &row.title);
             set_text(&slot.subtitle, &row.subtitle);
             slot.subtitle.set_visible(!row.subtitle.is_empty());
@@ -230,11 +261,15 @@ impl RowList {
         content.append(&icon);
         content.append(&text);
         content.append(&accessory);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        holder.append(&content);
         let row = gtk::ListBoxRow::new();
         row.set_focusable(false);
-        row.set_child(Some(&content));
+        row.set_child(Some(&holder));
         Slot {
             row,
+            line: content,
+            card: RefCell::new(None),
             icon,
             title,
             subtitle,
@@ -269,8 +304,138 @@ impl RowList {
     }
 }
 
+impl Slot {
+    /// Shows `card` in place of the line, or the line again for `None`.
+    fn show_card(&self, card: Option<&Card>) {
+        let mut slot = self.card.borrow_mut();
+        let Some(card) = card else {
+            if let Some(slot) = slot.as_ref().filter(|s| s.root.is_visible()) {
+                slot.root.set_visible(false);
+                self.line.set_visible(true);
+                self.row.remove_css_class("card");
+            }
+            return;
+        };
+        let slot = slot.get_or_insert_with(|| {
+            let built = CardSlot::new();
+            if let Some(holder) = self.line.parent().and_downcast::<gtk::Box>() {
+                holder.append(&built.root);
+            }
+            built
+        });
+        self.line.set_visible(false);
+        slot.root.set_visible(true);
+        self.row.add_css_class("card");
+        set_text(&slot.heading, &card.heading);
+        let markup = expression_markup(&card.from);
+        if slot.from.label() != markup {
+            slot.from.set_markup(&markup);
+        }
+        set_text(&slot.from_label, &card.from_label);
+        set_text(&slot.to, &card.to);
+        set_text(&slot.to_label, &card.to_label);
+    }
+}
+
+impl CardSlot {
+    fn new() -> Self {
+        let value = || {
+            let label = gtk::Label::new(None);
+            label.add_css_class("card-value");
+            label.set_ellipsize(pango::EllipsizeMode::Middle);
+            label.set_max_width_chars(28);
+            label.set_selectable(false);
+            label
+        };
+        let pill = || {
+            let label = gtk::Label::new(None);
+            label.add_css_class("pill");
+            label.set_halign(gtk::Align::Center);
+            label
+        };
+        let side = |value: &gtk::Label, pill: &gtk::Label| {
+            let side = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            side.set_valign(gtk::Align::Center);
+            side.set_hexpand(true);
+            side.append(value);
+            side.append(pill);
+            side
+        };
+        let (from, from_label, to, to_label) = (value(), pill(), value(), pill());
+        let arrow = gtk::Label::new(Some("→"));
+        arrow.add_css_class("card-arrow");
+        let middle = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for widget in [
+            gtk::Separator::new(gtk::Orientation::Vertical).upcast::<gtk::Widget>(),
+            arrow.upcast(),
+            gtk::Separator::new(gtk::Orientation::Vertical).upcast(),
+        ] {
+            widget.set_halign(gtk::Align::Center);
+            middle.append(&widget);
+        }
+        if let (Some(top), Some(bottom)) = (middle.first_child(), middle.last_child()) {
+            top.set_vexpand(true);
+            bottom.set_vexpand(true);
+        }
+        let body = gtk::CenterBox::new();
+        body.add_css_class("calc");
+        body.set_start_widget(Some(&side(&from, &from_label)));
+        body.set_center_widget(Some(&middle));
+        body.set_end_widget(Some(&side(&to, &to_label)));
+        let heading = gtk::Label::new(None);
+        heading.add_css_class("card-heading");
+        heading.set_xalign(0.0);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        root.append(&heading);
+        root.append(&body);
+        Self {
+            root,
+            heading,
+            from,
+            from_label,
+            to,
+            to_label,
+        }
+    }
+}
+
+/// `text` as Pango markup with its operators dimmed: `12+12`, `5 ft to cm`.
+fn expression_markup(text: &str) -> String {
+    let mut markup = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        match c {
+            '+' | '-' | '*' | '/' | '^' | '%' | '×' | '÷' | '(' | ')' | '=' => {
+                markup.push_str("<span alpha=\"55%\">");
+                markup.push(c);
+                markup.push_str("</span>");
+            }
+            '<' => markup.push_str("&lt;"),
+            '>' => markup.push_str("&gt;"),
+            '&' => markup.push_str("&amp;"),
+            c => markup.push(c),
+        }
+    }
+    markup
+}
+
 fn set_text(label: &gtk::Label, text: &str) {
     if label.text() != text {
         label.set_text(text);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operators_are_dimmed_and_markup_is_escaped() {
+        assert_eq!(
+            expression_markup("12+12"),
+            r#"12<span alpha="55%">+</span>12"#
+        );
+        assert_eq!(expression_markup("5 ft to cm"), "5 ft to cm");
+        assert_eq!(expression_markup("1<2 & 3>2"), "1&lt;2 &amp; 3&gt;2");
+        assert!(pango::parse_markup(&expression_markup("<b>&(x"), '\0').is_ok());
     }
 }
