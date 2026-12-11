@@ -1,7 +1,9 @@
-//! The parts of rn that need no window: applications, the socket protocol
-//! and views. The binary adds the window and the daemon; tests, benchmarks
-//! and fuzz targets use these directly.
+//! The parts of rn that need no window: applications, the socket protocol,
+//! ranking and views. The binary adds the window and the daemon; tests,
+//! benchmarks and fuzz targets use these directly.
 
 pub mod apps;
+pub mod config;
+pub mod dirs;
 pub mod ipc;
 pub mod views;

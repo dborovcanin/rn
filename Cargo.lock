@@ -582,6 +582,7 @@ dependencies = [
  "nucleo-matcher",
  "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]

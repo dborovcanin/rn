@@ -1,0 +1,123 @@
+//! `$XDG_CONFIG_HOME/rn/config.toml`. Every setting has a default, so the
+//! file is optional and holds only what differs. Sections rn does not know
+//! yet are ignored, so the config can run ahead of the binary.
+
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub files: Files,
+    pub clipboard: Clipboard,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Files {
+    /// Directories to index; `~` is the home directory.
+    pub dirs: Vec<String>,
+    /// Names (any directory or file so named) or paths (with a `/`) to skip,
+    /// on top of the built-in list.
+    pub exclude: Vec<String>,
+    /// How often the daemon rebuilds the index.
+    pub rescan_minutes: u64,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            dirs: vec!["~".into()],
+            exclude: Vec::new(),
+            rescan_minutes: 30,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Clipboard {
+    /// Whether the daemon watches the clipboard.
+    pub enabled: bool,
+    /// Entries kept, pinned ones not counted; 0 for no limit.
+    pub max_entries: usize,
+    /// Total size kept, such as "200MB"; pinned entries not counted; "0"
+    /// for no limit.
+    pub max_total: String,
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_entries: 2000,
+            max_total: "200MB".into(),
+        }
+    }
+}
+
+impl Clipboard {
+    /// `max_total` in bytes; 0 for no limit or when it does not parse.
+    pub fn max_total_bytes(&self) -> u64 {
+        parse_size(&self.max_total).unwrap_or(0)
+    }
+}
+
+/// "200MB", "1.5 GB", "512k", "1000" (bytes); units are powers of 1024.
+pub fn parse_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let scale: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kb" | "kib" => 1 << 10,
+        "m" | "mb" | "mib" => 1 << 20,
+        "g" | "gb" | "gib" => 1 << 30,
+        _ => return None,
+    };
+    (number >= 0.0).then_some((number * scale as f64) as u64)
+}
+
+/// The config file, or the defaults when it is missing; a file that does
+/// not parse is reported and the defaults are used.
+pub fn load() -> Config {
+    let path = crate::dirs::config().join("config.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text).unwrap_or_else(|error| {
+            eprintln!("rn: {}: {error}; using the defaults", path.display());
+            Config::default()
+        }),
+        Err(_) => Config::default(),
+    }
+}
+
+pub fn parse(text: &str) -> Result<Config, String> {
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_settings_take_the_defaults() {
+        let config = parse("[files]\nexclude = [\"Music\"]\n[ai]\ndefault = \"x\"\n").unwrap();
+        assert_eq!(config.files.dirs, ["~"]);
+        assert_eq!(config.files.exclude, ["Music"]);
+        assert_eq!(config.clipboard.max_entries, 2000);
+        assert_eq!(config.clipboard.max_total_bytes(), 200 << 20);
+    }
+
+    #[test]
+    fn sizes_parse_with_and_without_units() {
+        assert_eq!(parse_size("200MB"), Some(200 << 20));
+        assert_eq!(parse_size("1.5 GB"), Some(3 << 29));
+        assert_eq!(parse_size("512k"), Some(512 << 10));
+        assert_eq!(parse_size("1000"), Some(1000));
+        assert_eq!(parse_size("0"), Some(0));
+        assert_eq!(parse_size("lots"), None);
+        assert_eq!(parse_size("5 parsecs"), None);
+    }
+}
