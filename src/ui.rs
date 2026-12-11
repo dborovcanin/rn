@@ -35,7 +35,7 @@ window.rn { background: transparent; }
   background: #89b4fa; color: #1e1e2e; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
 }
-scrolledwindow { margin-top: 8px; }
+scrolledwindow { margin-top: 8px; background: transparent; }
 listview { background: transparent; }
 listview > row { border-radius: 10px; padding: 6px 10px; }
 listview > row:selected { background: alpha(#89b4fa, 0.25); }
@@ -81,10 +81,12 @@ impl Launcher {
         }
         let css = gtk::CssProvider::new();
         css.load_from_string(CSS);
+        // Above the user's own ~/.config/gtk-4.0/gtk.css, which colours every
+        // list and scrolled window and would square off the frame's insides.
         gtk::style_context_add_provider_for_display(
             &display,
             &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            gtk::STYLE_PROVIDER_PRIORITY_USER + 1,
         );
 
         let window = gtk::Window::new();
@@ -121,6 +123,8 @@ impl Launcher {
             .build();
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.add_css_class("frame");
+        // Children are clipped to the rounded corners.
+        frame.set_overflow(gtk::Overflow::Hidden);
         frame.append(&bar);
         frame.append(&scroller);
         window.set_child(Some(&frame));
