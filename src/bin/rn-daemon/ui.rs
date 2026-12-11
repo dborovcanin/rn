@@ -25,7 +25,6 @@ const HEIGHT: i32 = 600;
 const BODY_HEIGHT: i32 = HEIGHT - 76;
 /// The list's width beside the clipboard preview.
 const CLIP_LIST_WIDTH: i32 = 380;
-const ICON_THEME: &str = "Papirus-Dark";
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
 /// In root: up to this many apps whose name matches first, then the files,
@@ -44,62 +43,14 @@ const CLIP_ROWS: usize = 200;
 /// arrow key does not decode every picture on the way.
 const PREVIEW_DELAY: Duration = Duration::from_millis(40);
 
-/// Every node the window draws is styled here, since the user's own GTK
-/// stylesheet (loaded just below this one) colours entries, lists, rows and
-/// selections for ordinary apps.
-const CSS: &str = r#"
-window.rn { background: transparent; }
-.frame {
-  background: #1e1e2e; color: #cdd6f4;
-  border: 3px solid #89b4fa; border-radius: 16px; padding: 10px;
-  font-family: "JetBrainsMonoNL NF"; font-size: 12pt;
+/// Loads `theme.toml` into `css` and sets its icon theme.
+fn apply_theme(css: &gtk::CssProvider) {
+    let theme = rn::theme::load();
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_icon_theme_name(Some(&theme.window.icon_theme));
+    }
+    css.load_from_string(&theme.css());
 }
-.bar entry, .bar entry > text {
-  background: transparent; border: none; box-shadow: none; outline: none;
-  color: inherit;
-}
-.bar entry { font-size: 15pt; min-height: 36px; padding: 4px 8px; }
-.bar entry > text > placeholder { color: alpha(#cdd6f4, 0.5); }
-.bar entry selection { background: alpha(#89b4fa, 0.4); color: inherit; }
-.chip {
-  background: #89b4fa; color: #1e1e2e; border-radius: 8px;
-  padding: 2px 10px; font-weight: bold;
-}
-.body { margin-top: 8px; }
-scrolledwindow { background: transparent; color: inherit; }
-list.rows { background: transparent; color: inherit; }
-list.rows > row {
-  background: transparent; color: inherit;
-  border-radius: 10px; padding: 6px 10px;
-}
-list.rows > row:hover { background: alpha(#89b4fa, 0.10); }
-list.rows > row.selected { background: alpha(#89b4fa, 0.25); }
-.subtitle { opacity: 0.6; font-size: 10pt; }
-list.rows > row.card, list.rows > row.card:hover, list.rows > row.card.selected {
-  background: transparent; padding: 2px 0 8px 0;
-}
-.card-heading { opacity: 0.6; font-size: 10pt; margin-left: 4px; }
-.calc {
-  background: alpha(#cdd6f4, 0.05); border-radius: 12px;
-  min-height: 108px; padding: 12px;
-}
-list.rows > row.card:hover .calc { background: alpha(#89b4fa, 0.10); }
-list.rows > row.card.selected .calc { background: alpha(#89b4fa, 0.25); }
-.card-value { font-size: 17pt; }
-.card-arrow { opacity: 0.6; font-size: 13pt; }
-.calc separator { background: alpha(#cdd6f4, 0.25); min-width: 1px; }
-.pill {
-  background: alpha(#cdd6f4, 0.10); border-radius: 6px;
-  padding: 1px 8px; font-size: 10pt; opacity: 0.8;
-}
-.accessory { opacity: 0.6; font-size: 10pt; margin-left: 8px; }
-.preview { margin-left: 12px; padding-left: 12px; border-left: 1px solid alpha(#cdd6f4, 0.12); }
-.preview separator { background: alpha(#cdd6f4, 0.12); min-height: 1px; }
-textview, textview text { background: transparent; color: inherit; }
-.preview-text { font-size: 11pt; }
-.details { font-size: 10pt; }
-.hint { opacity: 0.5; font-size: 10pt; }
-"#;
 
 /// The clipboard history while its view is shown.
 struct Clip {
@@ -109,6 +60,7 @@ struct Clip {
 
 pub struct Launcher {
     window: gtk::Window,
+    css: gtk::CssProvider,
     entry: gtk::Entry,
     chip: gtk::Label,
     body: gtk::Box,
@@ -135,11 +87,8 @@ pub struct Launcher {
 impl Launcher {
     pub fn new() -> Rc<Self> {
         let display = gdk::Display::default().expect("GTK is initialised");
-        if let Some(settings) = gtk::Settings::default() {
-            settings.set_gtk_icon_theme_name(Some(ICON_THEME));
-        }
         let css = gtk::CssProvider::new();
-        css.load_from_string(CSS);
+        apply_theme(&css);
         // Above the user's own ~/.config/gtk-4.0/gtk.css, which colours every
         // list and scrolled window and would square off the frame's insides.
         gtk::style_context_add_provider_for_display(
@@ -190,6 +139,7 @@ impl Launcher {
         let (files, found) = FileSearch::new(rn::index::path());
         let launcher = Rc::new(Self {
             window,
+            css,
             entry,
             chip,
             body,
@@ -252,6 +202,11 @@ impl Launcher {
             self.clip.borrow_mut().take();
             self.rows.set(self.clip_rows(&self.entry.text()), false);
         }
+    }
+
+    /// Reads the theme again: `rn reload`.
+    pub fn reload_theme(&self) {
+        apply_theme(&self.css);
     }
 
     /// Called when the index was rebuilt.

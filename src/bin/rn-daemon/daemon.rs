@@ -101,6 +101,10 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
             launcher.clip_changed();
             String::new()
         }
+        Ok(Request::Reload) => {
+            launcher.reload_theme();
+            String::new()
+        }
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
         Ok(Request::Quit) => {
             main_loop.quit();

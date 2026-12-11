@@ -29,6 +29,8 @@ pub enum Request {
     /// The clipboard history changed: sent by `rn clip-store`, so a shown
     /// history lists the new entry.
     ClipChanged,
+    /// Read the theme again.
+    Reload,
     Quit,
 }
 

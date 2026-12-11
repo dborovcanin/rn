@@ -1,0 +1,268 @@
+//! `$XDG_CONFIG_HOME/rn/theme.toml`: the window's colours, font, frame and
+//! icons. Every key has a default, so the file holds only what differs; the
+//! dotfiles write it from their own theme. The daemon turns it into the
+//! stylesheet at start and on `rn reload`.
+
+use serde::Deserialize;
+
+#[derive(Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Theme {
+    pub colors: Colors,
+    pub font: Font,
+    pub window: Window,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Colors {
+    pub background: Color,
+    pub foreground: Color,
+    /// The frame around the window.
+    pub border: Color,
+    /// The view's chip, and the tint of the row under the cursor.
+    pub accent: Color,
+    /// Text on the accent.
+    pub accent_foreground: Color,
+}
+
+impl Default for Colors {
+    fn default() -> Self {
+        Self {
+            background: Color(0x1e1e2e),
+            foreground: Color(0xcdd6f4),
+            border: Color(0x89b4fa),
+            accent: Color(0x89b4fa),
+            accent_foreground: Color(0x1e1e2e),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Font {
+    pub family: String,
+    /// Points, for a row's title; the rest of the text is sized from it.
+    pub size: f32,
+}
+
+impl Default for Font {
+    fn default() -> Self {
+        Self {
+            family: "JetBrainsMonoNL NF".into(),
+            size: 12.0,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Window {
+    /// Of the background, 0 to 1; the text stays opaque.
+    pub opacity: f32,
+    /// Pixels.
+    pub border_width: u32,
+    /// The window's corners, in pixels.
+    pub radius: u32,
+    /// A row's corners, in pixels.
+    pub radius_item: u32,
+    pub icon_theme: String,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            border_width: 3,
+            radius: 16,
+            radius_item: 10,
+            icon_theme: "Papirus-Dark".into(),
+        }
+    }
+}
+
+/// `#rrggbb`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color(pub u32);
+
+impl Color {
+    fn hex(self) -> String {
+        format!("#{:06x}", self.0)
+    }
+
+    fn alpha(self, a: f32) -> String {
+        let (r, g, b) = (self.0 >> 16, (self.0 >> 8) & 0xff, self.0 & 0xff);
+        format!("rgba({r}, {g}, {b}, {a:.2})")
+    }
+}
+
+impl<'de> Deserialize<'de> for Color {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(d)?;
+        text.strip_prefix('#')
+            .filter(|h| h.len() == 6)
+            .and_then(|h| u32::from_str_radix(h, 16).ok())
+            .map(Color)
+            .ok_or_else(|| serde::de::Error::custom(format!("{text:?} is not a #rrggbb colour")))
+    }
+}
+
+impl Theme {
+    /// The stylesheet for the window. Every node the window draws is styled
+    /// here, since the user's own GTK stylesheet colours entries, lists, rows
+    /// and selections for ordinary apps.
+    pub fn css(&self) -> String {
+        let Colors {
+            background,
+            foreground: fg,
+            border,
+            accent,
+            accent_foreground,
+        } = self.colors;
+        let w = &self.window;
+        let bg = background.alpha(w.opacity.clamp(0.0, 1.0));
+        let (fg_hex, border, accent_hex, on_accent) =
+            (fg.hex(), border.hex(), accent.hex(), accent_foreground.hex());
+        let family = self.font.family.replace(['"', '\\'], "");
+        // Sizes as they were drawn at 12 pt, scaled to the theme's size.
+        let pt = |at12: f32| format!("{:.1}pt", at12 * self.font.size.clamp(4.0, 72.0) / 12.0);
+        let (base, entry, small, value, arrow, preview) =
+            (pt(12.0), pt(15.0), pt(10.0), pt(17.0), pt(13.0), pt(11.0));
+        let (bw, radius, item) = (w.border_width, w.radius, w.radius_item);
+        let hover = accent.alpha(0.10);
+        let selected = accent.alpha(0.25);
+        format!(
+            r#"
+window.rn {{ background: transparent; }}
+.frame {{
+  background: {bg}; color: {fg_hex};
+  border: {bw}px solid {border}; border-radius: {radius}px; padding: 10px;
+  font-family: "{family}"; font-size: {base};
+}}
+.bar entry, .bar entry > text {{
+  background: transparent; border: none; box-shadow: none; outline: none;
+  color: inherit;
+}}
+.bar entry {{ font-size: {entry}; min-height: 36px; padding: 4px 8px; }}
+.bar entry > text > placeholder {{ color: {placeholder}; }}
+.bar entry selection {{ background: {entry_selection}; color: inherit; }}
+.chip {{
+  background: {accent_hex}; color: {on_accent}; border-radius: 8px;
+  padding: 2px 10px; font-weight: bold;
+}}
+.body {{ margin-top: 8px; }}
+scrolledwindow {{ background: transparent; color: inherit; }}
+list.rows {{ background: transparent; color: inherit; }}
+list.rows > row {{
+  background: transparent; color: inherit;
+  border-radius: {item}px; padding: 6px 10px;
+}}
+list.rows > row:hover {{ background: {hover}; }}
+list.rows > row.selected {{ background: {selected}; }}
+.subtitle {{ opacity: 0.6; font-size: {small}; }}
+list.rows > row.card, list.rows > row.card:hover, list.rows > row.card.selected {{
+  background: transparent; padding: 2px 0 8px 0;
+}}
+.card-heading {{ opacity: 0.6; font-size: {small}; margin-left: 4px; }}
+.calc {{
+  background: {card}; border-radius: {card_radius}px;
+  min-height: 108px; padding: 12px;
+}}
+list.rows > row.card:hover .calc {{ background: {hover}; }}
+list.rows > row.card.selected .calc {{ background: {selected}; }}
+.card-value {{ font-size: {value}; }}
+.card-arrow {{ opacity: 0.6; font-size: {arrow}; }}
+.calc separator {{ background: {rule}; min-width: 1px; }}
+.pill {{
+  background: {pill}; border-radius: 6px;
+  padding: 1px 8px; font-size: {small}; opacity: 0.8;
+}}
+.accessory {{ opacity: 0.6; font-size: {small}; margin-left: 8px; }}
+.preview {{ margin-left: 12px; padding-left: 12px; border-left: 1px solid {line}; }}
+.preview separator {{ background: {line}; min-height: 1px; }}
+textview, textview text {{ background: transparent; color: inherit; }}
+.preview-text {{ font-size: {preview}; }}
+.details {{ font-size: {small}; }}
+.hint {{ opacity: 0.5; font-size: {small}; }}
+"#,
+            placeholder = fg.alpha(0.5),
+            entry_selection = accent.alpha(0.4),
+            card = fg.alpha(0.05),
+            card_radius = item + 2,
+            rule = fg.alpha(0.25),
+            pill = fg.alpha(0.10),
+            line = fg.alpha(0.12),
+        )
+    }
+}
+
+/// The theme file, or the defaults when it is missing; a file that does not
+/// parse is reported and the defaults are used.
+pub fn load() -> Theme {
+    let path = crate::dirs::config().join("theme.toml");
+    match std::fs::read_to_string(&path) {
+        Ok(text) => parse(&text).unwrap_or_else(|error| {
+            eprintln!("rn: {}: {error}; using the default theme", path.display());
+            Theme::default()
+        }),
+        Err(_) => Theme::default(),
+    }
+}
+
+pub fn parse(text: &str) -> Result<Theme, String> {
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_file_is_the_default_theme() {
+        assert_eq!(parse("").unwrap(), Theme::default());
+    }
+
+    #[test]
+    fn keys_given_replace_the_defaults() {
+        let theme = parse(
+            "[colors]\nbackground = \"#2E3440\"\n[font]\nsize = 14\n\
+             [window]\nopacity = 0.9\nicon_theme = \"Papirus-Light\"\n",
+        )
+        .unwrap();
+        assert_eq!(theme.colors.background, Color(0x2e3440));
+        assert_eq!(theme.colors.foreground, Colors::default().foreground);
+        assert_eq!(theme.font.size, 14.0);
+        assert_eq!(theme.window.icon_theme, "Papirus-Light");
+        let css = theme.css();
+        assert!(css.contains("background: rgba(46, 52, 64, 0.90)"), "{css}");
+        assert!(css.contains("font-size: 14.0pt"), "{css}");
+        assert!(css.contains("font-size: 17.5pt"), "{css}");
+    }
+
+    #[test]
+    fn bad_colours_and_unknown_keys_are_refused() {
+        for text in [
+            "[colors]\naccent = \"blue\"",
+            "[colors]\naccent = \"#12345\"",
+            "[colors]\naccent = \"#12345g\"",
+            "[colours]\naccent = \"#123456\"",
+            "[window]\nrounding = 3",
+        ] {
+            assert!(parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_font_name_cannot_break_out_of_its_quotes() {
+        let theme = parse("[font]\nfamily = 'Evil\"; } * { color: red; '").unwrap();
+        assert!(theme.css().contains("font-family: \"Evil; } * { color: red; \";"));
+    }
+
+    #[test]
+    fn the_default_css_parses_in_gtk_terms() {
+        // Balanced braces and no stray format placeholders.
+        let css = Theme::default().css();
+        assert_eq!(css.matches('{').count(), css.matches('}').count());
+        assert!(!css.contains("{{") && !css.contains("}}"));
+    }
+}

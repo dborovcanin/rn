@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | rows | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | rows | reload | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -41,6 +41,7 @@ fn main() -> ExitCode {
         },
         ["mem"] => ipc::Request::Mem,
         ["rows"] => ipc::Request::Rows,
+        ["reload"] => ipc::Request::Reload,
         ["quit"] => ipc::Request::Quit,
         _ => {
             eprintln!("{USAGE}");
