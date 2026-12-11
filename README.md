@@ -53,8 +53,8 @@ make install          # both to ~/.local/bin; PREFIX=/usr/local, DESTDIR as usua
 make test lint        # tests, rustfmt and clippy
 ```
 
-After installing over a running daemon, `rn quit` so the next key starts
-the new one.
+`make install` restarts a daemon already running, so the new build takes
+over at once.
 
 ## Usage
 
@@ -68,14 +68,16 @@ rn mem                # the daemon's memory
 rn quit               # stop the daemon
 ```
 
-In sway, starting the daemon with the session so the first key press is
-instant:
+In sway, starting the daemon with the session, so the first key press is
+instant and the clipboard history is recorded from login (only a running
+daemon records it):
 
 ```
-exec rn daemon
+exec rn-daemon
 bindsym $mod+d exec rn toggle
 bindsym $mod+Shift+d exec rn toggle apps
-bindsym $mod+v exec rn toggle clipboard
+bindsym $mod+Ctrl+f exec rn toggle files
+bindsym $mod+c exec rn toggle clipboard
 ```
 
 ### Views

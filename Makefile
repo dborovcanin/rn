@@ -40,8 +40,17 @@ lint:
 fmt:
 	$(CARGO) fmt
 
+# Installs into BINDIR (on PATH as ~/.local/bin). A daemon already running is
+# restarted from the new binary, unless installing into a DESTDIR.
 install: build
 	for bin in $(BINS); do install -Dm755 target/release/$$bin $(DESTDIR)$(BINDIR)/$$bin; done
+	@if [ -z "$(DESTDIR)" ] && pgrep -u "$$(id -u)" -x rn-daemon >/dev/null; then \
+		$(BINDIR)/rn quit; \
+		for _ in $$(seq 30); do pgrep -u "$$(id -u)" -x rn-daemon >/dev/null || break; sleep 0.1; done; \
+		setsid -f $(BINDIR)/rn-daemon >/dev/null 2>&1; \
+		echo "rn-daemon restarted"; \
+	fi
+	@case ":$$PATH:" in *":$(BINDIR):"*) ;; *) echo "note: $(BINDIR) is not on PATH";; esac
 
 uninstall:
 	for bin in $(BINS); do rm -f $(DESTDIR)$(BINDIR)/$$bin; done
