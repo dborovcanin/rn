@@ -3,6 +3,7 @@
 //! benchmarks and fuzz targets use these directly.
 
 pub mod apps;
+pub mod clipboard;
 pub mod config;
 pub mod dirs;
 pub mod files;

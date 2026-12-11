@@ -7,7 +7,8 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | quit | daemon | index]";
+const USAGE: &str =
+    "usage: rn [toggle [view] | open <view> [query] | mem | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -15,6 +16,15 @@ fn main() -> ExitCode {
     let request = match args.as_slice() {
         ["daemon"] => return ipc::exec_daemon(),
         ["index"] => return index(),
+        ["clip-store"] => {
+            return match rn::clipboard::store_from_wl_paste() {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("rn clip-store: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         [] | ["toggle"] => ipc::Request::Toggle {
             view: views::ROOT.into(),
         },
