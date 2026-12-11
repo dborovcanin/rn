@@ -2,7 +2,10 @@
 name = "rn"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "A small launcher for sway"
+license = "Apache-2.0"
+repository = "https://github.com/dborovcanin/rn"
 publish = false
 
 [dependencies]
