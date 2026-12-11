@@ -1,15 +1,17 @@
 //! The window: a search field and a list, on a layer surface above other
-//! windows. Hidden between uses, not destroyed, so showing it is instant;
-//! and showing it again on the same view and query rebuilds nothing.
+//! windows, plus a preview pane in the clipboard view. Hidden between uses,
+//! not destroyed, so showing it is instant; and showing it again on the same
+//! view and query rebuilds nothing.
 
 use crate::daemon;
+use crate::preview::Preview;
 use crate::rows::{Action, Icon, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
-use rn::clipboard;
+use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::frecency::Frecency;
 use rn::rank::{self, Ranker, Weights};
 use rn::views::{self, Kind, VIEWS};
@@ -21,6 +23,8 @@ const WIDTH: i32 = 960;
 const HEIGHT: i32 = 600;
 /// The list's share of the height, under the search field.
 const BODY_HEIGHT: i32 = HEIGHT - 76;
+/// The list's width beside the clipboard preview.
+const CLIP_LIST_WIDTH: i32 = 380;
 const ICON_THEME: &str = "Papirus-Dark";
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
@@ -34,6 +38,11 @@ const FILES_LIMIT: usize = 100;
 /// The search keeps this many times the shown files by match, then ranks
 /// them again by use and time.
 const FILE_CANDIDATES: usize = 4;
+/// Clipboard entries listed; a query searches all of them.
+const CLIP_ROWS: usize = 200;
+/// The preview waits this long after the selection moves, so holding an
+/// arrow key does not decode every picture on the way.
+const PREVIEW_DELAY: Duration = Duration::from_millis(40);
 
 /// Every node the window draws is styled here, since the user's own GTK
 /// stylesheet (loaded just below this one) colours entries, lists, rows and
@@ -67,7 +76,19 @@ list.rows > row:hover { background: alpha(#89b4fa, 0.10); }
 list.rows > row.selected { background: alpha(#89b4fa, 0.25); }
 .subtitle { opacity: 0.6; font-size: 10pt; }
 .accessory { opacity: 0.6; font-size: 10pt; margin-left: 8px; }
+.preview { margin-left: 12px; padding-left: 12px; border-left: 1px solid alpha(#cdd6f4, 0.12); }
+.preview separator { background: alpha(#cdd6f4, 0.12); min-height: 1px; }
+textview, textview text { background: transparent; color: inherit; }
+.preview-text { font-size: 11pt; }
+.details { font-size: 10pt; }
+.hint { opacity: 0.5; font-size: 10pt; }
 "#;
+
+/// The clipboard history while its view is shown.
+struct Clip {
+    store: Option<Store>,
+    entries: Vec<Entry>,
+}
 
 pub struct Launcher {
     window: gtk::Window,
@@ -75,6 +96,8 @@ pub struct Launcher {
     chip: gtk::Label,
     body: gtk::Box,
     rows: Rc<RowList>,
+    preview: Preview,
+    preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
     /// Set while the field's text is changed from here, not typed.
@@ -89,6 +112,7 @@ pub struct Launcher {
     /// after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
     root_split: Cell<usize>,
+    clip: RefCell<Option<Clip>>,
 }
 
 impl Launcher {
@@ -131,10 +155,13 @@ impl Launcher {
         bar.append(&entry);
 
         let rows = RowList::new();
+        let preview = Preview::new();
+        preview.root.set_visible(false);
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.add_css_class("body");
         body.set_size_request(-1, BODY_HEIGHT);
         body.append(&rows.scroller);
+        body.append(&preview.root);
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.add_css_class("frame");
         // Children are clipped to the rounded corners.
@@ -150,6 +177,8 @@ impl Launcher {
             chip,
             body,
             rows,
+            preview,
+            preview_wait: Rc::default(),
             view: Cell::new(0),
             quiet: Cell::new(false),
             generation: Cell::new(0),
@@ -159,6 +188,7 @@ impl Launcher {
             files,
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
+            clip: RefCell::new(None),
         });
         launcher.connect();
         let this = launcher.clone();
@@ -176,6 +206,12 @@ impl Launcher {
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
         self.rows.connect_activate(move |i| this.activate(i, false));
+        let this = Rc::downgrade(self);
+        self.rows.connect_selected(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.schedule_preview();
+            }
+        });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = self.clone();
@@ -190,6 +226,14 @@ impl Launcher {
                 let height = monitor.geometry().height();
                 window.set_margin(Edge::Top, ((height - HEIGHT) / 2).max(0));
             });
+        }
+    }
+
+    /// A copy was recorded: a shown history lists it.
+    pub fn clip_changed(&self) {
+        if self.window.is_visible() && VIEWS[self.view.get()].kind == Kind::Clipboard {
+            self.clip.borrow_mut().take();
+            self.rows.set(self.clip_rows(&self.entry.text()), false);
         }
     }
 
@@ -213,7 +257,9 @@ impl Launcher {
         if !shown {
             self.files.reload_if_changed();
         }
-        if view != self.view.get() || self.entry.text() != query {
+        // The clipboard changes while hidden; everything else is as left.
+        let stale = !shown && VIEWS[view].kind == Kind::Clipboard;
+        if stale || view != self.view.get() || self.entry.text() != query {
             self.set_view(view);
             self.set_query(query);
             self.refresh();
@@ -227,10 +273,12 @@ impl Launcher {
     }
 
     /// Hides the window. What it showed stays, so showing the same again
-    /// costs nothing.
+    /// costs nothing; pictures and the clipboard store are let go.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
         self.files.cancel(self.next_generation());
+        self.preview.clear();
+        self.clip.borrow_mut().take();
         // glibc keeps what was freed unless asked to hand it back.
         glib::timeout_add_local_once(Duration::from_millis(300), || unsafe {
             libc::malloc_trim(0);
@@ -241,6 +289,15 @@ impl Launcher {
         self.view.set(view);
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
+        let clipboard = VIEWS[view].kind == Kind::Clipboard;
+        self.preview.root.set_visible(clipboard);
+        self.rows.scroller.set_hexpand(!clipboard);
+        self.rows
+            .scroller
+            .set_size_request(if clipboard { CLIP_LIST_WIDTH } else { -1 }, -1);
+        if !clipboard {
+            self.preview.clear();
+        }
     }
 
     /// Puts `query` in the field without treating it as typing.
@@ -278,8 +335,8 @@ impl Launcher {
         self.refresh();
     }
 
-    /// Lists what the view finds for the query. Apps are ranked at once;
-    /// files arrive from the search thread (`files_found`).
+    /// Lists what the view finds for the query. Apps and the clipboard are
+    /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
         let generation = self.next_generation();
         let text = self.entry.text().to_string();
@@ -323,6 +380,10 @@ impl Launcher {
             Kind::Files => self
                 .files
                 .request(generation, text, FILES_LIMIT * FILE_CANDIDATES),
+            Kind::Clipboard => {
+                self.files.cancel(generation);
+                self.rows.set(self.clip_rows(&text), false);
+            }
         }
     }
 
@@ -448,14 +509,100 @@ impl Launcher {
         }
     }
 
+    /// The clipboard history: newest first, or by match, recency, repeats
+    /// and pins for a query.
+    fn clip_rows(&self, query: &str) -> Vec<Row> {
+        let mut clip = self.clip.borrow_mut();
+        let clip = clip.get_or_insert_with(|| {
+            let store = Store::open_read_only(&rn::dirs::data());
+            let entries = store
+                .as_ref()
+                .and_then(|s| s.list().ok())
+                .unwrap_or_default();
+            Clip { store, entries }
+        });
+        let now = clipboard::now();
+        let order: Vec<usize> = if query.trim().is_empty() {
+            (0..clip.entries.len().min(CLIP_ROWS)).collect()
+        } else {
+            self.ranker
+                .borrow_mut()
+                .rank_by(&clip.entries, query, CLIP_ROWS, |i| {
+                    let e = &clip.entries[i];
+                    0.5 * rank::decay(now - e.used_at, 3.0)
+                        + 0.3 * rank::frecency(e.uses.saturating_sub(1), now, now)
+                        + if e.pinned { 0.2 } else { 0.0 }
+                })
+        };
+        order
+            .into_iter()
+            .map(|i| {
+                let e = &clip.entries[i];
+                let age = clipboard::age_short(now - e.used_at);
+                Row {
+                    title: e.preview.clone(),
+                    subtitle: String::new(),
+                    icon: Icon::Name(
+                        match e.kind {
+                            ClipKind::Text => "text-x-generic",
+                            ClipKind::Link => "text-html",
+                            ClipKind::File => "folder",
+                            ClipKind::Image => "image-x-generic",
+                        }
+                        .into(),
+                    ),
+                    accessory: if e.pinned { format!("★ {age}") } else { age },
+                    action: Action::Clip(e.id),
+                }
+            })
+            .collect()
+    }
+
+    fn schedule_preview(self: &Rc<Self>) {
+        if VIEWS[self.view.get()].kind != Kind::Clipboard {
+            return;
+        }
+        if let Some(source) = self.preview_wait.borrow_mut().take() {
+            source.remove();
+        }
+        let (this, wait) = (Rc::downgrade(self), self.preview_wait.clone());
+        let source = glib::timeout_add_local_once(PREVIEW_DELAY, move || {
+            wait.borrow_mut().take();
+            if let Some(this) = this.upgrade() {
+                this.show_preview();
+            }
+        });
+        *self.preview_wait.borrow_mut() = Some(source);
+    }
+
+    fn show_preview(&self) {
+        let clip = self.clip.borrow();
+        let id = match self.rows.selected().and_then(|i| self.rows.action(i)) {
+            Some(Action::Clip(id)) => Some(id),
+            _ => None,
+        };
+        let entry = clip
+            .as_ref()
+            .and_then(|c| c.entries.iter().find(|e| Some(e.id) == id));
+        self.preview.show(
+            entry,
+            clip.as_ref().and_then(|c| c.store.as_ref()),
+            clipboard::now(),
+        );
+    }
+
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let clipboard = VIEWS[self.view.get()].kind == Kind::Clipboard;
+        let at_end = self.entry.position() as usize >= self.entry.text().chars().count();
         if key == gdk::Key::Escape {
             self.hide();
         } else if key == gdk::Key::Down || ctrl && (key == gdk::Key::j || key == gdk::Key::n) {
             self.rows.step(1);
-        } else if key == gdk::Key::Up || ctrl && (key == gdk::Key::k || key == gdk::Key::p) {
+        } else if key == gdk::Key::Up
+            || ctrl && (key == gdk::Key::k || !clipboard && key == gdk::Key::p)
+        {
             self.rows.step(-1);
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if let Some(i) = self.rows.selected() {
@@ -463,6 +610,10 @@ impl Launcher {
             }
         } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
             self.copy_path();
+        } else if clipboard && ctrl && key == gdk::Key::p {
+            self.edit_clip(|store, entry| store.set_pinned(entry.id, !entry.pinned));
+        } else if clipboard && key == gdk::Key::Delete && at_end {
+            self.edit_clip(|store, entry| store.delete(entry.id));
         } else if key == gdk::Key::BackSpace && self.entry.text().is_empty() && self.view.get() != 0
         {
             self.set_view(0);
@@ -513,6 +664,20 @@ impl Launcher {
                     .record(&format!("file:{path}"), now);
                 self.hide();
             }
+            Action::Clip(id) => {
+                let content = self
+                    .clip
+                    .borrow()
+                    .as_ref()
+                    .and_then(|c| c.store.as_ref())
+                    .and_then(|s| s.content(id).ok().flatten());
+                if let Some((entry, bytes)) = content
+                    && let Err(error) = clipboard::copy(&entry.mime, &bytes)
+                {
+                    eprintln!("rn: {error}");
+                }
+                self.hide();
+            }
         }
     }
 
@@ -524,6 +689,36 @@ impl Launcher {
                 eprintln!("rn: {error}");
             }
             self.hide();
+        }
+    }
+
+    /// Changes the selected clipboard entry through a writable store, then
+    /// lists the history again with the selection kept in place.
+    fn edit_clip(self: &Rc<Self>, edit: impl FnOnce(&Store, &Entry) -> rusqlite::Result<()>) {
+        let Some(Action::Clip(id)) = self.rows.selected().and_then(|i| self.rows.action(i)) else {
+            return;
+        };
+        let entry = self
+            .clip
+            .borrow()
+            .as_ref()
+            .and_then(|c| c.entries.iter().find(|e| e.id == id).cloned());
+        let Some(entry) = entry else { return };
+        match Store::open(&rn::dirs::data()) {
+            Ok(store) => {
+                if let Err(error) = edit(&store, &entry) {
+                    eprintln!("rn: clipboard history: {error}");
+                }
+            }
+            Err(error) => eprintln!("rn: clipboard history: {error}"),
+        }
+        let selected = self.rows.selected().unwrap_or(0);
+        self.clip.borrow_mut().take();
+        let rows = self.clip_rows(&self.entry.text());
+        let count = rows.len();
+        self.rows.set(rows, false);
+        if count > 0 {
+            self.rows.select(Some(selected.min(count - 1)));
         }
     }
 

@@ -51,8 +51,7 @@ pub fn run() -> ExitCode {
     let launcher = ui::Launcher::new();
     let config = rn::config::load();
     let reload = Rc::downgrade(&launcher);
-    // Kept until the daemon exits: it owns the index timer.
-    let _background = Background::start(&config, move || {
+    let background = Background::start(&config, move || {
         if let Some(launcher) = reload.upgrade() {
             launcher.index_changed();
         }
@@ -67,6 +66,7 @@ pub fn run() -> ExitCode {
         glib::ControlFlow::Continue
     });
     main_loop.run();
+    background.stop();
     let _ = std::fs::remove_file(&path);
     ExitCode::SUCCESS
 }
@@ -96,6 +96,10 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
+        }
+        Ok(Request::ClipChanged) => {
+            launcher.clip_changed();
+            String::new()
         }
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
         Ok(Request::Quit) => {

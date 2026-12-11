@@ -10,6 +10,7 @@ pub enum Kind {
     Root,
     Apps,
     Files,
+    Clipboard,
 }
 
 pub struct View {
@@ -46,6 +47,13 @@ pub const VIEWS: &[View] = &[
         lists_when_empty: false,
         kind: Kind::Files,
     },
+    View {
+        name: "clipboard",
+        title: "Clipboard",
+        prefix: Some("c"),
+        lists_when_empty: true,
+        kind: Kind::Clipboard,
+    },
 ];
 
 pub fn index(name: &str) -> Option<usize> {
@@ -77,5 +85,6 @@ mod tests {
             split_prefix("f:report"),
             Some((index("files").unwrap(), "report"))
         );
+        assert_eq!(split_prefix("c:"), Some((index("clipboard").unwrap(), "")));
     }
 }

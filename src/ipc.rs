@@ -26,6 +26,9 @@ pub enum Request {
     /// the selected one first marked with `*` in its accessory: for tests
     /// and for seeing what a query finds.
     Rows,
+    /// The clipboard history changed: sent by `rn clip-store`, so a shown
+    /// history lists the new entry.
+    ClipChanged,
     Quit,
 }
 
@@ -40,7 +43,12 @@ pub fn socket_path() -> PathBuf {
 pub fn send(request: &Request) -> Result<String, String> {
     let stream = match UnixStream::connect(socket_path()) {
         Ok(stream) => stream,
-        Err(_) if matches!(request, Request::Quit | Request::Mem | Request::Rows) => {
+        Err(_)
+            if matches!(
+                request,
+                Request::Quit | Request::Mem | Request::Rows | Request::ClipChanged
+            ) =>
+        {
             return Err("the daemon is not running".into());
         }
         Err(_) => {

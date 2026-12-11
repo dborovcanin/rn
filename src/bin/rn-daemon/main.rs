@@ -5,6 +5,7 @@
 mod background;
 mod daemon;
 mod mem;
+mod preview;
 mod rows;
 mod search;
 mod ui;

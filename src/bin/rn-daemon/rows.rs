@@ -32,6 +32,8 @@ pub enum Action {
     OpenView(usize),
     /// Opens a file or directory.
     OpenPath(String),
+    /// Copies clipboard entry `id` back.
+    Clip(i64),
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,9 @@ pub struct Row {
     pub accessory: String,
     pub action: Action,
 }
+
+/// Called with the new selection.
+type OnSelect = Box<dyn Fn(Option<usize>)>;
 
 struct Slot {
     row: gtk::ListBoxRow,
@@ -60,6 +65,7 @@ pub struct RowList {
     rows: RefCell<Vec<Row>>,
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, gtk::IconPaintable>>,
+    on_select: RefCell<Option<OnSelect>>,
 }
 
 impl RowList {
@@ -81,6 +87,7 @@ impl RowList {
             rows: RefCell::default(),
             selected: Cell::new(None),
             icons: RefCell::default(),
+            on_select: RefCell::default(),
         })
     }
 
@@ -88,6 +95,11 @@ impl RowList {
     pub fn connect_activate(&self, activate: impl Fn(usize) + 'static) {
         self.list
             .connect_row_activated(move |_, row| activate(row.index().max(0) as usize));
+    }
+
+    /// `changed(selected)` whenever the selection moves.
+    pub fn connect_selected(&self, changed: impl Fn(Option<usize>) + 'static) {
+        *self.on_select.borrow_mut() = Some(Box::new(changed));
     }
 
     pub fn len(&self) -> usize {
@@ -159,6 +171,10 @@ impl RowList {
         if let Some(slot) = index.and_then(|i| slots.get(i)) {
             slot.row.add_css_class("selected");
             self.scroll_to(&slot.row);
+        }
+        drop(slots);
+        if let Some(changed) = self.on_select.borrow().as_ref() {
+            changed(index);
         }
     }
 

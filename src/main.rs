@@ -17,7 +17,12 @@ fn main() -> ExitCode {
         ["index"] => return index(),
         ["clip-store"] => {
             return match rn::clipboard::store_from_wl_paste() {
-                Ok(_) => ExitCode::SUCCESS,
+                Ok(true) => {
+                    // Only a daemon already running cares.
+                    let _ = ipc::send(&ipc::Request::ClipChanged);
+                    ExitCode::SUCCESS
+                }
+                Ok(false) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("rn clip-store: {error}");
                     ExitCode::FAILURE
