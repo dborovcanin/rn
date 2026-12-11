@@ -1,0 +1,165 @@
+//! What the views find, end to end: the real daemon in a headless sway (see
+//! `common`), files indexed from the session's own home, clipboard history
+//! from its own clipboard. Skipped where sway is not installed.
+
+mod common;
+
+use common::Session;
+use std::process::Stdio;
+use std::time::Duration;
+
+/// Writes `files` under the session's home and starts the daemon, which
+/// indexes them; returns once the index exists.
+fn session_with_files(files: &[&str]) -> Option<Session> {
+    let session = Session::try_start()?;
+    for file in files {
+        let path = session.path("home").join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+    Some(session)
+}
+
+fn wait_for_index(session: &Session) {
+    let index = session.path("cache").join("rn/files.idx");
+    for _ in 0..200 {
+        if index.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    panic!("no index at {}", index.display());
+}
+
+/// Sets `file`'s modified time to `stamp` (as `touch -d` reads it).
+fn touch(session: &Session, file: &str, stamp: &str) {
+    let status = std::process::Command::new("touch")
+        .arg("-d")
+        .arg(stamp)
+        .arg(session.path("home").join(file))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[test]
+fn files_view_finds_indexed_files_newest_edit_first() {
+    let Some(session) = session_with_files(&[
+        "new/report.md",
+        "old/report.md",
+        "docs/notes.txt",
+        ".git/report",
+    ]) else {
+        return;
+    };
+    touch(&session, "old/report.md", "2019-01-01");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "files", "report"]);
+    let titles = session.wait_titles("files for report", |t| t.len() >= 2);
+    assert_eq!(titles, ["report.md", "report.md"], "and nothing from .git");
+    let subtitles: Vec<String> = session.rows().into_iter().map(|[_, s, _]| s).collect();
+    assert_eq!(
+        subtitles,
+        ["~/new", "~/old"],
+        "same match: the newer edit first"
+    );
+
+    session.rn(&["open", "files", "notes"]);
+    session.wait_titles("files for notes", |t| t == ["notes.txt"]);
+}
+
+#[test]
+fn files_picked_often_rank_first() {
+    let Some(session) = session_with_files(&["new/report.md", "old/report.md"]) else {
+        return;
+    };
+    touch(&session, "old/report.md", "2019-01-01");
+    let old = session.path("home").join("old/report.md");
+    let mut uses = rn::frecency::Frecency::open(&session.path("data").join("rn"));
+    for _ in 0..10 {
+        uses.record(&format!("file:{}", old.display()), rn::clipboard::now());
+    }
+    drop(uses);
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "files", "report"]);
+    session.wait_titles("files for report", |t| t.len() == 2);
+    let subtitles: Vec<String> = session.rows().into_iter().map(|[_, s, _]| s).collect();
+    assert_eq!(
+        subtitles,
+        ["~/old", "~/new"],
+        "used ten times today beats a fresh edit"
+    );
+}
+
+#[test]
+fn root_lists_files_after_the_first_apps() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| t.iter().any(|t| t == "zqxreport.md"));
+    // One letter does not search files.
+    session.rn(&["open", "root", "z"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !session
+            .wait_titles("root for z", |_| true)
+            .contains(&"zqxreport.md".into())
+    );
+}
+
+fn copy(session: &Session, args: &[&str], input: &[u8]) {
+    use std::io::Write;
+    let mut child = session
+        .command("wl-copy")
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("clipboard tests need wl-clipboard");
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    // wl-copy forks to serve the paste and its first process ends.
+    child.wait().unwrap();
+}
+
+#[test]
+fn clipboard_history_records_copies_newest_first() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    // The watcher starts with the daemon; give it a moment to connect.
+    std::thread::sleep(Duration::from_millis(300));
+    copy(&session, &[], b"first entry");
+    session.rn(&["open", "clipboard"]);
+    session.wait_titles("history", |t| t == ["first entry"]);
+
+    copy(&session, &[], b"second entry");
+    copy(&session, &["--sensitive"], b"hunter2");
+    copy(&session, &["--type", "image/png"], &png(30, 20));
+    // Copied again: back on top, not twice.
+    copy(&session, &[], b"first entry");
+    // A shown history lists each copy as it is recorded.
+    let titles = session.wait_titles("history", |t| t.len() == 3 && t[0] == "first entry");
+    assert_eq!(
+        titles,
+        ["first entry", "Image 30×20", "second entry"],
+        "no password"
+    );
+
+    session.rn(&["open", "clipboard", "second"]);
+    session.wait_titles("history for second", |t| t == ["second entry"]);
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}

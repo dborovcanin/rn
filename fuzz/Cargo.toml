@@ -1,0 +1,65 @@
+[package]
+name = "rn-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rn = { path = ".." }
+serde_json = "1"
+
+[[bin]]
+name = "desktop_entry"
+path = "fuzz_targets/desktop_entry.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "prefix"
+path = "fuzz_targets/prefix.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "file_search"
+path = "fuzz_targets/file_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "clipboard_classify"
+path = "fuzz_targets/clipboard_classify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "socket_request"
+path = "fuzz_targets/socket_request.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "rank"
+path = "fuzz_targets/rank.rs"
+test = false
+doc = false
+bench = false

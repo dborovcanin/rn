@@ -1,0 +1,130 @@
+//! End-to-end speed and memory of the real binary, in a headless sway (see
+//! `common`). Release build only: `make perf`.
+//!
+//! Each figure has a budget about three times what was measured when it was
+//! set, and DESIGN.md's memory budget as the ceiling. Raise a budget only
+//! with a reason in the commit message.
+
+mod common;
+
+use common::{Session, median_max};
+use std::time::Duration;
+
+/// `rn toggle` with no daemon running, until the window is shown: measured
+/// 60-90 ms.
+const BUDGET_COLD_START_MS: u64 = 300;
+/// One `rn toggle` against a running daemon, client start included: the
+/// cost of a key press. Measured 1.1 ms.
+const BUDGET_TOGGLE_MS: u64 = 10;
+/// One `rn open root <query>`: client, ranking and list update. Measured
+/// 1.2 ms (files arrive later, from the search thread).
+const BUDGET_QUERY_MS: u64 = 10;
+/// `rn open clipboard <query>` with 2000 entries recorded: client, ranking
+/// and the list updated. Measured 1.3 ms.
+const BUDGET_CLIPBOARD_MS: u64 = 10;
+/// PSS with the apps view listed. DESIGN.md: 80-120 MB for everything.
+const BUDGET_PSS_MB: f64 = 120.0;
+/// Anonymous memory gained over 40 show and hide cycles after warming up:
+/// what a leak would show as.
+const BUDGET_GROWTH_MB: f64 = 4.0;
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn cold_start_and_toggle_are_fast() {
+    let session = Session::start();
+    let (_, cold) = session.rn(&["toggle"]);
+    eprintln!("perf cold start: {cold:?} (budget {BUDGET_COLD_START_MS} ms)");
+    assert!(cold <= Duration::from_millis(BUDGET_COLD_START_MS));
+
+    let times: Vec<Duration> = (0..40).map(|_| session.rn(&["toggle", "apps"]).1).collect();
+    let (median, max) = median_max(times);
+    eprintln!("perf toggle: median {median:?}, max {max:?} (budget {BUDGET_TOGGLE_MS} ms)");
+    assert!(median <= Duration::from_millis(BUDGET_TOGGLE_MS));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn typing_a_query_is_fast() {
+    let session = Session::start();
+    session.rn(&["toggle"]);
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        for query in ["f", "fi", "fir", "fire", "firef", "", "t", "te", "ter"] {
+            times.push(session.rn(&["open", "root", query]).1);
+        }
+    }
+    let (median, max) = median_max(times);
+    eprintln!("perf query: median {median:?}, max {max:?} (budget {BUDGET_QUERY_MS} ms)");
+    assert!(median <= Duration::from_millis(BUDGET_QUERY_MS));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn memory_stays_in_budget_and_does_not_grow() {
+    let session = Session::start();
+    let cycle = |n: usize| {
+        for _ in 0..n {
+            session.rn(&["toggle", "apps"]);
+            std::thread::sleep(Duration::from_millis(30));
+            session.rn(&["toggle", "apps"]);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    };
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(300));
+    let start = session.mem();
+    cycle(10);
+    let warm = session.mem();
+    cycle(40);
+    let after = session.mem();
+    session.rn(&["open", "apps"]);
+    std::thread::sleep(Duration::from_millis(500));
+    let shown = session.mem();
+    eprintln!(
+        "perf memory: start {start:?}, warm {warm:?}, after 40 more {after:?}, apps shown {shown:?}"
+    );
+    let growth = after.anon - warm.anon;
+    assert!(
+        growth <= BUDGET_GROWTH_MB,
+        "anonymous memory grew {growth:.1} MB over 40 show and hide cycles"
+    );
+    assert!(
+        shown.pss <= BUDGET_PSS_MB,
+        "PSS {:.1} MB is over the {BUDGET_PSS_MB} MB budget",
+        shown.pss
+    );
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn searching_a_full_clipboard_history_is_fast() {
+    let session = Session::start();
+    let mut store = rn::clipboard::Store::open(&session.path("data").join("rn")).unwrap();
+    let limits = rn::clipboard::Limits {
+        max_entries: 2000,
+        max_total: 200 << 20,
+    };
+    for i in 0..2000 {
+        let text = format!("entry {i} cargo build --release https://example.org/{i}");
+        store
+            .insert("text/plain", text.as_bytes(), i, limits)
+            .unwrap();
+    }
+    drop(store);
+    session.rn(&["toggle"]);
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        for query in ["", "c", "ca", "car", "cargo", "", "e", "en", "entry 1"] {
+            times.push(session.rn(&["open", "clipboard", query]).1);
+        }
+    }
+    let (median, max) = median_max(times);
+    eprintln!(
+        "perf clipboard view: median {median:?}, max {max:?} (budget {BUDGET_CLIPBOARD_MS} ms)"
+    );
+    assert!(median <= Duration::from_millis(BUDGET_CLIPBOARD_MS));
+    std::thread::sleep(Duration::from_millis(500));
+    let mem = session.mem();
+    eprintln!("perf clipboard view memory: {mem:?}");
+    assert!(mem.pss <= BUDGET_PSS_MB);
+}
