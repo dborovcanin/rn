@@ -10,6 +10,21 @@ pub struct Config {
     pub files: Files,
     pub clipboard: Clipboard,
     pub footer: Footer,
+    pub window: Window,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default)]
+pub struct Window {
+    /// Moving parts: the loading bar, and GTK's own animations. Off, the
+    /// loading bar is a still line.
+    pub animations: bool,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self { animations: true }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +141,7 @@ mod tests {
         assert_eq!(config.clipboard.max_entries, 2000);
         assert_eq!(config.clipboard.max_total_bytes(), 200 << 20);
         assert_eq!(config.footer.time_format, "%H:%M");
+        assert!(config.window.animations);
     }
 
     #[test]

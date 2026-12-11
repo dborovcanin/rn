@@ -6,6 +6,7 @@
 use crate::background::{Background, ClipState};
 use crate::daemon;
 use crate::footer::{Footer, Hint, hint};
+use crate::loader::{self, Loader};
 use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, Row, RowList};
 use crate::search::{FileSearch, Found};
@@ -25,9 +26,11 @@ use std::time::Duration;
 const WIDTH: i32 = 960;
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
-const HEIGHT: i32 = 600 + FOOTER_HEIGHT;
+/// The rule under the search field, with its margin.
+const RULE_HEIGHT: i32 = 6 + loader::HEIGHT;
+const HEIGHT: i32 = 600 + FOOTER_HEIGHT + RULE_HEIGHT;
 /// The list's share of the height, under the search field.
-const BODY_HEIGHT: i32 = HEIGHT - 76 - FOOTER_HEIGHT;
+const BODY_HEIGHT: i32 = HEIGHT - 76 - FOOTER_HEIGHT - RULE_HEIGHT;
 /// The list's width beside the clipboard preview.
 const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
@@ -47,6 +50,17 @@ const CLIP_ROWS: usize = 200;
 /// The preview waits this long after the selection moves, so holding an
 /// arrow key does not decode every picture on the way.
 const PREVIEW_DELAY: Duration = Duration::from_millis(40);
+
+/// Reads `config.toml` for what the window shows: the clock's format and
+/// whether anything moves.
+fn apply_config(footer: &Footer, loader: &Loader) {
+    let config = rn::config::load();
+    footer.set_time_format(&config.footer.time_format);
+    loader.set_animate(config.window.animations);
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(config.window.animations);
+    }
+}
 
 /// Loads `theme.toml` into `css` and sets its icon theme.
 fn apply_theme(css: &gtk::CssProvider) {
@@ -72,6 +86,7 @@ pub struct Launcher {
     rows: Rc<RowList>,
     preview: Preview,
     footer: Footer,
+    loader: Rc<Loader>,
     preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
@@ -140,10 +155,12 @@ impl Launcher {
         frame.add_css_class("frame");
         // Children are clipped to the rounded corners.
         frame.set_overflow(gtk::Overflow::Hidden);
+        let loader = Loader::new();
         frame.append(&bar);
+        frame.append(&loader.root);
         frame.append(&body);
         let footer = Footer::new();
-        footer.set_time_format(&rn::config::load().footer.time_format);
+        apply_config(&footer, &loader);
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         window.set_child(Some(&frame));
@@ -158,6 +175,7 @@ impl Launcher {
             rows,
             preview,
             footer,
+            loader,
             preview_wait: Rc::default(),
             view: Cell::new(0),
             quiet: Cell::new(false),
@@ -251,8 +269,7 @@ impl Launcher {
     /// Reads the theme and the footer's time format again: `rn reload`.
     pub fn reload(&self) {
         apply_theme(&self.css);
-        self.footer
-            .set_time_format(&rn::config::load().footer.time_format);
+        apply_config(&self.footer, &self.loader);
     }
 
     /// Called when the index was rebuilt.
@@ -296,6 +313,7 @@ impl Launcher {
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
         self.footer.stop_clock();
+        self.loader.stop();
         self.files.cancel(self.next_generation());
         self.files.release();
         self.preview.clear();
@@ -370,10 +388,12 @@ impl Launcher {
         if self.body.get_visible() != full {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
+            self.loader.root.set_visible(full);
             if let Some(surface) = self.window.surface() {
                 surface.request_layout();
             }
         }
+        let mut searching = false;
         match view.kind {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
@@ -390,6 +410,7 @@ impl Launcher {
                 if text.trim().chars().count() >= ROOT_FILES_FROM {
                     self.files
                         .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
+                    searching = true;
                 } else {
                     self.files.cancel(generation);
                 }
@@ -403,9 +424,11 @@ impl Launcher {
                 self.rows.set(Vec::new(), false);
             }
             // The rows of the last query stay until this one's arrive.
-            Kind::Files => self
-                .files
-                .request(generation, text, FILES_LIMIT * FILE_CANDIDATES),
+            Kind::Files => {
+                self.files
+                    .request(generation, text, FILES_LIMIT * FILE_CANDIDATES);
+                searching = true;
+            }
             Kind::Clipboard => {
                 self.files.cancel(generation);
                 self.rows.set(self.clip_rows(&text), false);
@@ -416,6 +439,7 @@ impl Launcher {
                 self.rows.set(calc_rows(&text, true), false);
             }
         }
+        self.loader.set_loading(searching);
     }
 
     /// Apps by match and use; by use, then name, when nothing is typed.
@@ -484,6 +508,7 @@ impl Launcher {
         if found.generation != self.generation.get() {
             return;
         }
+        self.loader.set_loading(false);
         let kind = VIEWS[self.view.get()].kind;
         let limit = if kind == Kind::Root {
             ROOT_FILES
