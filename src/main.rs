@@ -7,8 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str =
-    "usage: rn [toggle [view] | open <view> [query] | mem | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | rows | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -36,6 +35,7 @@ fn main() -> ExitCode {
             query: query.join(" "),
         },
         ["mem"] => ipc::Request::Mem,
+        ["rows"] => ipc::Request::Rows,
         ["quit"] => ipc::Request::Quit,
         _ => {
             eprintln!("{USAGE}");
@@ -46,6 +46,13 @@ fn main() -> ExitCode {
         Ok(reply) if reply.starts_with("error: ") => {
             eprintln!("rn: {}", &reply[7..]);
             ExitCode::FAILURE
+        }
+        Ok(reply) if matches!(request, ipc::Request::Rows) => {
+            let rows: Vec<[String; 3]> = serde_json::from_str(&reply).unwrap_or_default();
+            for [title, subtitle, accessory] in rows {
+                println!("{title}\t{subtitle}\t{accessory}");
+            }
+            ExitCode::SUCCESS
         }
         Ok(reply) => {
             if !reply.is_empty() {

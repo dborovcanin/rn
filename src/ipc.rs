@@ -22,6 +22,10 @@ pub enum Request {
     },
     /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
     Mem,
+    /// The rows shown, as a JSON array of `[title, subtitle, accessory]`,
+    /// the selected one first marked with `*` in its accessory: for tests
+    /// and for seeing what a query finds.
+    Rows,
     Quit,
 }
 
@@ -36,7 +40,7 @@ pub fn socket_path() -> PathBuf {
 pub fn send(request: &Request) -> Result<String, String> {
     let stream = match UnixStream::connect(socket_path()) {
         Ok(stream) => stream,
-        Err(_) if matches!(request, Request::Quit | Request::Mem) => {
+        Err(_) if matches!(request, Request::Quit | Request::Mem | Request::Rows) => {
             return Err("the daemon is not running".into());
         }
         Err(_) => {

@@ -1,25 +1,28 @@
 //! The window: a search field and a list, on a layer surface above other
-//! windows. Hidden between uses, not destroyed, so showing it is instant.
+//! windows. Hidden between uses, not destroyed, so showing it is instant;
+//! and showing it again on the same view and query rebuilds nothing.
 
 use crate::daemon;
+use crate::rows::{Action, Icon, Row, RowList};
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, gio, glib, pango};
+use gtk4::{self as gtk, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
 use rn::apps::{self, App};
-use rn::views::{self, VIEWS};
+use rn::clipboard;
+use rn::frecency::Frecency;
+use rn::rank::{self, Ranker, Weights};
+use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 const WIDTH: i32 = 960;
 const HEIGHT: i32 = 600;
 /// The list's share of the height, under the search field.
-const LIST_HEIGHT: i32 = HEIGHT - 76;
-const ICON_SIZE: i32 = 32;
+const BODY_HEIGHT: i32 = HEIGHT - 76;
 const ICON_THEME: &str = "Papirus-Dark";
-/// Rows shown for a query; an empty query in a view that lists lists all.
-const MAX_ROWS: usize = 50;
+/// Apps listed for a query in the apps view.
+const MAX_APPS: usize = 50;
 
 /// Every node the window draws is styled here, since the user's own GTK
 /// stylesheet (loaded just below this one) colours entries, lists, rows and
@@ -42,46 +45,32 @@ window.rn { background: transparent; }
   background: #89b4fa; color: #1e1e2e; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
 }
-scrolledwindow { margin-top: 8px; background: transparent; color: inherit; }
-listview { background: transparent; color: inherit; }
-listview > row {
+.body { margin-top: 8px; }
+scrolledwindow { background: transparent; color: inherit; }
+list.rows { background: transparent; color: inherit; }
+list.rows > row {
   background: transparent; color: inherit;
   border-radius: 10px; padding: 6px 10px;
 }
-listview > row:hover { background: alpha(#89b4fa, 0.10); }
-listview > row:selected { background: alpha(#89b4fa, 0.25); color: inherit; }
+list.rows > row:hover { background: alpha(#89b4fa, 0.10); }
+list.rows > row.selected { background: alpha(#89b4fa, 0.25); }
 .subtitle { opacity: 0.6; font-size: 10pt; }
+.accessory { opacity: 0.6; font-size: 10pt; margin-left: 8px; }
 "#;
-
-/// One row of the list.
-struct Row {
-    title: String,
-    subtitle: String,
-    /// An icon name, or an absolute path.
-    icon: String,
-    action: Action,
-}
-
-#[derive(Clone, Copy)]
-enum Action {
-    /// Starts `apps[i]`.
-    Launch(usize),
-    /// Switches to `VIEWS[i]`.
-    OpenView(usize),
-}
 
 pub struct Launcher {
     window: gtk::Window,
     entry: gtk::Entry,
     chip: gtk::Label,
-    scroller: gtk::ScrolledWindow,
-    list: gtk::ListView,
-    store: gio::ListStore,
-    selection: gtk::SingleSelection,
+    body: gtk::Box,
+    rows: Rc<RowList>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
+    /// Set while the field's text is changed from here, not typed.
+    quiet: Cell<bool>,
     apps: Vec<App>,
-    matcher: RefCell<Matcher>,
+    ranker: RefCell<Ranker>,
+    frecency: RefCell<Frecency>,
 }
 
 impl Launcher {
@@ -123,34 +112,30 @@ impl Launcher {
         bar.append(&chip);
         bar.append(&entry);
 
-        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let selection = gtk::SingleSelection::new(Some(store.clone()));
-        let list = gtk::ListView::new(Some(selection.clone()), Some(row_factory()));
-        list.set_single_click_activate(true);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_height(LIST_HEIGHT)
-            .child(&list)
-            .build();
+        let rows = RowList::new();
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.add_css_class("body");
+        body.set_size_request(-1, BODY_HEIGHT);
+        body.append(&rows.scroller);
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.add_css_class("frame");
         // Children are clipped to the rounded corners.
         frame.set_overflow(gtk::Overflow::Hidden);
         frame.append(&bar);
-        frame.append(&scroller);
+        frame.append(&body);
         window.set_child(Some(&frame));
 
         let launcher = Rc::new(Self {
             window,
             entry,
             chip,
-            scroller,
-            list,
-            store,
-            selection,
+            body,
+            rows,
             view: Cell::new(0),
+            quiet: Cell::new(false),
             apps: apps::load(),
-            matcher: RefCell::new(Matcher::new(Config::DEFAULT)),
+            ranker: RefCell::default(),
+            frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
         });
         launcher.connect();
         launcher.refresh();
@@ -161,8 +146,7 @@ impl Launcher {
         let this = self.clone();
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
-        self.list
-            .connect_activate(move |_, position| this.activate(position));
+        self.rows.connect_activate(move |i| this.activate(i));
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = self.clone();
@@ -191,37 +175,49 @@ impl Launcher {
 
     /// Shows `view` with `query` typed.
     pub fn open(self: &Rc<Self>, view: usize, query: &str) {
-        self.set_view(view);
-        self.entry.set_text(query);
-        self.window.set_visible(true);
-        self.window.present();
+        let shown = self.window.is_visible();
+        if view != self.view.get() || self.entry.text() != query {
+            self.set_view(view);
+            self.set_query(query);
+            self.refresh();
+        }
+        if !shown {
+            self.window.set_visible(true);
+            self.window.present();
+        }
         self.entry.grab_focus();
         self.entry.set_position(-1);
     }
 
-    /// Hides the window; the next show starts on a clean root search.
+    /// Hides the window. What it showed stays, so showing the same again
+    /// costs nothing.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
-        self.set_view(0);
-        // Each map builds a new swapchain and rows; glibc keeps what they
-        // freed unless asked to hand it back.
-        glib::timeout_add_local_once(std::time::Duration::from_millis(300), || unsafe {
+        // glibc keeps what was freed unless asked to hand it back.
+        glib::timeout_add_local_once(Duration::from_millis(300), || unsafe {
             libc::malloc_trim(0);
         });
     }
 
-    fn set_view(self: &Rc<Self>, view: usize) {
+    fn set_view(&self, view: usize) {
         self.view.set(view);
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
-        if self.entry.text().is_empty() {
-            self.refresh();
-        } else {
-            self.entry.set_text("");
+    }
+
+    /// Puts `query` in the field without treating it as typing.
+    fn set_query(&self, query: &str) {
+        if self.entry.text() != query {
+            self.quiet.set(true);
+            self.entry.set_text(query);
+            self.quiet.set(false);
         }
     }
 
     fn changed(self: &Rc<Self>) {
+        if self.quiet.get() {
+            return;
+        }
         let text = self.entry.text();
         if self.view.get() == 0
             && let Some((view, rest)) = views::split_prefix(&text)
@@ -230,8 +226,9 @@ impl Launcher {
             let (this, rest) = (self.clone(), rest.to_string());
             glib::idle_add_local_once(move || {
                 this.set_view(view);
-                this.entry.set_text(&rest);
+                this.set_query(&rest);
                 this.entry.set_position(-1);
+                this.refresh();
             });
             return;
         }
@@ -240,68 +237,78 @@ impl Launcher {
 
     /// Lists what the view finds for the query.
     fn refresh(&self) {
-        let text = self.entry.text();
+        let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
-        let rows = if self.view.get() == 0 && text == ":" {
-            view_rows()
-        } else if text.is_empty() && !view.lists_when_empty {
-            Vec::new()
-        } else {
-            self.app_rows(&text)
-        };
         // Compact: the field alone until something is typed. A shown window
         // does not resize to new content by itself; asking the surface for a
         // new layout does, in place, where hiding and showing it again blinks.
         let full = !text.is_empty() || view.lists_when_empty;
-        if self.scroller.get_visible() != full {
-            self.scroller.set_visible(full);
+        if self.body.get_visible() != full {
+            self.body.set_visible(full);
             if let Some(surface) = self.window.surface() {
                 surface.request_layout();
             }
         }
-        let objects: Vec<glib::BoxedAnyObject> =
-            rows.into_iter().map(glib::BoxedAnyObject::new).collect();
-        self.store.splice(0, self.store.n_items(), &objects);
-        if !objects.is_empty() {
-            self.selection.set_selected(0);
-            self.list.scroll_to(0, gtk::ListScrollFlags::NONE, None);
+        match view.kind {
+            Kind::Root if text == ":" => self.rows.set(view_rows(), false),
+            Kind::Root => self.rows.set(self.root_app_rows(&text).0, false),
+            Kind::Apps => self.rows.set(self.app_rows(&text, MAX_APPS), false),
         }
     }
 
-    /// Apps by fuzzy score, the name counting twice the rest; by name when
-    /// nothing is typed.
-    fn app_rows(&self, query: &str) -> Vec<Row> {
-        let mut found: Vec<(u32, usize)> = if query.trim().is_empty() {
-            (0..self.apps.len()).map(|i| (0, i)).collect()
-        } else {
-            let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-            let mut matcher = self.matcher.borrow_mut();
-            let mut buf = Vec::new();
-            let mut found: Vec<(u32, usize)> = self
-                .apps
-                .iter()
-                .enumerate()
-                .filter_map(|(i, app)| {
-                    let name = pattern
-                        .score(Utf32Str::new(&app.name, &mut buf), &mut matcher)
-                        .map(|s| s * 2);
-                    let rest = pattern.score(Utf32Str::new(&app.haystack, &mut buf), &mut matcher);
-                    name.max(rest).map(|score| (score, i))
-                })
-                .collect();
-            // Ties keep the apps' name order.
-            found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-            found.truncate(MAX_ROWS);
-            found
-        };
+    /// Apps by match and use; by use, then name, when nothing is typed.
+    fn app_rows(&self, query: &str, limit: usize) -> Vec<Row> {
+        let found = self.rank_apps(query, limit);
+        self.rows_for_apps(found)
+    }
+
+    /// Root's apps: those whose name matches first, then those matched
+    /// only by their description or keywords; and how many are the first.
+    fn root_app_rows(&self, query: &str) -> (Vec<Row>, usize) {
+        if query.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let found = self.rank_apps(query, MAX_APPS);
+        let names = self
+            .ranker
+            .borrow_mut()
+            .name_matches(&self.apps, query, &found);
+        let (mut first, rest): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .zip(names)
+            .partition(|(_, by_name)| *by_name);
+        let count = first.len();
+        first.extend(rest);
+        (
+            self.rows_for_apps(first.into_iter().map(|(i, _)| i).collect()),
+            count,
+        )
+    }
+
+    fn rank_apps(&self, query: &str, limit: usize) -> Vec<usize> {
+        let now = clipboard::now();
+        let frecency = self.frecency.borrow();
+        self.ranker
+            .borrow_mut()
+            .rank_by(&self.apps, query, limit, |i| {
+                rank::boost(&frecency.signals(&self.apps[i].key()), Weights::APPS, now)
+            })
+    }
+
+    fn rows_for_apps(&self, found: Vec<usize>) -> Vec<Row> {
         found
-            .drain(..)
-            .map(|(_, i)| {
+            .into_iter()
+            .map(|i| {
                 let app = &self.apps[i];
                 Row {
                     title: app.name.clone(),
                     subtitle: app.subtitle.clone(),
-                    icon: app.icon.clone(),
+                    icon: if app.icon.starts_with('/') {
+                        Icon::Path(app.icon.clone())
+                    } else {
+                        Icon::Name(app.icon.clone())
+                    },
+                    accessory: String::new(),
                     action: Action::Launch(i),
                 }
             })
@@ -313,58 +320,62 @@ impl Launcher {
         if key == gdk::Key::Escape {
             self.hide();
         } else if key == gdk::Key::Down || ctrl && (key == gdk::Key::j || key == gdk::Key::n) {
-            self.step(1);
+            self.rows.step(1);
         } else if key == gdk::Key::Up || ctrl && (key == gdk::Key::k || key == gdk::Key::p) {
-            self.step(-1);
+            self.rows.step(-1);
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
-            self.activate(self.selection.selected());
+            if let Some(i) = self.rows.selected() {
+                self.activate(i);
+            }
         } else if key == gdk::Key::BackSpace && self.entry.text().is_empty() && self.view.get() != 0
         {
             self.set_view(0);
+            self.refresh();
         } else {
             return glib::Propagation::Proceed;
         }
         glib::Propagation::Stop
     }
 
-    fn step(&self, by: i32) {
-        let count = self.store.n_items();
-        if count == 0 {
-            return;
-        }
-        let current = self.selection.selected();
-        let next = if current == gtk::INVALID_LIST_POSITION {
-            0
-        } else {
-            (current as i64 + by as i64).clamp(0, count as i64 - 1) as u32
-        };
-        self.selection.set_selected(next);
-        self.list.scroll_to(next, gtk::ListScrollFlags::NONE, None);
-    }
-
-    fn activate(self: &Rc<Self>, position: u32) {
-        let Some(object) = self
-            .store
-            .item(position)
-            .and_downcast::<glib::BoxedAnyObject>()
-        else {
+    /// Return, or a click.
+    fn activate(self: &Rc<Self>, i: usize) {
+        let Some(action) = self.rows.action(i) else {
             return;
         };
-        let action = object.borrow::<Row>().action;
+        let now = clipboard::now();
         match action {
             Action::Launch(i) => {
-                if let Err(error) = self.apps[i].launch(if daemon::renderer_was_chosen() {
+                let app = &self.apps[i];
+                if let Err(error) = app.launch(if daemon::renderer_was_chosen() {
                     // The renderer chosen for this window is not the app's.
                     &["GSK_RENDERER"]
                 } else {
                     &[]
                 }) {
-                    eprintln!("rn: cannot start {}: {error}", self.apps[i].name);
+                    eprintln!("rn: cannot start {}: {error}", app.name);
                 }
+                self.frecency.borrow_mut().record(&app.key(), now);
                 self.hide();
             }
-            Action::OpenView(view) => self.set_view(view),
+            Action::OpenView(view) => {
+                self.set_view(view);
+                self.set_query("");
+                self.refresh();
+            }
         }
+    }
+
+    /// The rows shown, for `rn rows`; the selected row's accessory starts
+    /// with `*`. Empty while the window is hidden.
+    pub fn rows(&self) -> Vec<[String; 3]> {
+        if !self.window.is_visible() {
+            return Vec::new();
+        }
+        let mut rows = self.rows.texts();
+        if let Some(row) = self.rows.selected().and_then(|i| rows.get_mut(i)) {
+            row[2].insert(0, '*');
+        }
+        rows
     }
 
     /// The window's size now, for `rn mem`.
@@ -375,10 +386,11 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}",
             self.window.width(),
             self.window.height(),
-            self.scroller.get_visible()
+            self.body.get_visible(),
+            self.rows.len()
         )
     }
 }
@@ -392,69 +404,10 @@ fn view_rows() -> Vec<Row> {
             Some(Row {
                 title: view.title.into(),
                 subtitle: format!("{}:   rn toggle {}", view.prefix?, view.name),
-                icon: "view-list-symbolic".into(),
+                icon: Icon::Name("view-list-symbolic".into()),
+                accessory: String::new(),
                 action: Action::OpenView(i),
             })
         })
         .collect()
-}
-
-fn row_factory() -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let icon = gtk::Image::new();
-        icon.set_pixel_size(ICON_SIZE);
-        let label = |class: &str| {
-            let label = gtk::Label::new(None);
-            label.set_xalign(0.0);
-            label.set_ellipsize(pango::EllipsizeMode::End);
-            label.add_css_class(class);
-            label
-        };
-        let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        text.set_valign(gtk::Align::Center);
-        text.append(&label("title"));
-        text.append(&label("subtitle"));
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.append(&icon);
-        row.append(&text);
-        item.set_child(Some(&row));
-    });
-    factory.connect_bind(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let (Some(object), Some(row)) = (
-            item.item().and_downcast::<glib::BoxedAnyObject>(),
-            item.child(),
-        ) else {
-            return;
-        };
-        let data = object.borrow::<Row>();
-        let icon = row.first_child().and_downcast::<gtk::Image>();
-        let title = icon
-            .as_ref()
-            .and_then(|i| i.next_sibling())
-            .and_then(|text| text.first_child())
-            .and_downcast::<gtk::Label>();
-        let subtitle = title
-            .as_ref()
-            .and_then(|t| t.next_sibling())
-            .and_downcast::<gtk::Label>();
-        let (Some(icon), Some(title), Some(subtitle)) = (icon, title, subtitle) else {
-            return;
-        };
-        if data.icon.starts_with('/') {
-            icon.set_from_file(Some(&data.icon));
-        } else {
-            icon.set_icon_name(Some(&data.icon));
-        }
-        title.set_text(&data.title);
-        subtitle.set_text(&data.subtitle);
-        subtitle.set_visible(!data.subtitle.is_empty());
-    });
-    factory
 }

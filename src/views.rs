@@ -3,6 +3,14 @@
 
 pub const ROOT: &str = "root";
 
+/// What a view lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Apps.
+    Root,
+    Apps,
+}
+
 pub struct View {
     pub name: &'static str,
     /// Shown in the chip left of the search field.
@@ -12,6 +20,7 @@ pub struct View {
     /// Lists everything before anything is typed; otherwise the window stays
     /// compact (the search field alone) until the first character.
     pub lists_when_empty: bool,
+    pub kind: Kind,
 }
 
 pub const VIEWS: &[View] = &[
@@ -20,12 +29,14 @@ pub const VIEWS: &[View] = &[
         title: "Search",
         prefix: None,
         lists_when_empty: false,
+        kind: Kind::Root,
     },
     View {
         name: "apps",
         title: "Applications",
         prefix: Some("a"),
         lists_when_empty: true,
+        kind: Kind::Apps,
     },
 ];
 

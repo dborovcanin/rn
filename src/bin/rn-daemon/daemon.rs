@@ -1,4 +1,4 @@
-//! `rn daemon`: the window, kept between uses, and the socket that shows
+//! The daemon: the window, kept between uses, and the socket that shows
 //! and hides it.
 
 use crate::{mem, ui};
@@ -89,6 +89,7 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }
+        Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
         Ok(Request::Quit) => {
             main_loop.quit();
             String::new()

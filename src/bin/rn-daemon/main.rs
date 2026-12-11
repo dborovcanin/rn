@@ -4,6 +4,7 @@
 
 mod daemon;
 mod mem;
+mod rows;
 mod ui;
 
 fn main() -> std::process::ExitCode {
