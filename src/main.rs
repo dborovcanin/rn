@@ -7,13 +7,14 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | quit | daemon]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | mem | quit | daemon | index]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match args.as_slice() {
         ["daemon"] => return ipc::exec_daemon(),
+        ["index"] => return index(),
         [] | ["toggle"] => ipc::Request::Toggle {
             view: views::ROOT.into(),
         },
@@ -44,6 +45,23 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             eprintln!("rn: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `rn index`: rebuilds the file index at idle priority.
+fn index() -> ExitCode {
+    rn::index::be_idle();
+    let config = rn::config::load();
+    let start = std::time::Instant::now();
+    match rn::index::build(&config.files, &rn::index::path()) {
+        Ok(count) => {
+            println!("{count} paths in {:.1} s", start.elapsed().as_secs_f64());
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("rn index: {error}");
             ExitCode::FAILURE
         }
     }

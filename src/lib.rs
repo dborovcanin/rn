@@ -6,6 +6,7 @@ pub mod apps;
 pub mod config;
 pub mod dirs;
 pub mod frecency;
+pub mod index;
 pub mod ipc;
 pub mod rank;
 pub mod views;

@@ -12,6 +12,7 @@ publish = false
 glib-unix = "0.22"
 gtk4 = { version = "0.11", features = ["v4_12"] }
 gtk4-layer-shell = "0.9"
+ignore = "0.4.35"
 libc = "0.2"
 nucleo-matcher = "0.3"
 rusqlite = { version = "0.40.2", features = ["bundled"] }
