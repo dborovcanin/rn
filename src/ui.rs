@@ -234,16 +234,14 @@ impl Launcher {
         } else {
             self.app_rows(&text)
         };
-        // Compact: the field alone until something is typed. A layer surface
-        // takes its size when it is mapped, so a shown window is mapped again.
+        // Compact: the field alone until something is typed. A shown window
+        // does not resize to new content by itself; asking the surface for a
+        // new layout does, in place, where hiding and showing it again blinks.
         let full = !text.is_empty() || view.lists_when_empty;
         if self.scroller.get_visible() != full {
             self.scroller.set_visible(full);
-            if self.window.is_visible() {
-                self.window.set_visible(false);
-                self.window.set_visible(true);
-                self.entry.grab_focus();
-                self.entry.set_position(-1);
+            if let Some(surface) = self.window.surface() {
+                surface.request_layout();
             }
         }
         let objects: Vec<glib::BoxedAnyObject> =
