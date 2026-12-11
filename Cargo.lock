@@ -215,6 +215,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "fend-core"
+version = "1.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7bf10938a7681e32b5b7d82ada720a04837f120e671c1e653309053e92c9e1e2"
+
+[[package]]
 name = "field-offset"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -965,6 +971,7 @@ name = "rn"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "fend-core",
  "glib-unix",
  "gtk4",
  "gtk4-layer-shell",
