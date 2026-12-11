@@ -163,3 +163,28 @@ fn png(w: u32, h: u32) -> Vec<u8> {
     image.write_to(&mut out, image::ImageFormat::Png).unwrap();
     out.into_inner()
 }
+
+#[test]
+fn calculator_answers_in_root_and_in_its_own_view() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["open", "root", "12*7"]);
+    session.wait_titles("root for 12*7", |t| t.first().is_some_and(|t| t == "84"));
+    session.rn(&["open", "root", "25c"]);
+    session.wait_titles("root for 25c", |t| {
+        t.starts_with(&["77 °F".into(), "298.15 K".into()])
+    });
+    // A word is not a calculation in root; the calculator's view tries it.
+    session.rn(&["open", "root", "pi"]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        !session
+            .wait_titles("root for pi", |_| true)
+            .iter()
+            .any(|t| t.starts_with('≈'))
+    );
+    session.rn(&["open", "calc", "pi"]);
+    session.wait_titles("calc for pi", |t| t == ["≈ 3.1415926536"]);
+}

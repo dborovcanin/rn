@@ -108,8 +108,8 @@ pub struct Launcher {
     ranker: RefCell<Ranker>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
-    /// Root: the apps of the current query, which the files go between,
-    /// after the first `root_split`.
+    /// Root: the rows ranked at once (calculator, then apps) for the current
+    /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
     root_split: Cell<usize>,
     clip: RefCell<Option<Clip>>,
@@ -357,10 +357,13 @@ impl Launcher {
                 self.rows.set(view_rows(), false);
             }
             Kind::Root => {
+                let mut rows = calc_rows(&text, false);
                 let (apps, by_name) = self.root_app_rows(&text);
-                self.rows.set(apps.clone(), false);
-                *self.root_apps.borrow_mut() = apps;
-                self.root_split.set(by_name.min(ROOT_APPS_FIRST));
+                self.root_split
+                    .set(rows.len() + by_name.min(ROOT_APPS_FIRST));
+                rows.extend(apps);
+                self.rows.set(rows.clone(), false);
+                *self.root_apps.borrow_mut() = rows;
                 if text.trim().chars().count() >= ROOT_FILES_FROM {
                     self.files
                         .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
@@ -383,6 +386,10 @@ impl Launcher {
             Kind::Clipboard => {
                 self.files.cancel(generation);
                 self.rows.set(self.clip_rows(&text), false);
+            }
+            Kind::Calc => {
+                self.files.cancel(generation);
+                self.rows.set(calc_rows(&text, true), false);
             }
         }
     }
@@ -664,6 +671,14 @@ impl Launcher {
                     .record(&format!("file:{path}"), now);
                 self.hide();
             }
+            Action::Copy { main, alt } => {
+                let text = if second { alt } else { main };
+                if let Err(error) = clipboard::copy("text/plain;charset=utf-8", text.as_bytes()) {
+                    eprintln!("rn: {error}");
+                }
+                self.hide();
+            }
+            Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
                     .clip
@@ -752,6 +767,32 @@ impl Launcher {
     }
 }
 
+/// The calculator's answers to `query`; `eager` in its own view, where
+/// anything is evaluated, not only what looks like a calculation.
+fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
+    rn::calc::answers(query, eager)
+        .into_iter()
+        .map(|answer| Row {
+            title: answer.title,
+            subtitle: answer.subtitle,
+            icon: Icon::Name("accessories-calculator".into()),
+            accessory: if answer.error {
+                String::new()
+            } else {
+                "Copy".into()
+            },
+            action: if answer.error {
+                Action::Nothing
+            } else {
+                Action::Copy {
+                    main: answer.copy,
+                    alt: answer.copy_alt,
+                }
+            },
+        })
+        .collect()
+}
+
 /// Every view with a prefix, for `:`.
 fn view_rows() -> Vec<Row> {
     VIEWS
@@ -760,7 +801,7 @@ fn view_rows() -> Vec<Row> {
         .filter_map(|(i, view)| {
             Some(Row {
                 title: view.title.into(),
-                subtitle: format!("{}:   rn toggle {}", view.prefix?, view.name),
+                subtitle: format!("{}   rn toggle {}", view.typed_prefix()?, view.name),
                 icon: Icon::Name("view-list-symbolic".into()),
                 accessory: String::new(),
                 action: Action::OpenView(i),

@@ -6,7 +6,7 @@ FUZZ_TIME ?= 30
 
 BINS := rn rn-daemon
 FUZZ_TARGETS := $(basename $(notdir $(wildcard fuzz/fuzz_targets/*.rs)))
-PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard
+PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard --test perf_calc
 
 .PHONY: all build debug test perf fuzz lint fmt install uninstall clean
 

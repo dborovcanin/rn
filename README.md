@@ -11,7 +11,7 @@ conversions, weather, web search, AI chat and custom scripts) in about
 
 ## Status
 
-Early, but usable for apps, files and clipboard history:
+Early, but usable for apps, files, clipboard history and calculations:
 
 - **Apps** from desktop entries, with their actions, launched detached.
 - **Files**: `rn index` walks your home at idle priority (honouring
@@ -22,6 +22,11 @@ Early, but usable for apps, files and clipboard history:
   SQLite with thumbnails for images. Password-manager copies are skipped.
   A split view lists the history beside a preview of the selected entry and
   its details.
+- **Calculator and conversions**, offline: arithmetic, units (`5 ft to cm`),
+  bases (`0xff to binary`), percentages, data sizes and temperatures (`25c`
+  gives °F and K), with `fend-core`. In root only what looks like a
+  calculation becomes a row; `=` evaluates anything. Currency, weather,
+  stocks and news come later.
 - **Ranking** by match, then by how often and how lately you picked
   something here, and for files when they were last edited and created. A
   better match still wins; among close ones, what you use wins.
@@ -32,7 +37,7 @@ Early, but usable for apps, files and clipboard history:
 Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
 and hide; showing the window or typing a key takes about 1 ms end to end.
 
-The rest (calculator, scripts, web search, AI, the API) is planned in
+The rest (currency, weather, scripts, web search, AI, the API) is planned in
 [DESIGN.md](DESIGN.md), with the build order at its end.
 
 ## Building
@@ -76,10 +81,11 @@ bindsym $mod+v exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | apps whose name matches, then files (from 2 characters), then other apps |
+| | root | calculations, apps whose name matches, files (from 2 characters), other apps |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories |
 | `c:` | Clipboard | the history, newest first, with a preview |
+| `=` | Calculator | calculations and conversions alone |
 | `:` | | the views |
 
 Type a prefix in root to switch, Backspace on an empty field to go back.
@@ -89,8 +95,8 @@ Type a prefix in root to switch, Backspace on an empty field to go back.
 | Key | Does |
 |---|---|
 | Up, Down, Ctrl+J, Ctrl+K | move |
-| Return | launch, open, or copy back the clipboard entry |
-| Ctrl+Return | open a file's folder |
+| Return | launch, open, copy back the clipboard entry, or copy a result |
+| Ctrl+Return | open a file's folder; copy `query = result` (a temperature: the bare number) |
 | Ctrl+Shift+C | copy a file's path |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
 | Delete | remove a clipboard entry (with the cursor at the end of the field) |
@@ -137,6 +143,8 @@ set:
 | A key typed in root or apps | 1.2 ms | 10 ms |
 | A key typed in a 2000-entry clipboard history | 1.3 ms | 10 ms |
 | File search, 1M paths | 10 ms | 30 ms |
+| A key typed into a calculation, worst | 0.3 ms | 1 ms |
+| A runaway calculation (`2^100000000`) given up | 100 ms | 150 ms |
 | Recording a copy | 0.6 ms | 2 ms |
 | Cold start to shown | 70 ms | 300 ms |
 | Memory with apps shown | 58 MB | 120 MB |

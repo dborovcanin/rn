@@ -11,13 +11,16 @@ pub enum Kind {
     Apps,
     Files,
     Clipboard,
+    /// The calculator and conversions alone.
+    Calc,
 }
 
 pub struct View {
     pub name: &'static str,
     /// Shown in the chip left of the search field.
     pub title: &'static str,
-    /// Typed as `<prefix>:` at the start of a root query.
+    /// Typed as `<prefix>:` at the start of a root query; `=` without the
+    /// colon.
     pub prefix: Option<&'static str>,
     /// Lists everything before anything is typed; otherwise the window stays
     /// compact (the search field alone) until the first character.
@@ -54,7 +57,26 @@ pub const VIEWS: &[View] = &[
         lists_when_empty: true,
         kind: Kind::Clipboard,
     },
+    View {
+        name: "calc",
+        title: "Calculator",
+        prefix: Some("="),
+        lists_when_empty: false,
+        kind: Kind::Calc,
+    },
 ];
+
+impl View {
+    /// The prefix as typed: `a:`, or `=`.
+    pub fn typed_prefix(&self) -> Option<String> {
+        let prefix = self.prefix?;
+        Some(if prefix == "=" {
+            prefix.into()
+        } else {
+            format!("{prefix}:")
+        })
+    }
+}
 
 pub fn index(name: &str) -> Option<usize> {
     VIEWS.iter().position(|v| v.name == name)
@@ -63,6 +85,11 @@ pub fn index(name: &str) -> Option<usize> {
 /// A known prefix at the start of `query`: the view and the rest of the
 /// query, without the space after the colon. Anything else is plain text.
 pub fn split_prefix(query: &str) -> Option<(usize, &str)> {
+    if let Some(rest) = query.strip_prefix('=')
+        && let Some(view) = VIEWS.iter().position(|v| v.prefix == Some("="))
+    {
+        return Some((view, rest.trim_start()));
+    }
     let (prefix, rest) = query.split_once(':')?;
     let view = VIEWS.iter().position(|v| v.prefix == Some(prefix))?;
     Some((view, rest.strip_prefix(' ').unwrap_or(rest)))
@@ -86,5 +113,9 @@ mod tests {
             Some((index("files").unwrap(), "report"))
         );
         assert_eq!(split_prefix("c:"), Some((index("clipboard").unwrap(), "")));
+        let calc = index("calc").unwrap();
+        assert_eq!(split_prefix("=2+2"), Some((calc, "2+2")));
+        assert_eq!(split_prefix("= 5 ft to cm"), Some((calc, "5 ft to cm")));
+        assert_eq!(split_prefix("=:x"), Some((calc, ":x")));
     }
 }

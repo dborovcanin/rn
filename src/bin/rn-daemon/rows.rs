@@ -34,6 +34,10 @@ pub enum Action {
     OpenPath(String),
     /// Copies clipboard entry `id` back.
     Clip(i64),
+    /// Copies `main`, or `alt` with Ctrl.
+    Copy { main: String, alt: String },
+    /// Shown only, as a calculator error.
+    Nothing,
 }
 
 #[derive(Debug, Clone)]
