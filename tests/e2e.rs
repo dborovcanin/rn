@@ -112,6 +112,28 @@ fn root_lists_files_after_the_first_apps() {
     );
 }
 
+#[test]
+fn typing_in_root_changes_the_list_once_a_key() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| t.iter().any(|t| t == "zqxreport.md"));
+    // The next letter, typed in the shown list: the file row stays until the
+    // new one replaces it, never dropping out in between.
+    session.rn(&["open", "root", "zqxr"]);
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(400) {
+        let titles = session.wait_titles("root for zqxr", |_| true);
+        assert!(
+            titles.iter().any(|t| t == "zqxreport.md"),
+            "the file dropped out: {titles:?}"
+        );
+    }
+}
+
 fn copy(session: &Session, args: &[&str], input: &[u8]) {
     use std::io::Write;
     let mut child = session

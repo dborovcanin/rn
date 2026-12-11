@@ -47,6 +47,9 @@ const FILES_LIMIT: usize = 100;
 const FILE_CANDIDATES: usize = 4;
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
+/// Root, while typing, keeps its rows until the files arrive, so the list
+/// changes once a key; files slower than this get the apps shown first.
+const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
 /// The preview waits this long after the selection moves, so holding an
 /// arrow key does not decode every picture on the way.
 const PREVIEW_DELAY: Duration = Duration::from_millis(40);
@@ -102,6 +105,16 @@ pub struct Launcher {
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
     root_split: Cell<usize>,
+    /// Root's rows wait for the files of this query (see `APPS_ALONE_AFTER`).
+    root_wait: RefCell<Option<glib::SourceId>>,
+    /// Whether the apps of the newest root query are shown yet.
+    root_apps_shown: Cell<bool>,
+    /// Whether every result of the newest query is listed: a window hidden
+    /// before its files came lists the query again when shown.
+    settled: Cell<bool>,
+    /// The view whose rows are listed now.
+    listed: Cell<Kind>,
+    me: std::rc::Weak<Self>,
     clip: RefCell<Option<Clip>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
@@ -166,7 +179,7 @@ impl Launcher {
         window.set_child(Some(&frame));
 
         let (files, found) = FileSearch::new(rn::index::path());
-        let launcher = Rc::new(Self {
+        let launcher = Rc::new_cyclic(|me| Self {
             window,
             css,
             entry,
@@ -186,6 +199,11 @@ impl Launcher {
             files,
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
+            root_wait: RefCell::default(),
+            root_apps_shown: Cell::new(false),
+            settled: Cell::new(true),
+            listed: Cell::new(Kind::Root),
+            me: me.clone(),
             clip: RefCell::new(None),
             background: RefCell::default(),
         });
@@ -294,7 +312,8 @@ impl Launcher {
         }
         // The clipboard changes while hidden; everything else is as left.
         let stale = !shown && VIEWS[view].kind == Kind::Clipboard;
-        if stale || view != self.view.get() || self.entry.text() != query {
+        let unsettled = !shown && !self.settled.get();
+        if stale || unsettled || view != self.view.get() || self.entry.text() != query {
             self.set_view(view);
             self.set_query(query);
             self.refresh();
@@ -314,6 +333,7 @@ impl Launcher {
         self.window.set_visible(false);
         self.footer.stop_clock();
         self.loader.stop();
+        self.stop_root_wait();
         self.files.cancel(self.next_generation());
         self.files.release();
         self.preview.clear();
@@ -379,6 +399,7 @@ impl Launcher {
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
         let generation = self.next_generation();
+        self.stop_root_wait();
         let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
         // Compact: the field alone until something is typed. A shown window
@@ -405,9 +426,20 @@ impl Launcher {
                 self.root_split
                     .set(rows.len() + by_name.min(ROOT_APPS_FIRST));
                 rows.extend(apps);
-                self.rows.set(rows.clone(), false);
                 *self.root_apps.borrow_mut() = rows;
-                if text.trim().chars().count() >= ROOT_FILES_FROM {
+                // Typing in a shown list: one change a key, apps and files
+                // together, instead of the files dropping out and back in.
+                let files = text.trim().chars().count() >= ROOT_FILES_FROM;
+                let hold = files
+                    && self.window.is_visible()
+                    && self.listed.get() == Kind::Root
+                    && self.body.get_visible();
+                if hold {
+                    self.hold_root(generation);
+                } else {
+                    self.show_root_apps();
+                }
+                if files {
                     self.files
                         .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
                     searching = true;
@@ -440,6 +472,35 @@ impl Launcher {
             }
         }
         self.loader.set_loading(searching);
+        self.settled.set(!searching);
+        self.listed.set(view.kind);
+    }
+
+    /// Lists root's apps (and calculator) of the newest query.
+    fn show_root_apps(&self) {
+        self.root_apps_shown.set(true);
+        self.rows.set(self.root_apps.borrow().clone(), false);
+    }
+
+    /// Keeps root's rows until the files of `generation` arrive, or
+    /// `APPS_ALONE_AFTER`, whichever is first.
+    fn hold_root(&self, generation: u64) {
+        self.root_apps_shown.set(false);
+        let me = self.me.clone();
+        let source = glib::timeout_add_local_once(APPS_ALONE_AFTER, move || {
+            let Some(this) = me.upgrade() else { return };
+            this.root_wait.borrow_mut().take();
+            if this.generation.get() == generation {
+                this.show_root_apps();
+            }
+        });
+        *self.root_wait.borrow_mut() = Some(source);
+    }
+
+    fn stop_root_wait(&self) {
+        if let Some(source) = self.root_wait.borrow_mut().take() {
+            source.remove();
+        }
     }
 
     /// Apps by match and use; by use, then name, when nothing is typed.
@@ -509,6 +570,8 @@ impl Launcher {
             return;
         }
         self.loader.set_loading(false);
+        self.stop_root_wait();
+        self.settled.set(true);
         let kind = VIEWS[self.view.get()].kind;
         let limit = if kind == Kind::Root {
             ROOT_FILES
@@ -561,7 +624,11 @@ impl Launcher {
             let mut rows = apps[..split].to_vec();
             rows.extend(files);
             rows.extend_from_slice(&apps[split..]);
-            self.rows.set(rows, true);
+            drop(apps);
+            // Held rows were the last query's: the selection starts over.
+            let keep = self.root_apps_shown.get();
+            self.root_apps_shown.set(true);
+            self.rows.set(rows, keep);
         } else {
             self.rows.set(files, false);
         }
