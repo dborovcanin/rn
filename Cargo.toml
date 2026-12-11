@@ -1,0 +1,20 @@
+[package]
+name = "rn"
+version = "0.1.0"
+edition = "2024"
+description = "A small launcher for sway"
+publish = false
+
+[dependencies]
+glib-unix = "0.22"
+gtk4 = { version = "0.11", features = ["v4_12"] }
+gtk4-layer-shell = "0.9"
+libc = "0.2"
+nucleo-matcher = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

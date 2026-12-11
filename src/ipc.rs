@@ -1,0 +1,99 @@
+//! The socket between a client and the daemon: one JSON request line, one
+//! reply line of text ("" when there is nothing to say, "error: …" on failure).
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case")]
+pub enum Request {
+    /// Show the window on `view`; hide it when it already shows that view.
+    Toggle {
+        view: String,
+    },
+    /// Show the window on `view` with `query` typed.
+    Open {
+        view: String,
+        query: String,
+    },
+    /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
+    Mem,
+    Quit,
+}
+
+pub fn socket_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rn.sock")
+}
+
+/// Sends `request` to the daemon, starting it first when nothing answers.
+pub fn send(request: &Request) -> Result<String, String> {
+    let stream = match UnixStream::connect(socket_path()) {
+        Ok(stream) => stream,
+        Err(_) if matches!(request, Request::Quit | Request::Mem) => {
+            return Err("the daemon is not running".into());
+        }
+        Err(_) => {
+            start_daemon()?;
+            wait_for_daemon()?
+        }
+    };
+    exchange(stream, request)
+}
+
+fn exchange(mut stream: UnixStream, request: &Request) -> Result<String, String> {
+    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
+    line.push('\n');
+    stream
+        .write_all(line.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let mut reply = String::new();
+    BufReader::new(stream)
+        .read_line(&mut reply)
+        .map_err(|e| format!("no reply from the daemon: {e}"))?;
+    Ok(reply.trim_end().to_string())
+}
+
+/// Starts `rn daemon` in a session of its own, so it outlives the key
+/// binding or terminal that started it.
+fn start_daemon() -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut command = Command::new(exe);
+    command
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: setsid is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    command
+        .spawn()
+        .map(drop)
+        .map_err(|e| format!("cannot start the daemon: {e}"))
+}
+
+fn wait_for_daemon() -> Result<UnixStream, String> {
+    let started = Instant::now();
+    loop {
+        if let Ok(stream) = UnixStream::connect(socket_path()) {
+            return Ok(stream);
+        }
+        if started.elapsed() > Duration::from_secs(5) {
+            return Err("the daemon did not start; run `rn daemon` to see why".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}

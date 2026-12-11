@@ -1,0 +1,305 @@
+//! Applications from desktop entries, and launching them.
+
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The terminal a `Terminal=true` entry runs in.
+const TERMINAL: &[&str] = &["foot", "-e"];
+
+pub struct App {
+    pub name: String,
+    /// GenericName, else Comment: the row's subtitle.
+    pub subtitle: String,
+    /// An icon name, or an absolute path.
+    pub icon: String,
+    /// Name, subtitle and keywords, for matching.
+    pub haystack: String,
+    exec: String,
+    terminal: bool,
+    /// The entry file, for `%k`.
+    path: PathBuf,
+}
+
+/// Every entry to show, from the data directories in priority order; an
+/// entry id found again in a later directory is the same app and skipped.
+pub fn load() -> Vec<App> {
+    let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .map(str::to_lowercase)
+        .collect();
+    let mut seen = HashSet::new();
+    let mut apps = Vec::new();
+    for dir in data_dirs() {
+        let root = dir.join("applications");
+        let mut files = Vec::new();
+        collect(&root, &mut files);
+        for file in files {
+            // The desktop id: the path below applications/, with / as -.
+            let Ok(relative) = file.strip_prefix(&root) else {
+                continue;
+            };
+            let id = relative.to_string_lossy().replace('/', "-");
+            if !seen.insert(id) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            if let Some(app) = parse(&text, &file, &desktops) {
+                apps.push(app);
+            }
+        }
+    }
+    apps.sort_by_cached_key(|a| a.name.to_lowercase());
+    apps
+}
+
+fn data_dirs() -> Vec<PathBuf> {
+    let home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    let system = std::env::var("XDG_DATA_DIRS")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+    home.into_iter()
+        .chain(system.split(':').map(PathBuf::from))
+        .collect()
+}
+
+fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            collect(&path, files);
+        } else if path.extension().is_some_and(|e| e == "desktop") {
+            files.push(path);
+        }
+    }
+}
+
+/// The `[Desktop Entry]` group of an entry to show; `None` for one hidden
+/// from this desktop or whose program is missing.
+fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
+    let mut group = false;
+    let (mut name, mut generic, mut comment, mut keywords) = (None, None, None, None);
+    let (mut icon, mut exec, mut try_exec) = (None, None, None);
+    let mut terminal = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            group = line == "[Desktop Entry]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| group) else {
+            continue;
+        };
+        let value = value.trim().to_string();
+        match key.trim() {
+            "Type" if value != "Application" => return None,
+            "NoDisplay" | "Hidden" if value == "true" => return None,
+            "OnlyShowIn" if !shown_in(&value, desktops) => return None,
+            "NotShowIn" if shown_in(&value, desktops) => return None,
+            "Name" => name = Some(value),
+            "GenericName" => generic = Some(value),
+            "Comment" => comment = Some(value),
+            "Keywords" => keywords = Some(value.replace(';', " ")),
+            "Icon" => icon = Some(value),
+            "Exec" => exec = Some(value),
+            "TryExec" => try_exec = Some(value),
+            "Terminal" => terminal = value == "true",
+            _ => {}
+        }
+    }
+    if try_exec.is_some_and(|program| !installed(&program)) {
+        return None;
+    }
+    let name = name?;
+    let subtitle = generic.or(comment).unwrap_or_default();
+    let haystack = format!("{name} {subtitle} {}", keywords.unwrap_or_default());
+    Some(App {
+        name,
+        subtitle,
+        icon: icon.unwrap_or_else(|| "application-x-executable".into()),
+        haystack,
+        exec: exec?,
+        terminal,
+        path: path.to_path_buf(),
+    })
+}
+
+fn shown_in(list: &str, desktops: &[String]) -> bool {
+    list.split(';')
+        .any(|d| !d.is_empty() && desktops.contains(&d.to_lowercase()))
+}
+
+fn installed(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
+impl App {
+    /// The command line from `Exec`, field codes expanded: files and URLs
+    /// are dropped (none is given), `%i`, `%c` and `%k` filled in.
+    fn argv(&self) -> Vec<String> {
+        let mut argv = Vec::new();
+        for word in split(&self.exec) {
+            match word.as_str() {
+                "%f" | "%F" | "%u" | "%U" | "%d" | "%D" | "%n" | "%N" | "%v" | "%m" => {}
+                "%i" => argv.extend(["--icon".into(), self.icon.clone()]),
+                _ => argv.push(expand(&word, self)),
+            }
+        }
+        argv
+    }
+
+    /// Starts the app detached from the daemon: not its child, in a session
+    /// of its own, in the home directory.
+    pub fn launch(&self) -> io::Result<()> {
+        let mut argv = self.argv();
+        if self.terminal {
+            argv.splice(0..0, TERMINAL.iter().map(|s| s.to_string()));
+        }
+        let Some((program, args)) = argv.split_first() else {
+            return Err(io::Error::other("the entry has no command"));
+        };
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME") {
+            command.current_dir(home);
+        }
+        if crate::daemon::renderer_was_chosen() {
+            // The renderer chosen for this window is not the app's to inherit.
+            command.env_remove("GSK_RENDERER");
+        }
+        // SAFETY: fork, setsid and _exit are async-signal-safe. The middle
+        // process exits at once and is reaped below, so the app is not the
+        // daemon's child and leaves no zombie when it ends.
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            command.pre_exec(|| {
+                match libc::fork() {
+                    -1 => return Err(io::Error::last_os_error()),
+                    0 => {}
+                    _ => libc::_exit(0),
+                }
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command.spawn()?.wait().map(drop)
+    }
+}
+
+/// `%c`, `%k` and `%%` inside a word.
+fn expand(word: &str, app: &App) -> String {
+    let mut out = String::new();
+    let mut chars = word.chars();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => out.push('%'),
+            Some('c') => out.push_str(&app.name),
+            Some('k') => out.push_str(&app.path.to_string_lossy()),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Splits `Exec` into words: spaces separate them, double quotes group them,
+/// and a backslash inside quotes takes the next character as it is.
+fn split(exec: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut started) = (false, false);
+    let mut chars = exec.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                started = true;
+            }
+            '\\' if quoted => word.extend(chars.next()),
+            c if c.is_whitespace() && !quoted => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            c => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn app(exec: &str) -> App {
+        parse(
+            &format!("[Desktop Entry]\nType=Application\nName=Fire\nIcon=fire\nExec={exec}\n"),
+            Path::new("/apps/fire.desktop"),
+            &["sway".into()],
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn exec_drops_file_codes_and_fills_in_the_rest() {
+        assert_eq!(app("firefox %u").argv(), ["firefox"]);
+        assert_eq!(
+            app("x %i --title=%c").argv(),
+            ["x", "--icon", "fire", "--title=Fire"]
+        );
+        assert_eq!(
+            app(r#""/opt/my app/run" --a "b \"c\"" 100%%"#).argv(),
+            ["/opt/my app/run", "--a", "b \"c\"", "100%"]
+        );
+        assert_eq!(app("x %k").argv(), ["x", "/apps/fire.desktop"]);
+    }
+
+    #[test]
+    fn hidden_and_foreign_entries_are_left_out() {
+        let entry = |extra: &str| {
+            parse(
+                &format!("[Desktop Entry]\nName=A\nExec=a\n{extra}\n[Desktop Action x]\nName=B\n"),
+                Path::new("/a.desktop"),
+                &["sway".into()],
+            )
+            .map(|a| a.name)
+        };
+        assert_eq!(entry(""), Some("A".into()));
+        assert_eq!(entry("NoDisplay=true"), None);
+        assert_eq!(entry("Hidden=true"), None);
+        assert_eq!(entry("Type=Link"), None);
+        assert_eq!(entry("OnlyShowIn=GNOME;KDE;"), None);
+        assert_eq!(entry("OnlyShowIn=sway;"), Some("A".into()));
+        assert_eq!(entry("NotShowIn=sway;"), None);
+        assert_eq!(entry("TryExec=/no/such/program"), None);
+    }
+}
