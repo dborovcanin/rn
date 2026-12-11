@@ -22,6 +22,15 @@ pub struct App {
     path: PathBuf,
 }
 
+impl crate::rank::Item for App {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn haystack(&self) -> &str {
+        &self.haystack
+    }
+}
+
 /// Every entry to show, from the data directories in priority order; an
 /// entry id found again in a later directory is the same app and skipped.
 pub fn load() -> Vec<App> {
@@ -174,6 +183,12 @@ impl App {
             return Err(io::Error::other("the entry has no command"));
         }
         spawn_detached(&argv, unset)
+    }
+
+    /// The key frecency is kept under: the entry's file name.
+    pub fn key(&self) -> String {
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        format!("app:{name}")
     }
 }
 

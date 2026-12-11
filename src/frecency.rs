@@ -1,0 +1,114 @@
+//! How often and how lately each item was picked: app launches and file
+//! opens, under keys like `app:firefox.desktop` and `file:/home/u/a.txt`.
+//! Kept in `$XDG_DATA_HOME/rn/frecency.db` and held in memory by the daemon,
+//! a few dozen bytes per item ever picked.
+
+use crate::rank::Signals;
+use rusqlite::{Connection, params};
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Use {
+    pub count: u32,
+    pub last: i64,
+}
+
+pub struct Frecency {
+    conn: Option<Connection>,
+    uses: HashMap<String, Use>,
+}
+
+impl Frecency {
+    /// The table in `dir` (normally `dirs::data()`), loaded. Without a
+    /// writable store, picks are still counted for this run.
+    pub fn open(dir: &Path) -> Self {
+        let conn = std::fs::create_dir_all(dir)
+            .ok()
+            .and_then(|_| Connection::open(dir.join("frecency.db")).ok())
+            .filter(|conn| {
+                conn.execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                     CREATE TABLE IF NOT EXISTS uses (
+                         key TEXT PRIMARY KEY, count INTEGER NOT NULL, last INTEGER NOT NULL
+                     );",
+                )
+                .is_ok()
+            });
+        let mut uses = HashMap::new();
+        if let Some(conn) = &conn
+            && let Ok(mut statement) = conn.prepare("SELECT key, count, last FROM uses")
+            && let Ok(rows) = statement.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    Use {
+                        count: r.get(1)?,
+                        last: r.get(2)?,
+                    },
+                ))
+            })
+        {
+            uses.extend(rows.flatten());
+        }
+        Self { conn, uses }
+    }
+
+    /// Counts a pick of `key` at `now`.
+    pub fn record(&mut self, key: &str, now: i64) {
+        let entry = self.uses.entry(key.to_string()).or_insert(Use {
+            count: 0,
+            last: now,
+        });
+        entry.count = entry.count.saturating_add(1);
+        entry.last = now;
+        if let Some(conn) = &self.conn {
+            let _ = conn.execute(
+                "INSERT INTO uses (key, count, last) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (key) DO UPDATE SET count = ?2, last = ?3",
+                params![key, entry.count, entry.last],
+            );
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<Use> {
+        self.uses.get(key).copied()
+    }
+
+    /// `key`'s use, as ranking signals.
+    pub fn signals(&self, key: &str) -> Signals {
+        self.get(key).map_or_else(Signals::default, |u| Signals {
+            uses: u.count,
+            last_used: u.last,
+            ..Signals::default()
+        })
+    }
+
+    /// Every key starting with `prefix`, such as `file:`.
+    pub fn keys_with<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, Use)> + 'a {
+        self.uses
+            .iter()
+            .filter(move |(k, _)| k.starts_with(prefix))
+            .map(|(k, u)| (k.as_str(), *u))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_are_counted_and_kept_between_runs() {
+        let dir = std::env::temp_dir().join(format!("rn-frecency-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut f = Frecency::open(&dir);
+        f.record("app:a.desktop", 10);
+        f.record("app:a.desktop", 20);
+        f.record("file:/x", 30);
+        drop(f);
+        let f = Frecency::open(&dir);
+        assert_eq!(f.get("app:a.desktop"), Some(Use { count: 2, last: 20 }));
+        assert_eq!(f.keys_with("file:").count(), 1);
+        assert_eq!(f.signals("app:nothing").uses, 0);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
