@@ -2,6 +2,7 @@
 //! ranking and views. The binary adds the window and the daemon; tests,
 //! benchmarks and fuzz targets use these directly.
 
+pub mod ai;
 pub mod apps;
 pub mod calc;
 pub mod clipboard;
@@ -11,6 +12,7 @@ pub mod files;
 pub mod frecency;
 pub mod index;
 pub mod ipc;
+pub mod jsonrpc;
 pub mod process;
 pub mod rank;
 pub mod scripts;
