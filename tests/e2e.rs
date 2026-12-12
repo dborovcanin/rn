@@ -210,9 +210,10 @@ fn copy(session: &Session, args: &[&str], input: &[u8]) -> bool {
         .stderr(Stdio::null())
         .spawn()
         .expect("clipboard tests need wl-clipboard");
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // One that refuses its arguments may exit before reading: a broken pipe.
+    let written = child.stdin.take().unwrap().write_all(input).is_ok();
     // wl-copy forks to serve the paste and its first process ends.
-    child.wait().unwrap().success()
+    child.wait().unwrap().success() && written
 }
 
 #[test]
