@@ -121,8 +121,12 @@ impl Theme {
         } = self.colors;
         let w = &self.window;
         let bg = background.alpha(w.opacity.clamp(0.0, 1.0));
-        let (fg_hex, border, accent_hex, on_accent) =
-            (fg.hex(), border.hex(), accent.hex(), accent_foreground.hex());
+        let (fg_hex, border, accent_hex, on_accent) = (
+            fg.hex(),
+            border.hex(),
+            accent.hex(),
+            accent_foreground.hex(),
+        );
         let family = self.font.family.replace(['"', '\\'], "");
         // Sizes as they were drawn at 12 pt, scaled to the theme's size.
         let pt = |at12: f32| format!("{:.1}pt", at12 * self.font.size.clamp(4.0, 72.0) / 12.0);
@@ -274,7 +278,11 @@ mod tests {
     #[test]
     fn a_font_name_cannot_break_out_of_its_quotes() {
         let theme = parse("[font]\nfamily = 'Evil\"; } * { color: red; '").unwrap();
-        assert!(theme.css().contains("font-family: \"Evil; } * { color: red; \";"));
+        assert!(
+            theme
+                .css()
+                .contains("font-family: \"Evil; } * { color: red; \";")
+        );
     }
 
     #[test]

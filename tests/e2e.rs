@@ -274,11 +274,20 @@ fn a_paused_clipboard_records_nothing_until_resumed() {
     copy(&session, &[], b"while paused");
     std::thread::sleep(Duration::from_millis(300));
     assert!(session.rn(&["footer"]).0.contains("1 item · paused\t"));
-    assert!(session.rn(&["footer"]).0.trim_end().ends_with("Resume Ctrl+Shift+P"));
+    assert!(
+        session
+            .rn(&["footer"])
+            .0
+            .trim_end()
+            .ends_with("Resume Ctrl+Shift+P")
+    );
 
     // The pause outlasts the daemon.
     session.rn(&["quit"]);
-    assert_eq!(session.rn(&["clip"]).0.trim(), "rn: the daemon is not running");
+    assert_eq!(
+        session.rn(&["clip"]).0.trim(),
+        "rn: the daemon is not running"
+    );
     session.rn(&["toggle"]);
     session.rn(&["toggle"]);
     assert_eq!(session.rn(&["clip"]).0.trim(), "paused");
@@ -291,7 +300,10 @@ fn a_paused_clipboard_records_nothing_until_resumed() {
     let titles = session.wait_titles("history", |t| t.len() == 2);
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(titles, ["after", "before"]);
-    assert_eq!(session.wait_titles("history", |_| true), ["after", "before"]);
+    assert_eq!(
+        session.wait_titles("history", |_| true),
+        ["after", "before"]
+    );
 }
 
 /// Writes an executable script into the session's scripts folder.
@@ -324,8 +336,14 @@ fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(std::fs::read_to_string(&marks).unwrap(), "by key by key run\n");
-    assert!(session.rn(&["rows"]).0.is_empty(), "the window stays hidden");
+    assert_eq!(
+        std::fs::read_to_string(&marks).unwrap(),
+        "by key by key run\n"
+    );
+    assert!(
+        session.rn(&["rows"]).0.is_empty(),
+        "the window stays hidden"
+    );
 
     // Added while the daemon runs: read at the next show.
     add_script(
@@ -352,5 +370,8 @@ fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
     let titles = session.wait_titles("scripts", |t| t.len() == 2);
     assert_eq!(titles, ["Mark the day", "Quiet hours"]);
     session.rn(&["open", "scripts", "mute"]);
-    assert_eq!(session.wait_titles("mute", |t| t.len() == 1), ["Quiet hours"]);
+    assert_eq!(
+        session.wait_titles("mute", |t| t.len() == 1),
+        ["Quiet hours"]
+    );
 }
