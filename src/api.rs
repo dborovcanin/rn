@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 pub const VERSION: u64 = 1;
 /// Entries in one `list` page.
 const PAGE: usize = 50;
-/// What Slate takes in a text reply.
+/// What Slate takes: text replies, and images.
 const TEXT_MAX: usize = 1 << 20;
+const IMAGE_MAX: usize = 16 << 20;
 /// An entry's preview in a page.
 const PREVIEW_MAX: usize = 500;
 
@@ -87,6 +88,10 @@ impl Api {
                 recording(),
             ),
             "get" => self.get(request["id"].as_i64()),
+            "thumbnail" => self.thumbnail(
+                request["id"].as_i64(),
+                request["max_size"].as_u64().unwrap_or(480).clamp(16, 4096) as u32,
+            ),
             op => Reply::error(format!("unknown op {op:?}")),
         }
     }
@@ -168,7 +173,11 @@ impl Api {
             Err(reply) => return reply,
         };
         if entry.kind == Kind::Image {
-            return Reply::error("images are not served yet");
+            return match as_png(&bytes) {
+                Ok(png) if png.len() <= IMAGE_MAX => png_reply(png),
+                Ok(_) => Reply::error("the image is larger than 16 MB"),
+                Err(error) => Reply::error(error),
+            };
         }
         let text = String::from_utf8_lossy(&bytes);
         let mut text = if entry.kind == Kind::File || entry.mime == "text/uri-list" {
@@ -184,6 +193,31 @@ impl Api {
             text.truncate(end);
         }
         Reply::json(json!({"result": "text", "text": text}))
+    }
+
+    /// An image entry at most `max_size` px on its longest side, scaled
+    /// from its stored thumbnail (or itself, when that is missing).
+    fn thumbnail(&mut self, id: Option<i64>, max_size: u32) -> Reply {
+        let (entry, bytes) = match self.content(id) {
+            Ok(found) => found,
+            Err(reply) => return reply,
+        };
+        if entry.kind != Kind::Image {
+            return Reply::error("only images have thumbnails");
+        }
+        let thumb = self.store.as_ref().map(|s| s.thumbnail(&entry));
+        let source = thumb.and_then(|t| std::fs::read(t).ok()).unwrap_or(bytes);
+        match scaled_png(&source, max_size) {
+            Ok(png) => png_reply(png),
+            Err(error) => Reply::error(error),
+        }
+    }
+}
+
+fn png_reply(png: Vec<u8>) -> Reply {
+    Reply {
+        line: json!({"result": "png", "bytes": png.len()}),
+        png,
     }
 }
 
@@ -217,6 +251,33 @@ fn parse_cursor(text: &str) -> Option<(bool, i64, i64)> {
     Some((pinned, used, id))
 }
 
+const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+/// `bytes` as PNG: as they are when they are one, else converted.
+fn as_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(PNG_MAGIC) {
+        return Ok(bytes.to_vec());
+    }
+    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    encode(&image)
+}
+
+fn scaled_png(bytes: &[u8], max_size: u32) -> Result<Vec<u8>, String> {
+    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    if image.width().max(image.height()) <= max_size {
+        return as_png(bytes);
+    }
+    encode(&image.thumbnail(max_size, max_size))
+}
+
+fn encode(image: &image::DynamicImage) -> Result<Vec<u8>, String> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(out.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,6 +287,10 @@ mod tests {
         max_entries: 0,
         max_total: 0,
     };
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        encode(&image::DynamicImage::new_rgb8(w, h)).unwrap()
+    }
 
     /// A store in its own directory with `entries` copied in order, one a
     /// second.
@@ -344,6 +409,36 @@ mod tests {
         assert_eq!(seen[0], "entry 0", "pinned first");
         assert_eq!(seen[1], "entry 119");
         assert_eq!(seen[119], "entry 1");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn images_come_as_png_whole_and_scaled() {
+        let dir = data(
+            "images",
+            &[("image/png", &png(2000, 1000)), ("text/plain", b"x")],
+        );
+        let page = &ask(&dir, &[op("list", json!({}))])[0].0;
+        let image = &page["entries"][1];
+        assert_eq!(
+            (image["width"].as_u64(), image["height"].as_u64()),
+            (Some(2000), Some(1000))
+        );
+        let id = image["id"].clone();
+        let text = page["entries"][0]["id"].clone();
+        let replies = ask(
+            &dir,
+            &[
+                op("get", json!({"id": id})),
+                op("thumbnail", json!({"id": id, "max_size": 480})),
+                op("thumbnail", json!({"id": text})),
+            ],
+        );
+        let whole = image::load_from_memory(&replies[0].1).unwrap();
+        assert_eq!((whole.width(), whole.height()), (2000, 1000));
+        let small = image::load_from_memory(&replies[1].1).unwrap();
+        assert_eq!((small.width(), small.height()), (480, 240));
+        assert_eq!(replies[2].0["result"], "error");
         let _ = std::fs::remove_dir_all(dir);
     }
 

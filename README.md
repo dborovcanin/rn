@@ -70,6 +70,20 @@ rn index              # rebuild the file index now
 rn rows               # what the window lists
 rn mem                # the daemon's memory
 rn quit               # stop the daemon
+rn api                # read-only API: JSON requests on stdin (below)
+```
+
+`rn api` lets other programs read the clipboard history, without the
+daemon and without changing anything: JSON request lines on stdin, a reply
+line each on stdout. It speaks Slate's clipboard-history protocol
+(`hello`, `list`, `get`, `thumbnail`), so Slate's canvas panel uses it as
+it is; `rn api DIR` reads a data directory other than
+`$XDG_DATA_HOME/rn`:
+
+```toml
+# ~/.config/slate/config.toml
+[clipboard_history]
+argv = ["rn", "api", "/home/you/.local/share/rn"]
 ```
 
 In sway, starting the daemon with the session, so the first key press is
