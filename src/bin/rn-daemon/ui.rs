@@ -1310,7 +1310,8 @@ impl Launcher {
         self.window.set_keyboard_mode(KeyboardMode::None);
         self.window.set_layer(Layer::Bottom);
         let (me, field, request) = (self.me.clone(), field.clone(), cancel.clone());
-        dialog.select_folder(Some(&self.window), Some(&cancel), move |result| {
+        // The portal can only export xdg-toplevel parents on Wayland.
+        dialog.select_folder(None::<&gtk::Window>, Some(&cancel), move |result| {
             let Some(this) = me.upgrade() else { return };
             if this.directory_picker.borrow().as_ref() != Some(&request) {
                 return;

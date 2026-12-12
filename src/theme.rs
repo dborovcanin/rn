@@ -165,7 +165,7 @@ window.rn {{ background: transparent; }}
   background: {accent_hex}; color: {on_accent}; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
 }}
-.rule {{ margin: 6px -10px 0 -10px; box-shadow: inset 0 -1px {line}; }}
+.rule {{ min-width: 20px; margin: 6px -10px 0 -10px; box-shadow: inset 0 -1px {line}; }}
 .rule {{ color: {accent_hex}; }}
 .body {{ margin-top: 8px; }}
 scrolledwindow {{ background: transparent; color: inherit; }}
