@@ -3,6 +3,7 @@
 //! benchmarks and fuzz targets use these directly.
 
 pub mod ai;
+pub mod api;
 pub mod apps;
 pub mod calc;
 pub mod claude;

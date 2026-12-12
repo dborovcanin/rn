@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,6 +17,8 @@ fn main() -> ExitCode {
         ["index"] => return index(),
         ["check"] => return check(),
         ["dmenu", options @ ..] => return dmenu(options),
+        ["api"] => return api(rn::dirs::data()),
+        ["api", data] => return api((*data).into()),
         ["clip-store"] => {
             return match rn::clipboard::store_from_wl_paste() {
                 Ok(true) => {
@@ -83,6 +85,27 @@ fn main() -> ExitCode {
         }
         Err(error) => {
             eprintln!("rn: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `rn api [data-dir]`: answers requests on stdin until it closes. The
+/// directory is for a caller started with another `XDG_DATA_HOME`.
+fn api(data: std::path::PathBuf) -> ExitCode {
+    // Only a running daemon records; asking does not start one.
+    let recording = || {
+        ipc::send(&ipc::Request::Clipboard {
+            op: ipc::ClipOp::Status,
+        })
+        .is_ok_and(|state| state == "recording")
+    };
+    let (stdin, stdout) = (std::io::stdin().lock(), std::io::stdout().lock());
+    match rn::api::serve(stdin, stdout, &data, recording) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("rn api: {error}");
             ExitCode::FAILURE
         }
     }

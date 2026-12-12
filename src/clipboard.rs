@@ -455,6 +455,14 @@ fn one_line(text: &str, max: usize) -> String {
 }
 
 /// The local paths in a `text/uri-list`.
+/// How much an entry is favoured among close matches: copied lately, often,
+/// or pinned. The `c:` view and the API rank with it.
+pub fn boost(e: &Entry, now: i64) -> f64 {
+    0.5 * crate::rank::decay(now - e.used_at, 3.0)
+        + 0.3 * crate::rank::frecency(e.uses.saturating_sub(1), now, now)
+        + if e.pinned { 0.2 } else { 0.0 }
+}
+
 pub fn uri_list_paths(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)

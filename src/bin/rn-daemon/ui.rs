@@ -2087,10 +2087,7 @@ impl Launcher {
             self.ranker
                 .borrow_mut()
                 .rank_by(&clip.entries, query, CLIP_ROWS, |i| {
-                    let e = &clip.entries[i];
-                    0.5 * rank::decay(now - e.used_at, 3.0)
-                        + 0.3 * rank::frecency(e.uses.saturating_sub(1), now, now)
-                        + if e.pinned { 0.2 } else { 0.0 }
+                    clipboard::boost(&clip.entries[i], now)
                 })
         };
         order
