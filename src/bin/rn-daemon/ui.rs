@@ -1488,9 +1488,19 @@ impl Launcher {
         }
     }
 
-    /// Called when the index was rebuilt.
+    /// Called when the index was rebuilt: a list showing files searches
+    /// the new one, as on the first run, when the index arrives late.
     pub fn index_changed(&self) {
         self.files.reload_if_changed();
+        let query = self.entry.text();
+        let shows_files = match self.kind() {
+            Kind::Files => !query.trim().is_empty(),
+            Kind::Root => query.trim().chars().count() >= ROOT_FILES_FROM,
+            _ => false,
+        };
+        if self.window.is_visible() && shows_files {
+            self.refresh();
+        }
     }
 
     /// Shows `view`, or hides the window when it shows that view already.
