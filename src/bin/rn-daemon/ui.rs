@@ -16,6 +16,7 @@ use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
+use rn::calc::{self, Answer};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::config::Engine;
 use rn::frecency::Frecency;
@@ -156,6 +157,9 @@ pub struct Launcher {
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
     generation: Cell<u64>,
+    calculating: Cell<bool>,
+    calc_running: Cell<bool>,
+    calc_pending: RefCell<Option<(u64, String)>>,
     apps: Vec<App>,
     ranker: RefCell<Ranker>,
     frecency: RefCell<Frecency>,
@@ -207,6 +211,7 @@ pub struct Launcher {
     root_wait: RefCell<Option<glib::SourceId>>,
     /// Whether the apps of the newest root query are shown yet.
     root_apps_shown: Cell<bool>,
+    root_files_pending: Cell<bool>,
     /// Whether every result of the newest query is listed: a window hidden
     /// before its files came lists the query again when shown.
     settled: Cell<bool>,
@@ -329,6 +334,9 @@ impl Launcher {
             compact: Cell::new(config.window.compact),
             quiet: Cell::new(false),
             generation: Cell::new(0),
+            calculating: Cell::new(false),
+            calc_running: Cell::new(false),
+            calc_pending: RefCell::default(),
             apps: apps::load(),
             ranker: RefCell::default(),
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
@@ -359,6 +367,7 @@ impl Launcher {
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
             root_apps_shown: Cell::new(false),
+            root_files_pending: Cell::new(false),
             settled: Cell::new(true),
             listed: Cell::new(Kind::Root),
             me: me.clone(),
@@ -1581,6 +1590,7 @@ impl Launcher {
         self.stop_root_wait();
         self.files.cancel(self.next_generation());
         self.files.release();
+        self.calc_pending.borrow_mut().take();
         self.preview.clear();
         self.clip.borrow_mut().take();
         // The backend's process, while no reply is being written.
@@ -1715,6 +1725,9 @@ impl Launcher {
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
         let generation = self.next_generation();
+        self.calc_pending.borrow_mut().take();
+        self.calculating.set(false);
+        self.root_files_pending.set(false);
         self.stop_root_wait();
         let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
@@ -1771,7 +1784,7 @@ impl Launcher {
             Kind::Root => {
                 // Calculator; apps, then scripts, whose names match; files;
                 // the rest.
-                let mut rows = calc_rows(&text, false);
+                let mut rows = self.start_calculation(&text, false, generation);
                 // Some(true) when its name matches, Some(false) when only
                 // its words do: with the apps and scripts matched alike.
                 let weather = {
@@ -1811,6 +1824,7 @@ impl Launcher {
                     self.show_root_apps();
                 }
                 if files {
+                    self.root_files_pending.set(true);
                     self.files
                         .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
                     searching = true;
@@ -1839,7 +1853,8 @@ impl Launcher {
             }
             Kind::Calc => {
                 self.files.cancel(generation);
-                self.rows.set(calc_rows(&text, true), false);
+                self.rows
+                    .set(self.start_calculation(&text, true, generation), false);
             }
             Kind::Script => {
                 self.files.cancel(generation);
@@ -1865,9 +1880,60 @@ impl Launcher {
                 self.rows.set(rows, false);
             }
         }
+        searching |= self.calculating.get();
         self.loader.set_loading(searching);
         self.settled.set(!searching);
         self.listed.set(kind);
+    }
+
+    fn start_calculation(&self, text: &str, eager: bool, generation: u64) -> Vec<Row> {
+        if let Some(answers) = calc::immediate_answers(text, eager) {
+            return calc_rows(answers);
+        }
+        self.calculating.set(true);
+        self.calc_pending.replace(Some((generation, text.into())));
+        self.run_pending_calculation();
+        Vec::new()
+    }
+
+    fn run_pending_calculation(&self) {
+        if self.calc_running.get() {
+            return;
+        }
+        let Some((generation, text)) = self.calc_pending.borrow_mut().take() else {
+            return;
+        };
+        self.calc_running.set(true);
+        self.in_background(
+            move || calc::answers(&text, true),
+            move |this, answers| {
+                this.calc_running.set(false);
+                if this.generation.get() == generation {
+                    this.calculation_found(answers);
+                }
+                this.run_pending_calculation();
+            },
+        );
+    }
+
+    fn calculation_found(&self, answers: Vec<Answer>) {
+        self.calculating.set(false);
+        let files_pending = self.root_files_pending.get();
+        self.loader.set_loading(files_pending);
+        self.settled.set(!files_pending);
+        let rows = calc_rows(answers);
+        if self.kind() == Kind::Calc {
+            self.rows.set(rows, false);
+        } else if !rows.is_empty() {
+            let count = rows.len();
+            self.root_split.set(self.root_split.get() + count);
+            self.root_apps
+                .borrow_mut()
+                .splice(..0, rows.iter().cloned());
+            if self.root_apps_shown.get() {
+                self.rows.prepend(rows);
+            }
+        }
     }
 
     /// Lists root's apps (and calculator) of the newest query.
@@ -2045,9 +2111,10 @@ impl Launcher {
         if found.generation != self.generation.get() {
             return;
         }
-        self.loader.set_loading(false);
+        self.root_files_pending.set(false);
+        self.loader.set_loading(self.calculating.get());
         self.stop_root_wait();
-        self.settled.set(true);
+        self.settled.set(!self.calculating.get());
         let kind = self.kind();
         let limit = if kind == Kind::Root {
             ROOT_FILES
@@ -2607,11 +2674,9 @@ impl Launcher {
     }
 }
 
-/// The calculator's answers to `query`; `eager` in its own view, where
-/// anything is evaluated, not only what looks like a calculation.
-fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
+fn calc_rows(answers: Vec<Answer>) -> Vec<Row> {
     let mut carded = false;
-    rn::calc::answers(query, eager)
+    answers
         .into_iter()
         .map(|answer| {
             // The first result is a card; more (a temperature in two other

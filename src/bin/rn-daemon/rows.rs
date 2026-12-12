@@ -167,6 +167,18 @@ impl RowList {
         self.selected.get()
     }
 
+    /// A late calculator result takes the first slot. Preserve the item
+    /// the user moved to if they already navigated away from the first row.
+    pub fn prepend(&self, mut first: Vec<Row>) {
+        let offset = first.len();
+        let selected = self.selected.get().filter(|&i| i > 0);
+        first.extend(self.rows.borrow().iter().cloned());
+        self.set(first, false);
+        if let Some(i) = selected {
+            self.select(Some(i + offset));
+        }
+    }
+
     /// Shows `rows`. The first is selected and the list scrolled to the top,
     /// unless `keep_selection` and the selected row still exists (results
     /// added below what is shown).

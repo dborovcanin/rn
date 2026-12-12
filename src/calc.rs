@@ -101,17 +101,24 @@ pub struct Answer {
 /// root only what looks like a calculation, so words and plain numbers do
 /// not turn into rows.
 pub fn answers(query: &str, eager: bool) -> Vec<Answer> {
+    immediate_answers(query, eager)
+        .unwrap_or_else(|| evaluate(query.trim(), DEADLINE).into_iter().collect())
+}
+
+/// Answers that need no fend evaluation. A missing value means the caller
+/// should evaluate the query, which can take up to the deadline.
+pub fn immediate_answers(query: &str, eager: bool) -> Option<Vec<Answer>> {
     let query = query.trim();
     if query.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     if let Some(answers) = temperature(query) {
-        return answers;
+        return Some(answers);
     }
     if !eager && !looks_like_math(query) {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    evaluate(query, DEADLINE).into_iter().collect()
+    None
 }
 
 /// fend's result for `query`, given up on after `deadline`; `None` for

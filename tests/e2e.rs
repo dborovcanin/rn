@@ -313,6 +313,20 @@ fn calculator_answers_in_root_and_in_its_own_view() {
 }
 
 #[test]
+fn the_newest_calculation_replaces_pending_work() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "calc", "2^100000000"]);
+    session.rn(&["type", "12*7"]);
+    session.rn(&["type", "9*9"]);
+    assert_eq!(
+        session.wait_titles("latest calculation", |t| t == ["81"]),
+        ["81"]
+    );
+}
+
+#[test]
 fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     let Some(session) = Session::try_start() else {
         return;
@@ -731,7 +745,7 @@ fn currencies_convert_in_root_and_the_calculator_with_the_rates_file() {
     std::fs::create_dir_all(&cache).unwrap();
     std::fs::write(cache.join("rates"), "EUR\t1\nUSD\t1.25\nRSD\t117.5\n").unwrap();
     session.rn(&["open", "root", "10 eur in usd"]);
-    let titles = session.wait_titles("root", |t| !t.is_empty());
+    let titles = session.wait_titles("root", |t| t.first().is_some_and(|s| s == "12.5 USD"));
     assert_eq!(titles[0], "12.5 USD");
     session.rn(&["open", "calc", "235 rsd to eur"]);
     assert_eq!(session.wait_titles("calc", |t| !t.is_empty())[0], "2 EUR");
