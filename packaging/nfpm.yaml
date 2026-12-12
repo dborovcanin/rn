@@ -1,0 +1,65 @@
+# Distro packages (.deb, .rpm) of a release build, made by the release
+# workflow: VERSION and ARCH (amd64 or arm64) come from the environment,
+# the binaries from target/release.
+name: rn
+version: ${VERSION}
+arch: ${ARCH}
+platform: linux
+maintainer: dborovcanin <https://github.com/dborovcanin>
+description: |
+  A small launcher for sway and other wlroots compositors: apps, files,
+  clipboard history, calculator, weather, web search, scripts and AI chat
+  in one window.
+homepage: https://github.com/dborovcanin/rn
+license: Apache-2.0
+section: utils
+contents:
+  - src: target/release/rn
+    dst: /usr/bin/rn
+    file_info: { mode: 0755 }
+  - src: target/release/rn-daemon
+    dst: /usr/bin/rn-daemon
+    file_info: { mode: 0755 }
+  - src: assets/rn.desktop
+    dst: /usr/share/applications/rn.desktop
+  - src: assets/icons/hicolor/16x16/apps/rn.png
+    dst: /usr/share/icons/hicolor/16x16/apps/rn.png
+  - src: assets/icons/hicolor/24x24/apps/rn.png
+    dst: /usr/share/icons/hicolor/24x24/apps/rn.png
+  - src: assets/icons/hicolor/32x32/apps/rn.png
+    dst: /usr/share/icons/hicolor/32x32/apps/rn.png
+  - src: assets/icons/hicolor/48x48/apps/rn.png
+    dst: /usr/share/icons/hicolor/48x48/apps/rn.png
+  - src: assets/icons/hicolor/64x64/apps/rn.png
+    dst: /usr/share/icons/hicolor/64x64/apps/rn.png
+  - src: assets/icons/hicolor/128x128/apps/rn.png
+    dst: /usr/share/icons/hicolor/128x128/apps/rn.png
+  - src: assets/icons/hicolor/256x256/apps/rn.png
+    dst: /usr/share/icons/hicolor/256x256/apps/rn.png
+  - src: assets/icons/hicolor/512x512/apps/rn.png
+    dst: /usr/share/icons/hicolor/512x512/apps/rn.png
+  - src: assets/icons/hicolor/scalable/apps/rn.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/rn.svg
+  - src: config.example.toml
+    dst: /usr/share/doc/rn/config.example.toml
+  - src: README.md
+    dst: /usr/share/doc/rn/README.md
+  - src: LICENSE
+    dst: /usr/share/licenses/rn/LICENSE
+overrides:
+  deb:
+    depends:
+      - libgtk-4-1 (>= 4.12)
+      - libgtk4-layer-shell0
+      - wl-clipboard
+    recommends:
+      - xdg-utils
+      - curl
+  rpm:
+    depends:
+      - gtk4 >= 4.12
+      - gtk4-layer-shell
+      - wl-clipboard
+    recommends:
+      - xdg-utils
+      - curl
