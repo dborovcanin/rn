@@ -4,11 +4,26 @@
 //! dropped when the selection moves or the window hides.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, pango};
+use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::clipboard::{self, Entry, Kind, Store};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 /// Text shown in the preview at most; the rest is cut.
 const TEXT_MAX: usize = 64 << 10;
+/// Skip decoding intermediate entries while a navigation key is held.
+const PREVIEW_DELAY: Duration = Duration::from_millis(40);
+
+enum Body {
+    Image(Option<image::RgbaImage>),
+    Text(String),
+}
+
+struct Content {
+    body: Body,
+    details: Vec<(&'static str, String)>,
+}
 
 pub struct Preview {
     pub root: gtk::Box,
@@ -16,10 +31,14 @@ pub struct Preview {
     text: gtk::TextView,
     picture: gtk::Picture,
     details: gtk::Grid,
+    generation: Cell<u64>,
+    waiting: RefCell<Option<glib::SourceId>>,
+    pending: RefCell<Option<(u64, Entry)>>,
+    loading: Cell<bool>,
 }
 
 impl Preview {
-    pub fn new() -> Self {
+    pub fn new() -> Rc<Self> {
         let text = gtk::TextView::builder()
             .editable(false)
             .cursor_visible(false)
@@ -52,70 +71,87 @@ impl Preview {
         root.append(&stack);
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&details);
-        Self {
+        Rc::new(Self {
             root,
             stack,
             text,
             picture,
             details,
-        }
+            generation: Cell::new(0),
+            waiting: RefCell::default(),
+            pending: RefCell::default(),
+            loading: Cell::new(false),
+        })
     }
 
-    /// Shows `entry`, read from `store`, or the empty state.
-    pub fn show(&self, entry: Option<&Entry>, store: Option<&Store>, now: i64) {
-        self.clear();
-        let (Some(entry), Some(store)) = (entry, store) else {
+    pub fn request(self: &Rc<Self>, entry: Option<Entry>) {
+        self.invalidate();
+        let Some(entry) = entry else {
+            self.show(None);
+            return;
+        };
+        let generation = self.generation.get();
+        let weak = Rc::downgrade(self);
+        let source = glib::timeout_add_local_once(PREVIEW_DELAY, move || {
+            if let Some(this) = weak.upgrade() {
+                this.waiting.borrow_mut().take();
+                this.pending.replace(Some((generation, entry)));
+                this.load_pending();
+            }
+        });
+        self.waiting.replace(Some(source));
+    }
+
+    fn load_pending(self: &Rc<Self>) {
+        if self.loading.get() {
+            return;
+        }
+        let Some((generation, entry)) = self.pending.borrow_mut().take() else {
+            return;
+        };
+        self.loading.set(true);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let content = gio::spawn_blocking(move || read(&entry))
+                .await
+                .ok()
+                .flatten();
+            if let Some(this) = weak.upgrade() {
+                this.loading.set(false);
+                if this.generation.get() == generation {
+                    this.show(content);
+                }
+                this.load_pending();
+            }
+        });
+    }
+
+    fn show(&self, content: Option<Content>) {
+        self.clear_widgets();
+        let Some(Content { body, details }) = content else {
             self.stack.set_visible_child_name("empty");
             return;
         };
-        let mut details: Vec<(&str, String)> = Vec::new();
-        match entry.kind {
-            Kind::Image => {
-                self.picture.set_filename(Some(store.thumbnail(entry)));
+        match body {
+            Body::Image(image) => {
+                if let Some(image) = image {
+                    let (width, height) = image.dimensions();
+                    let bytes = glib::Bytes::from_owned(image.into_raw());
+                    let texture = gdk::MemoryTexture::new(
+                        width as i32,
+                        height as i32,
+                        gdk::MemoryFormat::R8g8b8a8,
+                        &bytes,
+                        width as usize * 4,
+                    );
+                    self.picture.set_paintable(Some(&texture));
+                }
                 self.stack.set_visible_child_name("image");
-                details.push((
-                    "Type",
-                    format!("Image ({})", entry.mime.trim_start_matches("image/")),
-                ));
-                if let (Some(w), Some(h)) = (entry.width, entry.height) {
-                    details.push(("Dimensions", format!("{w} × {h}")));
-                }
             }
-            kind => {
-                let content = store.content(entry.id).ok().flatten().map(|(_, b)| b);
-                let text = String::from_utf8_lossy(content.as_deref().unwrap_or_default());
-                let shown = if kind == Kind::File {
-                    clipboard::uri_list_paths(&text).join("\n")
-                } else {
-                    cut(&text, TEXT_MAX)
-                };
-                self.text.buffer().set_text(&shown);
+            Body::Text(text) => {
+                self.text.buffer().set_text(&text);
                 self.stack.set_visible_child_name("text");
-                let name = match kind {
-                    Kind::Link => "Link",
-                    Kind::File => "Files",
-                    _ => "Text",
-                };
-                details.push(("Type", name.into()));
-                if kind == Kind::File {
-                    details.push(("Files", shown.lines().count().to_string()));
-                } else {
-                    details.push(("Characters", text.chars().count().to_string()));
-                    details.push(("Words", text.split_whitespace().count().to_string()));
-                    details.push(("Lines", text.lines().count().max(1).to_string()));
-                }
             }
-        }
-        details.push(("Size", clipboard::human_size(entry.size)));
-        details.push(("Copied", clipboard::age_long(now - entry.used_at)));
-        if entry.uses > 1 {
-            details.push(("Times copied", entry.uses.to_string()));
-        }
-        if entry.created_at != entry.used_at {
-            details.push(("First copied", clipboard::age_long(now - entry.created_at)));
-        }
-        if entry.pinned {
-            details.push(("Pinned", "yes".into()));
         }
         for (row, (key, value)) in details.into_iter().enumerate() {
             let key = gtk::Label::new(Some(key));
@@ -131,12 +167,81 @@ impl Preview {
 
     /// Drops the shown content: the picture's texture and the text.
     pub fn clear(&self) {
+        self.invalidate();
+        self.show(None);
+    }
+
+    fn invalidate(&self) {
+        self.generation.set(self.generation.get() + 1);
+        if let Some(source) = self.waiting.borrow_mut().take() {
+            source.remove();
+        }
+        self.pending.borrow_mut().take();
+    }
+
+    fn clear_widgets(&self) {
         self.picture.set_paintable(None::<&gtk4::gdk::Paintable>);
         self.text.buffer().set_text("");
         while let Some(child) = self.details.first_child() {
             self.details.remove(&child);
         }
     }
+}
+
+fn read(entry: &Entry) -> Option<Content> {
+    let store = Store::open_read_only(&rn::dirs::data())?;
+    let mut details = Vec::new();
+    let body = match entry.kind {
+        Kind::Image => {
+            let image = image::open(store.thumbnail(entry))
+                .ok()
+                .map(|i| i.into_rgba8());
+            details.push((
+                "Type",
+                format!("Image ({})", entry.mime.trim_start_matches("image/")),
+            ));
+            if let (Some(w), Some(h)) = (entry.width, entry.height) {
+                details.push(("Dimensions", format!("{w} × {h}")));
+            }
+            Body::Image(image)
+        }
+        kind => {
+            let (current, bytes) = store.content(entry.id).ok().flatten()?;
+            if current.hash != entry.hash {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            let name = match kind {
+                Kind::Link => "Link",
+                Kind::File => "Files",
+                _ => "Text",
+            };
+            details.push(("Type", name.into()));
+            if kind == Kind::File {
+                let paths = clipboard::uri_list_paths(&text);
+                details.push(("Files", paths.len().to_string()));
+                Body::Text(cut(&paths.join("\n"), TEXT_MAX))
+            } else {
+                details.push(("Characters", text.chars().count().to_string()));
+                details.push(("Words", text.split_whitespace().count().to_string()));
+                details.push(("Lines", text.lines().count().max(1).to_string()));
+                Body::Text(cut(&text, TEXT_MAX))
+            }
+        }
+    };
+    let now = clipboard::now();
+    details.push(("Size", clipboard::human_size(entry.size)));
+    details.push(("Copied", clipboard::age_long(now - entry.used_at)));
+    if entry.uses > 1 {
+        details.push(("Times copied", entry.uses.to_string()));
+    }
+    if entry.created_at != entry.used_at {
+        details.push(("First copied", clipboard::age_long(now - entry.created_at)));
+    }
+    if entry.pinned {
+        details.push(("Pinned", "yes".into()));
+    }
+    Some(Content { body, details })
 }
 
 /// At most `max` bytes of `text`, cut on a character boundary.

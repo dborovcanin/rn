@@ -72,10 +72,6 @@ const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
 /// changes once a key; files slower than this get the apps shown first.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
-/// The preview waits this long after the selection moves, so holding an
-/// arrow key does not decode every picture on the way.
-const PREVIEW_DELAY: Duration = Duration::from_millis(40);
-
 /// Reads `config.toml` for what the window shows: the clock's format and
 /// whether anything moves. The rest is for the caller.
 fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
@@ -144,11 +140,10 @@ pub struct Launcher {
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
-    preview: Preview,
+    preview: Rc<Preview>,
     output: Output,
     footer: Footer,
     loader: Rc<Loader>,
-    preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
     /// `[window] compact`: root is the field alone until something is typed.
@@ -329,7 +324,6 @@ impl Launcher {
             output,
             footer,
             loader,
-            preview_wait: Rc::default(),
             view: Cell::new(0),
             compact: Cell::new(config.window.compact),
             quiet: Cell::new(false),
@@ -2224,37 +2218,19 @@ impl Launcher {
             .collect()
     }
 
-    fn schedule_preview(self: &Rc<Self>) {
+    fn schedule_preview(&self) {
         if self.kind() != Kind::Clipboard {
             return;
         }
-        if let Some(source) = self.preview_wait.borrow_mut().take() {
-            source.remove();
-        }
-        let (this, wait) = (Rc::downgrade(self), self.preview_wait.clone());
-        let source = glib::timeout_add_local_once(PREVIEW_DELAY, move || {
-            wait.borrow_mut().take();
-            if let Some(this) = this.upgrade() {
-                this.show_preview();
-            }
-        });
-        *self.preview_wait.borrow_mut() = Some(source);
-    }
-
-    fn show_preview(&self) {
-        let clip = self.clip.borrow();
-        let id = match self.rows.selected().and_then(|i| self.rows.action(i)) {
-            Some(Action::Clip(id)) => Some(id),
+        let entry = match self.rows.selected().and_then(|i| self.rows.action(i)) {
+            Some(Action::Clip(id)) => self
+                .clip
+                .borrow()
+                .as_ref()
+                .and_then(|clip| clip.entries.iter().find(|entry| entry.id == id).cloned()),
             _ => None,
         };
-        let entry = clip
-            .as_ref()
-            .and_then(|c| c.entries.iter().find(|e| Some(e.id) == id));
-        self.preview.show(
-            entry,
-            clip.as_ref().and_then(|c| c.store.as_ref()),
-            clipboard::now(),
-        );
+        self.preview.request(entry);
     }
 
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
