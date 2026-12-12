@@ -12,6 +12,36 @@ pub struct Config {
     pub footer: Footer,
     pub window: Window,
     pub web: Web,
+    pub weather: Weather,
+}
+
+/// The forecast from Open-Meteo, fetched in the background for the root
+/// row and the `w:` view.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Weather {
+    pub enabled: bool,
+    /// A place name, looked up once with Open-Meteo's geocoding.
+    pub place: String,
+    /// Coordinates, instead of a place name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lat: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lon: Option<f64>,
+    /// "metric" (°C, km/h) or "imperial" (°F, mph).
+    pub units: String,
+}
+
+impl Default for Weather {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            place: String::new(),
+            lat: None,
+            lon: None,
+            units: "metric".into(),
+        }
+    }
 }
 
 /// Web search: `<prefix>: query` opens an engine's search page, `web:` the

@@ -40,6 +40,19 @@ compact = true
 # bar is a still line.
 animations = true
 
+[weather]
+# The forecast from Open-Meteo (no key), fetched every 15 minutes in the
+# background for the Weather row in root and the w: view. Nothing is
+# fetched until a place is set.
+enabled = true
+# A place name, looked up once ("Novi Sad", "Paris, France")...
+place = ""
+# ...or coordinates instead, which win over the name:
+# lat = 45.25
+# lon = 19.84
+# "metric" (°C, km/h) or "imperial" (°F, mph).
+units = "metric"
+
 [web]
 # Web search: "<prefix>: query" in the window opens an engine's search page,
 # "web: query" the default engine's. `rn check` lists the prefixes.

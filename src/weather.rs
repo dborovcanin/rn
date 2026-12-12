@@ -3,11 +3,17 @@
 //! `$XDG_CACHE_HOME/rn/weather.json`, so the window shows it without waiting
 //! on the network. DESIGN.md, Weather.
 
+use crate::config::Weather as Config;
 use serde::{Deserialize, Serialize};
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+/// How often the home forecast is fetched again.
+pub const REFRESH: Duration = Duration::from_secs(15 * 60);
 /// A reading older than this says how old it is.
 const STALE: i64 = 60 * 60;
 const HOURS: usize = 12;
+const FETCH_SECONDS: &str = "15";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
@@ -154,6 +160,28 @@ pub fn weekday(date: &str) -> &'static str {
     ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][i as usize]
 }
 
+fn get(url: &str) -> Result<String, String> {
+    let out = Command::new("curl")
+        .args(["-fsS", "--max-time", FETCH_SECONDS, url])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run curl: {e}"))?;
+    if !out.status.success() {
+        let error = String::from_utf8_lossy(&out.stderr);
+        return Err(error.trim().trim_start_matches("curl: ").to_string());
+    }
+    String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+/// Up to `count` places named `name`, best first.
+pub fn geocode(name: &str, count: usize) -> Result<Vec<Place>, String> {
+    let url = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?name={}&count={count}&language=en&format=json",
+        crate::web::encode(name.trim())
+    );
+    parse_places(&get(&url)?, name)
+}
+
 pub fn parse_places(json: &str, query: &str) -> Result<Vec<Place>, String> {
     #[derive(Deserialize)]
     struct Found {
@@ -183,6 +211,25 @@ pub fn parse_places(json: &str, query: &str) -> Result<Vec<Place>, String> {
             query: query.trim().into(),
         })
         .collect())
+}
+
+/// The forecast for `place`, fetched now.
+pub fn fetch(place: &Place, imperial: bool, now: i64) -> Result<Forecast, String> {
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}\
+         &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,is_day,wind_speed_10m\
+         &hourly=temperature_2m,weather_code,is_day\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min\
+         &timezone=auto&forecast_days=3{}",
+        place.lat,
+        place.lon,
+        if imperial {
+            "&temperature_unit=fahrenheit&wind_speed_unit=mph"
+        } else {
+            ""
+        }
+    );
+    parse_forecast(&get(&url)?, place.clone(), imperial, now)
 }
 
 pub fn parse_forecast(
@@ -270,6 +317,72 @@ pub fn parse_forecast(
     })
 }
 
+fn cache_path() -> std::path::PathBuf {
+    crate::dirs::cache().join("weather.json")
+}
+
+/// The home forecast fetched last, however old.
+pub fn cached() -> Option<Forecast> {
+    serde_json::from_str(&std::fs::read_to_string(cache_path()).ok()?).ok()
+}
+
+fn save(forecast: &Forecast) -> std::io::Result<()> {
+    let path = cache_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, serde_json::to_string(forecast)?)?;
+    std::fs::rename(tmp, path)
+}
+
+/// Where the config puts home: its coordinates, or its place name looked
+/// up (once: the cached forecast keeps the answer); `None` with neither.
+pub fn home(config: &Config, cached: Option<&Forecast>) -> Option<Result<Place, String>> {
+    if let (Some(lat), Some(lon)) = (config.lat, config.lon) {
+        let name = if config.place.trim().is_empty() {
+            format!("{lat:.2}, {lon:.2}")
+        } else {
+            config.place.trim().to_string()
+        };
+        return Some(Ok(Place {
+            name,
+            lat,
+            lon,
+            query: String::new(),
+        }));
+    }
+    let query = config.place.trim();
+    if query.is_empty() {
+        return None;
+    }
+    if let Some(forecast) = cached.filter(|f| f.place.query == query) {
+        return Some(Ok(forecast.place.clone()));
+    }
+    Some(geocode(query, 1).and_then(|found| {
+        found
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no place named {query}"))
+    }))
+}
+
+/// Fetches the home forecast and caches it; `None` when the config names
+/// no place.
+pub fn refresh_home(config: &Config, now: i64) -> Option<Result<Forecast, String>> {
+    let cached = cached();
+    let place = match home(config, cached.as_ref())? {
+        Ok(place) => place,
+        Err(error) => return Some(Err(error)),
+    };
+    let imperial = config.units == "imperial";
+    Some(fetch(&place, imperial, now).inspect(|forecast| {
+        if let Err(error) = save(forecast) {
+            eprintln!("rn: {}: {error}", cache_path().display());
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,4 +449,18 @@ mod tests {
         assert_eq!(weekday("2024-02-29"), "Thu");
     }
 
+    #[test]
+    fn home_comes_from_coordinates_or_the_cached_lookup() {
+        let mut config = Config::default();
+        assert!(home(&config, None).is_none(), "no place set");
+        config.lat = Some(45.0);
+        config.lon = Some(20.0);
+        assert_eq!(home(&config, None).unwrap().unwrap().name, "45.00, 20.00");
+        config = Config {
+            place: "Berlin".into(),
+            ..Config::default()
+        };
+        let cached = parse_forecast(FORECAST, place(), false, 0).unwrap();
+        assert_eq!(home(&config, Some(&cached)).unwrap().unwrap(), place());
+    }
 }
