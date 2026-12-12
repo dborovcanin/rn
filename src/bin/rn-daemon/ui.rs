@@ -25,7 +25,7 @@ use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
-use rn::views::{self, Kind, VIEWS};
+use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -43,13 +43,8 @@ const BODY_HEIGHT: i32 = HEIGHT - 76 - FOOTER_HEIGHT - RULE_HEIGHT;
 const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
-/// In root: up to this many apps whose name matches first, then the files,
-/// then the other apps.
-const ROOT_APPS_FIRST: usize = 6;
 const ROOT_FILES: usize = 10;
 const ROOT_SCRIPTS: usize = 10;
-/// Root searches files from this many characters.
-const ROOT_FILES_FROM: usize = 2;
 const FILES_LIMIT: usize = 100;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
@@ -2029,21 +2024,12 @@ impl Launcher {
         if query.is_empty() {
             return (Vec::new(), 0);
         }
-        let found = self.rank_apps(query, MAX_APPS);
-        let names = self
+        let found = self.rank_apps(query, ROOT_APP_CANDIDATES);
+        let (found, count) = self
             .ranker
             .borrow_mut()
-            .name_matches(&self.apps, query, &found);
-        let (mut first, rest): (Vec<_>, Vec<_>) = found
-            .into_iter()
-            .zip(names)
-            .partition(|(_, by_name)| *by_name);
-        let count = first.len();
-        first.extend(rest);
-        (
-            self.rows_for_apps(first.into_iter().map(|(i, _)| i).collect()),
-            count,
-        )
+            .names_first(&self.apps, query, found);
+        (self.rows_for_apps(found), count)
     }
 
     fn rank_apps(&self, query: &str, limit: usize) -> Vec<usize> {
@@ -2066,19 +2052,13 @@ impl Launcher {
         let mut found = self.rank_scripts(&scripts.list, query, usize::MAX);
         found.retain(|&i| scripts.list[i].root);
         found.truncate(ROOT_SCRIPTS);
-        let names = self
+        let (found, count) = self
             .ranker
             .borrow_mut()
-            .name_matches(&scripts.list, query, &found);
-        let (mut first, rest): (Vec<_>, Vec<_>) = found
+            .names_first(&scripts.list, query, found);
+        let rows = found
             .into_iter()
-            .zip(names)
-            .partition(|(_, by_name)| *by_name);
-        let count = first.len();
-        first.extend(rest);
-        let rows = first
-            .into_iter()
-            .map(|(i, _)| script_row(&scripts.list[i], true))
+            .map(|i| script_row(&scripts.list[i], true))
             .collect();
         (rows, count)
     }

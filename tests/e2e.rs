@@ -208,6 +208,33 @@ fn root_lists_files_after_the_first_apps() {
 }
 
 #[test]
+fn query_root_places_files_before_apps_that_only_match_keywords() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    let apps = session.path("data").join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("rn-test-keywords.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Keyword Match\nExec=true\nKeywords=zqx;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        apps.join("rn-test-name.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Zqx App\nExec=true\n",
+    )
+    .unwrap();
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let (items, _) = session.rn(&["query", "root", "zqx"]);
+    let names: Vec<_> = items
+        .lines()
+        .filter_map(|line| line.split('\t').next())
+        .collect();
+    assert_eq!(names, ["Zqx App", "zqxreport.md", "Keyword Match"]);
+}
+
+#[test]
 fn typing_in_root_changes_the_list_once_a_key() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;

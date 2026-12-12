@@ -83,6 +83,21 @@ impl Ranker {
             .collect()
     }
 
+    /// Put name matches first while retaining rank within each group.
+    pub fn names_first<T: Item>(
+        &mut self,
+        items: &[T],
+        query: &str,
+        found: Vec<usize>,
+    ) -> (Vec<usize>, usize) {
+        let names = self.name_matches(items, query, &found);
+        let (mut matching, rest): (Vec<_>, Vec<_>) =
+            found.into_iter().zip(names).partition(|(_, name)| *name);
+        let leading = matching.len();
+        matching.extend(rest);
+        (matching.into_iter().map(|(i, _)| i).collect(), leading)
+    }
+
     /// The match score of every item `query` finds, with its index.
     pub fn scores<T: Item>(&mut self, items: &[T], query: &str) -> Vec<(u32, usize)> {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);

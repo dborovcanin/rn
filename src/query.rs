@@ -8,13 +8,10 @@ use crate::config::Config;
 use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
 use crate::rank::{self, Ranker, Weights};
-use crate::views::{self, Kind, VIEWS};
+use crate::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use crate::{apps, calc, weather, web};
 use serde::Serialize;
 use std::path::Path;
-
-/// Root lists files from this many characters, as the window does.
-const ROOT_FILES_FROM: usize = 2;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Item {
@@ -95,12 +92,18 @@ pub fn search(
     match views::index(&view).map(|i| VIEWS[i].kind) {
         Some(Kind::Root) => {
             search.calc(false);
-            search.apps();
+            let calc_count = search.items.len();
+            let apps_by_name = search.apps(!search.query.is_empty());
             if search.query.chars().count() >= ROOT_FILES_FROM {
+                let split = calc_count + apps_by_name.min(ROOT_APPS_FIRST).min(limit);
+                let trailing_apps = search.items.split_off(split);
                 search.files();
+                search.items.extend(trailing_apps);
             }
         }
-        Some(Kind::Apps) => search.apps(),
+        Some(Kind::Apps) => {
+            search.apps(false);
+        }
         Some(Kind::Files) => search.files(),
         Some(Kind::Clipboard) => search.clipboard(),
         Some(Kind::Calc) => search.calc(true),
@@ -136,19 +139,30 @@ impl Search<'_> {
         });
     }
 
-    fn apps(&mut self) {
+    fn apps(&mut self, names_first: bool) -> usize {
         let apps = apps::load();
         let now = clipboard::now();
         let frecency = &self.frecency;
-        let order = self.ranker.rank_by(&apps, self.query, self.limit, |i| {
+        let limit = if names_first {
+            self.limit.max(ROOT_APP_CANDIDATES)
+        } else {
+            self.limit
+        };
+        let order = self.ranker.rank_by(&apps, self.query, limit, |i| {
             rank::boost(&frecency.signals(&apps[i].key()), Weights::APPS, now)
         });
+        let (order, names) = if names_first {
+            self.ranker.names_first(&apps, self.query, order)
+        } else {
+            (order, 0)
+        };
         for i in order.into_iter().take(self.limit) {
             let app = &apps[i];
             let id = app.key()["app:".len()..].to_string();
             let parts = [app.name.clone(), app.subtitle.clone(), app.icon.clone(), id];
             self.push("apps", "app", parts);
         }
+        names
     }
 
     fn files(&mut self) {
