@@ -255,10 +255,10 @@ impl Store {
             write_atomic(&file, bytes)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         }
-        if item.kind == Kind::Image {
-            if let Err(error) = write_thumbnail(bytes, &thumb) {
-                eprintln!("rn: no thumbnail for a copied image: {error}");
-            }
+        if item.kind == Kind::Image
+            && let Err(error) = write_thumbnail(bytes, &thumb)
+        {
+            eprintln!("rn: no thumbnail for a copied image: {error}");
         }
         let text = inline.then(|| String::from_utf8_lossy(bytes).into_owned());
         tx.execute(
