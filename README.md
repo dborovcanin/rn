@@ -34,11 +34,15 @@ Early, but usable for apps, files, clipboard history and calculations:
 - **Debounced search**: file queries wait 80 ms for the next key, and a newer
   key cancels an older search.
 - **Compact mode**: the field alone until you type.
+- **AI chat** through the AI command-line tools you have installed and
+  signed in to, Codex (`codex login`) and Claude Code (`claude`, then
+  `/login`): Tab in root, or `ai:`. Replies stream in as Markdown; pick the
+  model and reasoning effort beside the input, from either tool.
 
 Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
 and hide; showing the window or typing a key takes about 1 ms end to end.
 
-The rest (currency, weather, scripts, web search, AI, the API) is planned in
+The rest (currency, saved AI conversations, the API) is planned in
 [DESIGN.md](DESIGN.md), with the build order at its end.
 
 ## Building
@@ -91,6 +95,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `=` | Calculator | calculations and conversions alone |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at `[weather] place`; with `places` set, each place's reading first; `w: Paris` for another place |
+| `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
 
@@ -107,6 +112,9 @@ The engines and their prefixes are `[web]` in the config.
 | Ctrl+Shift+C | copy a file's path |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
 | Delete | remove a clipboard entry (with the cursor at the end of the field) |
+| Tab | in root: ask AI what was typed |
+| Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
+| Return | in the chat: send; with the input empty, stop the reply |
 | Escape | hide |
 
 ### Config
