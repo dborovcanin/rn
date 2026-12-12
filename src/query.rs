@@ -1,0 +1,328 @@
+//! Searches for other programs: what `rn api`'s `search` and `rn query`
+//! answer. The same providers as the window, read-only: the stores and the
+//! caches are only read, nothing is fetched, launched or opened. Each item
+//! carries what a caller needs to act itself.
+
+use crate::clipboard::{self, Store};
+use crate::config::Config;
+use crate::files::{self, FileIndex};
+use crate::frecency::Frecency;
+use crate::rank::{self, Ranker, Weights};
+use crate::views::{self, Kind, VIEWS};
+use crate::{apps, calc, weather, web};
+use serde::Serialize;
+use std::path::Path;
+
+/// Root lists files from this many characters, as the window does.
+const ROOT_FILES_FROM: usize = 2;
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Item {
+    pub view: String,
+    pub provider: &'static str,
+    pub title: String,
+    pub subtitle: String,
+    pub icon: String,
+    /// `app`, `file`, `calc`, `weather`, `web` or `clipboard`.
+    pub kind: &'static str,
+    /// What to act on: a desktop-entry id, an absolute path, a result, a
+    /// reading, a URL, or a clipboard entry's id.
+    pub value: String,
+}
+
+/// A view as the API lists it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ViewInfo {
+    pub name: String,
+    pub title: String,
+    pub prefix: Option<String>,
+}
+
+/// The views a search can name, then each web search engine.
+pub fn views(config: &Config) -> Vec<ViewInfo> {
+    let built_in = VIEWS
+        .iter()
+        .filter(|v| !matches!(v.kind, Kind::Ai | Kind::Scripts))
+        .map(|v| ViewInfo {
+            name: v.name.into(),
+            title: v.title.into(),
+            prefix: v.prefix.map(Into::into),
+        });
+    let (prefixes, _) = web::prefixes(&config.web);
+    let engines = prefixes.into_iter().map(|(prefix, i)| ViewInfo {
+        name: prefix.clone(),
+        title: config.web.engines[i].name.clone(),
+        prefix: Some(prefix),
+    });
+    built_in.chain(engines).collect()
+}
+
+/// The best `limit` items for `query` in `view` (`root`, any view's name,
+/// or a web prefix). A prefix typed in `query` switches as in the window.
+pub fn search(
+    config: &Config,
+    data: &Path,
+    view: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<Item>, String> {
+    let (prefixes, _) = web::prefixes(&config.web);
+    let engine = |name: &str| prefixes.iter().find(|(p, _)| p == name).map(|(_, i)| *i);
+    let (mut view, mut query) = (view.to_string(), query);
+    if view == views::ROOT {
+        if let Some((i, rest)) = views::split_prefix(query) {
+            (view, query) = (VIEWS[i].name.into(), rest);
+        } else if let Some((prefix, rest)) = query.split_once(':')
+            && engine(prefix).is_some()
+        {
+            (view, query) = (prefix.into(), rest);
+        }
+    }
+    let mut search = Search {
+        config,
+        data,
+        view: &view,
+        query: query.trim(),
+        limit,
+        ranker: Ranker::default(),
+        frecency: Frecency::open_read_only(data),
+        items: Vec::new(),
+    };
+    if let Some(i) = engine(&view) {
+        search.web(i);
+        return Ok(search.items);
+    }
+    match views::index(&view).map(|i| VIEWS[i].kind) {
+        Some(Kind::Root) => {
+            search.calc(false);
+            search.apps();
+            if search.query.chars().count() >= ROOT_FILES_FROM {
+                search.files();
+            }
+        }
+        Some(Kind::Apps) => search.apps(),
+        Some(Kind::Files) => search.files(),
+        Some(Kind::Clipboard) => search.clipboard(),
+        Some(Kind::Calc) => search.calc(true),
+        Some(Kind::Weather) => search.weather(),
+        _ => return Err(format!("no view {view:?} to search")),
+    }
+    search.items.truncate(limit);
+    Ok(search.items)
+}
+
+struct Search<'a> {
+    config: &'a Config,
+    data: &'a Path,
+    view: &'a str,
+    query: &'a str,
+    limit: usize,
+    ranker: Ranker,
+    frecency: Frecency,
+    items: Vec<Item>,
+}
+
+impl Search<'_> {
+    fn push(&mut self, provider: &'static str, kind: &'static str, parts: [String; 4]) {
+        let [title, subtitle, icon, value] = parts;
+        self.items.push(Item {
+            view: self.view.into(),
+            provider,
+            title,
+            subtitle,
+            icon,
+            kind,
+            value,
+        });
+    }
+
+    fn apps(&mut self) {
+        let apps = apps::load();
+        let now = clipboard::now();
+        let frecency = &self.frecency;
+        let order = self.ranker.rank_by(&apps, self.query, self.limit, |i| {
+            rank::boost(&frecency.signals(&apps[i].key()), Weights::APPS, now)
+        });
+        for i in order.into_iter().take(self.limit) {
+            let app = &apps[i];
+            let id = app.key()["app:".len()..].to_string();
+            let parts = [app.name.clone(), app.subtitle.clone(), app.icon.clone(), id];
+            self.push("apps", "app", parts);
+        }
+    }
+
+    fn files(&mut self) {
+        if self.query.is_empty() {
+            return;
+        }
+        let index = FileIndex::open(&crate::index::path());
+        let mut hits = index
+            .search(self.query, self.limit * 4, &|| false)
+            .unwrap_or_default();
+        let picked = self.frecency.keys_with("file:").map(|(key, _)| &key[5..]);
+        hits.extend(files::match_paths(self.query, picked));
+        let frecency = &self.frecency;
+        let ranked = files::rank(
+            files::with_times(hits),
+            |path| frecency.signals(&format!("file:{path}")),
+            clipboard::now(),
+            self.limit,
+        );
+        for c in ranked {
+            let (dir, name) = c.hit.path.rsplit_once('/').unwrap_or(("", &c.hit.path));
+            let icon = if c.hit.is_dir {
+                "folder"
+            } else {
+                "text-x-generic"
+            };
+            let dir = crate::dirs::tilde(if dir.is_empty() { "/" } else { dir });
+            let parts = [name.to_string(), dir, icon.into(), c.hit.path.clone()];
+            self.push("files", "file", parts);
+        }
+    }
+
+    fn calc(&mut self, eager: bool) {
+        for answer in calc::answers(self.query, eager) {
+            if answer.error {
+                continue;
+            }
+            let parts = [
+                answer.title,
+                answer.subtitle,
+                "accessories-calculator".into(),
+                answer.copy,
+            ];
+            self.push("calc", "calc", parts);
+        }
+    }
+
+    fn clipboard(&mut self) {
+        let Some(store) = Store::open_read_only(self.data) else {
+            return;
+        };
+        let entries = store.list().unwrap_or_default();
+        let now = clipboard::now();
+        let order = self.ranker.rank_by(&entries, self.query, self.limit, |i| {
+            clipboard::boost(&entries[i], now)
+        });
+        for i in order.into_iter().take(self.limit) {
+            let e = &entries[i];
+            let age = clipboard::age_long(now - e.used_at);
+            let icon = match e.kind {
+                clipboard::Kind::Text => "text-x-generic",
+                clipboard::Kind::Link => "text-html",
+                clipboard::Kind::File => "folder",
+                clipboard::Kind::Image => "image-x-generic",
+            };
+            let parts = [e.preview.clone(), age, icon.into(), e.id.to_string()];
+            self.push("clipboard", "clipboard", parts);
+        }
+    }
+
+    /// The cached forecasts, home first: those whose place matches the
+    /// query, or all of them. Places not cached are not looked up.
+    fn weather(&mut self) {
+        let now = clipboard::now();
+        let wanted = self.query.to_lowercase();
+        let forecasts = weather::cached()
+            .into_iter()
+            .chain(weather::cached_places());
+        let mut seen = Vec::new();
+        for f in forecasts {
+            if seen.contains(&f.place.name) || !f.place.name.to_lowercase().contains(&wanted) {
+                continue;
+            }
+            seen.push(f.place.name.clone());
+            let icon = weather::icon(f.now.code, f.now.day);
+            let parts = [f.place.name.clone(), f.summary(now), icon, f.summary(now)];
+            self.push("weather", "weather", parts);
+        }
+    }
+
+    fn web(&mut self, engine: usize) {
+        if self.query.is_empty() {
+            return;
+        }
+        let engine = &self.config.web.engines[engine];
+        let url = web::url(engine, self.query);
+        let parts = [
+            format!("Search {} for {}", engine.name, self.query),
+            url.clone(),
+            "web-browser".into(),
+            url,
+        ];
+        self.push("web", "web", parts);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rn-query-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn prefixes_in_root_switch_to_their_view() {
+        let (config, dir) = (Config::default(), data("prefix"));
+        let calc = search(&config, &dir, "root", "= 2^10", 5).unwrap();
+        assert_eq!((calc[0].view.as_str(), calc[0].kind), ("calc", "calc"));
+        assert_eq!(calc[0].value, "1024");
+        let web = search(&config, &dir, "root", "gh: gtk4 layer", 5).unwrap();
+        assert_eq!((web[0].view.as_str(), web[0].kind), ("gh", "web"));
+        assert!(
+            web[0]
+                .value
+                .starts_with("https://github.com/search?q=gtk4%20layer")
+        );
+        assert!(search(&config, &dir, "web", "", 5).unwrap().is_empty());
+        assert!(search(&config, &dir, "nope", "x", 5).is_err());
+        assert!(
+            search(&config, &dir, "ai", "x", 5).is_err(),
+            "the chat is not searched"
+        );
+    }
+
+    #[test]
+    fn the_clipboard_is_searched_without_writing() {
+        let (config, dir) = (Config::default(), data("clip"));
+        assert!(
+            search(&config, &dir, "clipboard", "", 5)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!dir.exists(), "nothing created");
+        let mut store = Store::open(&dir).unwrap();
+        let limits = clipboard::Limits {
+            max_entries: 0,
+            max_total: 0,
+        };
+        store.insert("text/plain", b"apple pie", 1, limits).unwrap();
+        let id = store
+            .insert("text/plain", b"banana", 2, limits)
+            .unwrap()
+            .unwrap();
+        let found = search(&config, &dir, "clipboard", "banana", 5).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (found[0].kind, found[0].value.clone()),
+            ("clipboard", id.to_string())
+        );
+        assert!(!dir.join("frecency.db").exists(), "no use table made");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn views_list_the_searchable_ones_and_the_engines() {
+        let names: Vec<String> = views(&Config::default())
+            .into_iter()
+            .map(|v| v.name)
+            .collect();
+        assert!(names.starts_with(&["root".into(), "apps".into(), "files".into()]));
+        assert!(names.contains(&"web".into()) && names.contains(&"gh".into()));
+        assert!(!names.contains(&"ai".into()) && !names.contains(&"scripts".into()));
+    }
+}

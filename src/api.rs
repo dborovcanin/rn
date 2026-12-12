@@ -92,6 +92,23 @@ impl Api {
                 request["id"].as_i64(),
                 request["max_size"].as_u64().unwrap_or(480).clamp(16, 4096) as u32,
             ),
+            "search" => {
+                let config = crate::config::load();
+                let view = request["view"].as_str().unwrap_or(crate::views::ROOT);
+                let query = request["query"].as_str().unwrap_or("");
+                let limit = request["limit"]
+                    .as_u64()
+                    .unwrap_or(20)
+                    .clamp(1, PAGE as u64);
+                match crate::query::search(&config, &self.data, view, query, limit as usize) {
+                    Ok(items) => Reply::json(json!({"result": "items", "items": items})),
+                    Err(error) => Reply::error(error),
+                }
+            }
+            "views" => {
+                let views = crate::query::views(&crate::config::load());
+                Reply::json(json!({"result": "views", "views": views}))
+            }
             op => Reply::error(format!("unknown op {op:?}")),
         }
     }

@@ -35,22 +35,20 @@ impl Frecency {
                 )
                 .is_ok()
             });
-        let mut uses = HashMap::new();
-        if let Some(conn) = &conn
-            && let Ok(mut statement) = conn.prepare("SELECT key, count, last FROM uses")
-            && let Ok(rows) = statement.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    Use {
-                        count: r.get(1)?,
-                        last: r.get(2)?,
-                    },
-                ))
-            })
-        {
-            uses.extend(rows.flatten());
-        }
+        let uses = conn.as_ref().map(load).unwrap_or_default();
         Self { conn, uses }
+    }
+
+    /// The table in `dir`, read without changing anything: for the API.
+    pub fn open_read_only(dir: &Path) -> Self {
+        let conn = Connection::open_with_flags(
+            dir.join("frecency.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .ok();
+        let uses = conn.as_ref().map(load).unwrap_or_default();
+        // Never written through.
+        Self { conn: None, uses }
     }
 
     /// Counts a pick of `key` at `now`.
@@ -90,6 +88,25 @@ impl Frecency {
             .filter(move |(k, _)| k.starts_with(prefix))
             .map(|(k, u)| (k.as_str(), *u))
     }
+}
+
+/// Every row of the table.
+fn load(conn: &Connection) -> HashMap<String, Use> {
+    let mut uses = HashMap::new();
+    if let Ok(mut statement) = conn.prepare("SELECT key, count, last FROM uses")
+        && let Ok(rows) = statement.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                Use {
+                    count: r.get(1)?,
+                    last: r.get(2)?,
+                },
+            ))
+        })
+    {
+        uses.extend(rows.flatten());
+    }
+    uses
 }
 
 #[cfg(test)]

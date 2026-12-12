@@ -18,6 +18,7 @@ pub mod ipc;
 pub mod jsonrpc;
 pub mod markdown;
 pub mod process;
+pub mod query;
 pub mod rank;
 pub mod scripts;
 pub mod theme;
