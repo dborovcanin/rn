@@ -1,10 +1,15 @@
 //! The calculator: arithmetic, units, bases, percentages and data sizes with
 //! `fend-core`, and temperatures with a parser of its own, since fend reads
 //! `25c` as 25 times the speed of light and a lone `k` as kilo. Offline:
-//! currencies come later, with rates fetched in the background.
+//! currencies convert with the rates in `$XDG_CACHE_HOME/rn/rates`, which a
+//! script keeps fresh (`@every`), one `CODE<TAB>units of it per base unit`
+//! a line, the base itself at 1.
 
+use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 /// A pathological query (`2^100000000`) is given up on after this long.
 const DEADLINE: Duration = Duration::from_millis(100);
@@ -20,6 +25,58 @@ const MAX_RUNNING: usize = 2;
 const STACK: usize = 8 << 20;
 
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
+
+type Rates = Arc<HashMap<String, f64>>;
+
+/// The rates file as last read, and when it was written then.
+static RATES: Mutex<Option<(Option<SystemTime>, Rates)>> = Mutex::new(None);
+
+/// `$XDG_CACHE_HOME/rn/rates`.
+pub fn rates_path() -> std::path::PathBuf {
+    crate::dirs::cache().join("rates")
+}
+
+/// `CODE<TAB>rate` lines; anything else is skipped.
+pub fn parse_rates(text: &str) -> HashMap<String, f64> {
+    text.lines()
+        .filter_map(|line| {
+            let (code, rate) = line.split_once(['\t', ' '])?;
+            let rate: f64 = rate.trim().parse().ok()?;
+            let code = code.trim().to_uppercase();
+            (rate > 0.0 && rate.is_finite() && !code.is_empty()).then_some((code, rate))
+        })
+        .collect()
+}
+
+/// The rates in `path`, read again only when it changed.
+fn rates(path: &Path) -> Rates {
+    let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let mut cached = RATES.lock().unwrap_or_else(|e| e.into_inner());
+    match cached.as_ref() {
+        Some((seen, rates)) if *seen == stamp => rates.clone(),
+        _ => {
+            let text = std::fs::read_to_string(path).unwrap_or_default();
+            let rates = Arc::new(parse_rates(&text));
+            *cached = Some((stamp, rates.clone()));
+            rates
+        }
+    }
+}
+
+struct ExchangeRates(Rates);
+
+impl fend_core::ExchangeRateFnV2 for ExchangeRates {
+    fn relative_to_base_currency(
+        &self,
+        currency: &str,
+        _: &fend_core::ExchangeRateFnV2Options,
+    ) -> Result<f64, Box<dyn std::error::Error + Send + Sync + 'static>> {
+        self.0
+            .get(currency)
+            .copied()
+            .ok_or_else(|| format!("no rate for {currency}").into())
+    }
+}
 
 /// One result row.
 #[derive(Debug, Clone, PartialEq)]
@@ -93,6 +150,7 @@ fn evaluate_on_thread(query: &str, deadline: Duration) -> Option<String> {
     }
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let owned = query.to_string();
+    let rates = rates(&rates_path());
     let started = std::thread::Builder::new()
         .name("rn-calc".into())
         .stack_size(STACK)
@@ -106,6 +164,9 @@ fn evaluate_on_thread(query: &str, deadline: Duration) -> Option<String> {
             }
             let _done = Done;
             let mut context = fend_core::Context::new();
+            if !rates.is_empty() {
+                context.set_exchange_rate_handler_v2(ExchangeRates(rates));
+            }
             let stop = Stop(Instant::now() + deadline);
             let result = fend_core::evaluate_with_interrupt(&owned, &mut context, &stop)
                 .map(|r| r.get_main_result().to_string());
@@ -353,6 +414,38 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
         }
+    }
+
+    #[test]
+    fn currencies_convert_with_the_rates_given() {
+        let rates = parse_rates("USD\t1.25\nEUR\t1\nrsd 117.5\n# from the ECB\nXXX\t-1\n");
+        assert_eq!(rates.len(), 3);
+        assert_eq!(rates["RSD"], 117.5);
+        let mut context = fend_core::Context::new();
+        context.set_exchange_rate_handler_v2(ExchangeRates(Arc::new(rates)));
+        let mut eval = |q: &str| {
+            fend_core::evaluate(q, &mut context)
+                .map(|r| r.get_main_result().to_string())
+                .unwrap_or_else(|e| e)
+        };
+        assert_eq!(eval("10 eur to usd"), "12.5 USD");
+        assert_eq!(eval("235 rsd in eur"), "2 EUR");
+        assert!(eval("1 gbp to eur").contains("no rate for GBP"));
+    }
+
+    #[test]
+    fn the_rates_file_is_read_again_when_it_changes() {
+        let path = std::env::temp_dir().join(format!("rn-rates-{}", std::process::id()));
+        std::fs::write(&path, "USD\t1.1\n").unwrap();
+        assert_eq!(rates(&path)["USD"], 1.1);
+        std::fs::write(&path, "USD\t1.2\n").unwrap();
+        let later = SystemTime::now() + Duration::from_secs(5);
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert_eq!(rates(&path)["USD"], 1.2);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

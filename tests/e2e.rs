@@ -554,3 +554,18 @@ fn every_scripts_run_when_the_daemon_starts() {
     let (check, _) = session.rn(&["check"]);
     assert!(check.contains("rn run fetch   every 12h"), "{check}");
 }
+
+#[test]
+fn currencies_convert_in_root_and_the_calculator_with_the_rates_file() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let cache = session.path("cache").join("rn");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join("rates"), "EUR\t1\nUSD\t1.25\nRSD\t117.5\n").unwrap();
+    session.rn(&["open", "root", "10 eur in usd"]);
+    let titles = session.wait_titles("root", |t| !t.is_empty());
+    assert_eq!(titles[0], "12.5 USD");
+    session.rn(&["open", "calc", "235 rsd to eur"]);
+    assert_eq!(session.wait_titles("calc", |t| !t.is_empty())[0], "2 EUR");
+}
