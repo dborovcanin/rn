@@ -11,6 +11,10 @@ pub struct Chat {
     pub root: gtk::Box,
     pub back: gtk::Button,
     pub input: gtk::Entry,
+    /// The model and the reasoning effort, right of the input; hidden
+    /// until the backend lists its models.
+    pub model_pick: gtk::DropDown,
+    pub effort_pick: gtk::DropDown,
     greeting: gtk::Label,
     empty: gtk::Box,
     scroller: gtk::ScrolledWindow,
@@ -55,9 +59,16 @@ impl Chat {
         let input = gtk::Entry::new();
         input.set_hexpand(true);
         input.set_placeholder_text(Some("Ask anything…"));
-        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let model_pick = gtk::DropDown::from_strings(&[]);
+        let effort_pick = gtk::DropDown::from_strings(&[]);
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bottom.add_css_class("chat-input");
         bottom.append(&input);
+        for pick in [&model_pick, &effort_pick] {
+            pick.set_valign(gtk::Align::Center);
+            pick.set_visible(false);
+            bottom.append(pick);
+        }
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("chat");
@@ -71,6 +82,8 @@ impl Chat {
             root,
             back,
             input,
+            model_pick,
+            effort_pick,
             greeting,
             empty,
             scroller,
@@ -146,6 +159,14 @@ impl Chat {
         {
             label.set_text("(no reply)");
         }
+    }
+
+    /// Fills a picker with `names`, `selected` shown; hidden when empty.
+    pub fn set_picks(pick: &gtk::DropDown, names: &[String], selected: usize) {
+        let list = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        pick.set_model(Some(&list));
+        pick.set_selected(selected as u32);
+        pick.set_visible(!names.is_empty());
     }
 
     /// Each message as `[text, role]`, for `rn rows`.

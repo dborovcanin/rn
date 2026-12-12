@@ -121,6 +121,13 @@ pub struct Launcher {
     replying: Cell<bool>,
     /// Counts conversations, so a reply to an old one is dropped.
     chat_generation: Cell<u64>,
+    /// The backend's models, once listed; while they are listed, and while
+    /// the pickers are filled in, which is not a pick.
+    models: RefCell<Vec<rn::ai::Model>>,
+    models_loading: Cell<bool>,
+    filling_picks: Cell<bool>,
+    /// The effort last picked, kept for the next model that takes it.
+    effort_picked: RefCell<Option<String>>,
     /// Lets the backend's process go a while after the window hides.
     release_wait: RefCell<Option<glib::SourceId>>,
     /// A script view's `@arg` fields, after the search field.
@@ -292,6 +299,10 @@ impl Launcher {
             history: RefCell::default(),
             replying: Cell::new(false),
             chat_generation: Cell::new(0),
+            models: RefCell::default(),
+            models_loading: Cell::new(false),
+            filling_picks: Cell::new(false),
+            effort_picked: RefCell::default(),
             release_wait: RefCell::default(),
             fields: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
@@ -377,6 +388,22 @@ impl Launcher {
         let this = self.clone();
         self.chat.input.connect_changed(move |_| this.show_hints());
         let this = Rc::downgrade(self);
+        self.chat.model_pick.connect_selected_notify(move |_| {
+            if let Some(this) = this.upgrade()
+                && !this.filling_picks.get()
+            {
+                this.fill_efforts();
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.chat.effort_pick.connect_selected_notify(move |_| {
+            if let Some(this) = this.upgrade()
+                && !this.filling_picks.get()
+            {
+                *this.effort_picked.borrow_mut() = this.picked().effort;
+            }
+        });
+        let this = Rc::downgrade(self);
         self.rows.connect_selected(move |_| {
             if let Some(this) = this.upgrade() {
                 this.schedule_preview();
@@ -448,6 +475,8 @@ impl Launcher {
             if let Some(mut backend) = self.backend.borrow_mut().take() {
                 backend.release();
             }
+            self.models.borrow_mut().clear();
+            self.fill_picks();
         }
         let (old, new) = (
             format!("{:?}", self.weather.borrow()),
@@ -799,6 +828,7 @@ impl Launcher {
     /// What the window lists now: a script's own view, or `view`'s kind.
     /// Opens the chat with `text` in its input.
     fn open_chat(&self, text: &str) {
+        self.load_models();
         self.set_view(views::index("ai").expect("an ai view"));
         self.set_query(text);
         self.refresh();
@@ -812,10 +842,14 @@ impl Launcher {
         self.present();
     }
 
-    /// Keys in the chat; Escape was handled already.
+    /// Keys in the chat; Escape was handled already. Return is the input's,
+    /// so a picker with the focus opens on it.
     fn chat_key(&self, key: gdk::Key, ctrl: bool) -> glib::Propagation {
         let empty = self.chat.input.text().trim().is_empty();
-        if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
+        let input = &self.chat.input;
+        let in_input = gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_none_or(|f| &f == input.upcast_ref::<gtk::Widget>() || f.is_ancestor(input));
+        if (key == gdk::Key::Return || key == gdk::Key::KP_Enter) && in_input {
             if !empty {
                 self.ask();
             } else if self.replying.get() {
@@ -823,6 +857,8 @@ impl Launcher {
             }
         } else if ctrl && key == gdk::Key::n {
             self.new_chat();
+        } else if ctrl && key == gdk::Key::m && self.chat.model_pick.is_visible() {
+            self.chat.model_pick.activate();
         } else if key == gdk::Key::BackSpace && empty && self.chat.input.text().is_empty() {
             self.leave_chat();
         } else {
@@ -831,22 +867,95 @@ impl Launcher {
         glib::Propagation::Stop
     }
 
+    /// Makes the backend `[ai]` names, when there is none yet.
+    fn make_backend(&self) -> Result<(), String> {
+        let mut backend = self.backend.borrow_mut();
+        if backend.is_none() {
+            *backend = Some(rn::ai::backend(&self.ai_config.borrow())?);
+        }
+        Ok(())
+    }
+
+    /// Lists the backend's models for the pickers, once.
+    fn load_models(&self) {
+        if !self.models.borrow().is_empty()
+            || self.models_loading.get()
+            || self.make_backend().is_err()
+        {
+            return;
+        }
+        let job = self.backend.borrow().as_ref().expect("made").models();
+        self.models_loading.set(true);
+        self.in_background(job, |this, listed| {
+            this.models_loading.set(false);
+            match listed {
+                Ok(models) => *this.models.borrow_mut() = models,
+                Err(error) => eprintln!("rn: AI models: {error}"),
+            }
+            this.fill_picks();
+            this.show_hints();
+        });
+    }
+
+    /// The model picker: `[ai]`'s model, else the backend's default.
+    fn fill_picks(&self) {
+        let models = self.models.borrow();
+        let wanted = rn::ai::default_options(&self.ai_config.borrow()).model;
+        let selected = models
+            .iter()
+            .position(|m| wanted.as_ref() == Some(&m.id))
+            .or_else(|| models.iter().position(|m| m.default))
+            .unwrap_or(0);
+        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+        self.filling_picks.set(true);
+        Chat::set_picks(&self.chat.model_pick, &names, selected);
+        self.filling_picks.set(false);
+        drop(models);
+        self.fill_efforts();
+    }
+
+    /// The effort picker for the model picked, keeping the effort when
+    /// the model takes it.
+    fn fill_efforts(&self) {
+        let before = (self.effort_picked.borrow().clone())
+            .or_else(|| rn::ai::default_options(&self.ai_config.borrow()).effort);
+        let models = self.models.borrow();
+        let model = models.get(self.chat.model_pick.selected() as usize);
+        let efforts = model.map_or(&[][..], |m| &m.efforts[..]);
+        let effort = model.and_then(|m| rn::ai::effort_for(m, before.as_deref()));
+        let selected = efforts.iter().position(|e| Some(e) == effort.as_ref());
+        let names: Vec<String> = efforts.iter().map(|e| rn::ai::effort_name(e)).collect();
+        self.filling_picks.set(true);
+        Chat::set_picks(&self.chat.effort_pick, &names, selected.unwrap_or(0));
+        self.filling_picks.set(false);
+    }
+
+    /// The model and effort picked; `[ai]`'s until the models are listed.
+    fn picked(&self) -> rn::ai::Options {
+        let models = self.models.borrow();
+        let Some(model) = models.get(self.chat.model_pick.selected() as usize) else {
+            return rn::ai::default_options(&self.ai_config.borrow());
+        };
+        let effort = model.efforts.get(self.chat.effort_pick.selected() as usize);
+        rn::ai::Options {
+            model: Some(model.id.clone()),
+            effort: effort
+                .filter(|_| self.chat.effort_pick.is_visible())
+                .cloned(),
+        }
+    }
+
     /// Sends what is in the chat's input; the reply streams in below it.
     fn ask(&self) {
         let text = self.chat.input.text().trim().to_string();
         self.chat.input.set_text("");
-        let mut backend = self.backend.borrow_mut();
-        if backend.is_none() {
-            match rn::ai::backend(&self.ai_config.borrow()) {
-                Ok(made) => *backend = Some(made),
-                Err(error) => {
-                    self.chat.add(rn::ai::Role::User, &text);
-                    self.chat.add(rn::ai::Role::Assistant, "");
-                    self.chat.fail(&error);
-                    return;
-                }
-            }
+        if let Err(error) = self.make_backend() {
+            self.chat.add(rn::ai::Role::User, &text);
+            self.chat.add(rn::ai::Role::Assistant, "");
+            self.chat.fail(&error);
+            return;
         }
+        let mut backend = self.backend.borrow_mut();
         let backend = backend.as_mut().expect("made above");
         self.history.borrow_mut().push(rn::ai::Message {
             role: rn::ai::Role::User,
@@ -858,7 +967,7 @@ impl Launcher {
         let sink: rn::ai::Sink = std::sync::Arc::new(move |event| {
             let _ = send.send_blocking(event);
         });
-        let options = rn::ai::default_options(&self.ai_config.borrow());
+        let options = self.picked();
         backend.send(self.history.borrow().clone(), options, sink);
         self.replying.set(true);
         self.show_hints();
@@ -1413,6 +1522,9 @@ impl Launcher {
         }
         self.view.set(view);
         let chat = VIEWS[view].kind == Kind::Ai;
+        if chat {
+            self.load_models();
+        }
         self.search.set_visible(!chat);
         self.chat.root.set_visible(chat);
         self.ask.set_visible(VIEWS[view].kind == Kind::Root);
@@ -1979,6 +2091,12 @@ impl Launcher {
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let clipboard = self.kind() == Kind::Clipboard;
         let at_end = self.entry.position() as usize >= self.entry.text().chars().count();
+        // An open picker's list takes its own keys, Escape closing it.
+        let in_popover = gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some());
+        if in_popover {
+            return glib::Propagation::Proceed;
+        }
         if key == gdk::Key::Escape {
             self.hide();
         } else if self.kind() == Kind::Ai {
@@ -2216,6 +2334,9 @@ impl Launcher {
                 }];
                 if !self.history.borrow().is_empty() {
                     hints.push(hint("New chat", &["Ctrl", "N"]));
+                }
+                if self.chat.model_pick.is_visible() {
+                    hints.push(hint("Model", &["Ctrl", "M"]));
                 }
                 hints
             }

@@ -997,6 +997,18 @@ fn tab_in_root_asks_ai_and_the_reply_streams_in() {
     session.rn(&["press", "Tab"]);
     assert!(session.rows().is_empty(), "the greeting, no messages");
     assert!(session.rn(&["footer"]).0.contains("Send"));
+    // The pickers fill from the backend's models; the question goes with
+    // the default model and its default effort.
+    let log = session.path("home").join("codex.log");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .contains("model/list")
+    {
+        assert!(std::time::Instant::now() < deadline, "no model/list");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_millis(200));
     session.rn(&["press", "Return"]);
     let rows = wait_chat(&session, |r| {
         r.len() == 2 && r[1][0] == "You said: what is rn"
@@ -1010,8 +1022,11 @@ fn tab_in_root_asks_ai_and_the_reply_streams_in() {
     wait_chat(&session, |r| {
         r.len() == 4 && r[3][0].contains("the model refused")
     });
-    let log = std::fs::read_to_string(session.path("home").join("codex.log")).unwrap();
+    let log = std::fs::read_to_string(&log).unwrap();
     assert_eq!(log.matches("thread/start").count(), 1, "{log}");
+    let turn = log.lines().find(|l| l.contains("turn/start")).unwrap();
+    assert!(turn.contains(r#""model": "gpt-fast""#), "{turn}");
+    assert!(turn.contains(r#""effort": "low""#), "{turn}");
 
     // Ctrl+N: a new conversation, in a new thread; BackSpace in the empty
     // input goes back to root.

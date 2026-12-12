@@ -4,7 +4,7 @@
 //! own history), read-only and never asking for approval, since this is a
 //! chat.
 
-use crate::ai::{Backend, Event, Message, Model, Options, Sink, transcript};
+use crate::ai::{Backend, Event, Message, Model, ModelsJob, Options, Sink, transcript};
 use crate::jsonrpc::Client;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -221,28 +221,12 @@ impl Backend for Codex {
         s.seen = 0;
     }
 
-    fn models(&mut self) -> Result<Vec<Model>, String> {
-        let answer = client(&self.command, &self.state)?.request("model/list", json!({}))?;
-        let models = answer["data"].as_array().cloned().unwrap_or_default();
-        Ok(models
-            .iter()
-            .filter(|m| m["hidden"] != true)
-            .filter_map(|m| {
-                let efforts = m["supportedReasoningEfforts"].as_array();
-                Some(Model {
-                    id: m["id"].as_str()?.into(),
-                    name: m["displayName"].as_str().or(m["id"].as_str())?.into(),
-                    efforts: efforts
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()))
-                        .map(String::from)
-                        .collect(),
-                    default_effort: m["defaultReasoningEffort"].as_str().map(String::from),
-                    default: m["isDefault"] == true,
-                })
-            })
-            .collect())
+    fn models(&self) -> ModelsJob {
+        let (command, state) = (self.command.clone(), self.state.clone());
+        Box::new(move || {
+            let answer = client(&command, &state)?.request("model/list", json!({}))?;
+            Ok(parse_models(&answer, &own_defaults()))
+        })
     }
 
     fn release(&mut self) {
@@ -256,6 +240,52 @@ impl Backend for Codex {
             client.kill();
         }
     }
+}
+
+/// The model and effort in Codex's own config.toml: what it uses when
+/// none is given, which its model list does not say.
+fn own_defaults() -> (Option<String>, Option<String>) {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".codex")));
+    let config = home
+        .and_then(|h| std::fs::read_to_string(h.join("config.toml")).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .unwrap_or_default();
+    let key = |k: &str| config.get(k).and_then(|v| v.as_str()).map(String::from);
+    (key("model"), key("model_reasoning_effort"))
+}
+
+fn parse_models(answer: &Value, (model, effort): &(Option<String>, Option<String>)) -> Vec<Model> {
+    let listed = answer["data"].as_array().cloned().unwrap_or_default();
+    let mut models: Vec<Model> = listed
+        .iter()
+        .filter(|m| m["hidden"] != true)
+        .filter_map(|m| {
+            let efforts = m["supportedReasoningEfforts"].as_array();
+            Some(Model {
+                id: m["id"].as_str()?.into(),
+                name: m["displayName"].as_str().or(m["id"].as_str())?.into(),
+                efforts: efforts
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()))
+                    .map(String::from)
+                    .collect(),
+                default_effort: m["defaultReasoningEffort"].as_str().map(String::from),
+                default: m["isDefault"] == true,
+            })
+        })
+        .collect();
+    if let Some(own) = models.iter().position(|m| model.as_ref() == Some(&m.id)) {
+        for (i, m) in models.iter_mut().enumerate() {
+            m.default = i == own;
+        }
+        if effort.is_some() {
+            models[own].default_effort = effort.clone();
+        }
+    }
+    models
 }
 
 impl Drop for Codex {
@@ -388,10 +418,9 @@ mod tests {
         }
         let failed = reply(&mut codex, vec![msg(Role::User, "fail")]);
         assert_eq!(failed, [Event::Failed("the model refused".into())]);
-        let models = codex.models().unwrap();
+        let models = codex.models()().unwrap();
         assert_eq!(models.len(), 1, "hidden ones left out");
         assert_eq!(models[0].efforts, ["low", "medium"]);
-        assert!(models[0].default);
         let _ = std::fs::remove_file(&log);
     }
 
@@ -403,5 +432,20 @@ mod tests {
             matches!(&events[..], [Event::Failed(e)] if e.contains("cannot start")),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn codexs_own_config_says_which_model_is_the_default() {
+        let answer = json!({"data": [
+            {"id": "a", "displayName": "A", "isDefault": true, "defaultReasoningEffort": "low",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}]},
+            {"id": "b", "displayName": "B", "isDefault": false, "defaultReasoningEffort": "low",
+             "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]},
+        ]});
+        let listed = parse_models(&answer, &(None, None));
+        assert!(listed[0].default && !listed[1].default);
+        let own = parse_models(&answer, &(Some("b".into()), Some("medium".into())));
+        assert!(!own[0].default && own[1].default);
+        assert_eq!(own[1].default_effort.as_deref(), Some("medium"));
     }
 }

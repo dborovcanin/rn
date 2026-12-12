@@ -229,9 +229,24 @@ textview, textview text {{ background: transparent; color: inherit; }}
   min-height: 32px;
 }}
 .chat-input entry > text > placeholder {{ color: {placeholder}; }}
+.chat-input dropdown > button {{
+  background: transparent; border: none; box-shadow: none; color: inherit;
+  padding: 2px 8px; border-radius: {item}px; font-size: {small};
+}}
+.chat-input dropdown > button:hover, .chat-input dropdown > button:focus {{ background: {hover}; }}
+.frame popover > contents {{
+  font-family: "{family}"; font-size: {small};
+  background: {solid}; color: {fg_hex}; border: 1px solid {line};
+  border-radius: {item}px; padding: 4px;
+}}
+.frame popover listview {{ background: transparent; color: inherit; }}
+.frame popover listview > row {{ border-radius: {item}px; padding: 4px 8px; }}
+.frame popover listview > row:hover {{ background: {hover}; }}
+.frame popover listview > row:selected {{ background: {selected}; color: inherit; }}
 .chat-input entry selection, .messages label selection {{ background: {entry_selection}; }}
 "#,
             placeholder = fg.alpha(0.5),
+            solid = background.hex(),
             entry_selection = accent.alpha(0.4),
             card = fg.alpha(0.05),
             card_radius = item + 2,

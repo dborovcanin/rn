@@ -29,6 +29,10 @@ pub enum Event {
 /// Where a reply's events go; called from the backend's own threads.
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// Lists a backend's models; run off the window's thread, since it may
+/// wait on the network or a process.
+pub type ModelsJob = Box<dyn FnOnce() -> Result<Vec<Model>, String> + Send>;
+
 /// Which model answers, and how hard it thinks; `None` is the backend's
 /// own default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,8 +63,8 @@ pub trait Backend: Send {
     fn stop(&mut self);
     /// The next `send` starts a new conversation.
     fn reset(&mut self);
-    /// The models to pick from; may block on the network or a process.
-    fn models(&mut self) -> Result<Vec<Model>, String>;
+    /// The models to pick from, the one used when none is picked marked.
+    fn models(&self) -> ModelsJob;
     /// Lets go of what it holds between uses (a process, a connection).
     fn release(&mut self) {}
 }
@@ -89,6 +93,26 @@ pub fn default_options(config: &crate::config::Ai) -> Options {
         model: named.and_then(|b| b.model.clone()),
         effort: named.and_then(|b| b.effort.clone()),
     }
+}
+
+/// The effort to show for `model`: the one picked before when it takes
+/// it, else its default, else its mildest.
+pub fn effort_for(model: &Model, before: Option<&str>) -> Option<String> {
+    let takes = |e: &str| model.efforts.iter().any(|m| m == e);
+    before
+        .filter(|e| takes(e))
+        .map(String::from)
+        .or_else(|| model.default_effort.clone().filter(|e| takes(e)))
+        .or_else(|| model.efforts.first().cloned())
+}
+
+/// "medium" as "Medium", "xhigh" as "Xhigh".
+pub fn effort_name(effort: &str) -> String {
+    let mut chars = effort.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// `history` as one text, for a backend that starts over with a conversation
@@ -125,6 +149,26 @@ mod tests {
         config.default = "codex".into();
         config.backends.get_mut("codex").unwrap().kind = "telepathy".into();
         assert!(backend(&config).err().unwrap().contains("telepathy"));
+    }
+
+    #[test]
+    fn efforts_carry_over_when_the_model_takes_them() {
+        let model = Model {
+            id: "m".into(),
+            name: "M".into(),
+            efforts: vec!["low".into(), "medium".into()],
+            default_effort: Some("medium".into()),
+            default: true,
+        };
+        assert_eq!(effort_for(&model, Some("low")).as_deref(), Some("low"));
+        assert_eq!(effort_for(&model, Some("max")).as_deref(), Some("medium"));
+        assert_eq!(effort_for(&model, None).as_deref(), Some("medium"));
+        let plain = Model {
+            efforts: Vec::new(),
+            ..model
+        };
+        assert_eq!(effort_for(&plain, Some("low")), None);
+        assert_eq!(effort_name("medium"), "Medium");
     }
 
     #[test]
