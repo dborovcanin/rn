@@ -10,7 +10,7 @@
 //! ```
 //!
 //! Putting a script in the folder is all it takes; `rn run <name>` opens one
-//! from a key binding, `<prefix>:` from the window. DESIGN.md, Scripts.
+//! from a key binding, `<prefix>:` from the window.
 
 use crate::rank::Item;
 use crate::views;

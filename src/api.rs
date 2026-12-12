@@ -1,7 +1,7 @@
 //! `rn api`: what rn holds, read by other programs. JSON request lines on
 //! stdin, one JSON reply line each on stdout, a `png` reply followed by its
 //! bytes. Read-only by construction: the stores are opened read-only and
-//! nothing is fetched, launched, copied or written. DESIGN.md, Read-only API.
+//! nothing is fetched, launched, copied or written.
 //!
 //! The clipboard operations are Slate's clipboard-history protocol,
 //! version 1, so Slate's canvas panel runs `rn api` as it is.

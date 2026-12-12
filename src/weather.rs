@@ -1,7 +1,7 @@
 //! Weather from Open-Meteo (free, no key): the current reading, the next
 //! 12 hours and 3 days for a place, fetched with `curl` and cached in
 //! `$XDG_CACHE_HOME/rn/weather.json`, so the window shows it without waiting
-//! on the network. DESIGN.md, Weather.
+//! on the network.
 
 use crate::config::Weather as Config;
 use serde::{Deserialize, Serialize};

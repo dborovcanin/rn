@@ -1,6 +1,6 @@
 //! AI chat: a conversation sent to a backend, the reply streamed back as it
 //! is written. The window shows it; the backends (`codex`, and HTTP ones)
-//! only turn messages into a stream of text. DESIGN.md, AI.
+//! only turn messages into a stream of text.
 
 use std::sync::Arc;
 

@@ -1,7 +1,7 @@
 //! rn: a small launcher for sway. This is the client and the helper
 //! commands; the window is `rn-daemon`, started when needed. Neither this
 //! binary nor the library loads GTK, so a key press costs a few
-//! milliseconds. The plan is in DESIGN.md.
+//! milliseconds.
 
 use rn::{ipc, views};
 

@@ -2,8 +2,8 @@
 //! `common`). Release build only: `make perf`.
 //!
 //! Each figure has a budget about three times what was measured when it was
-//! set, and DESIGN.md's memory budget as the ceiling. Raise a budget only
-//! with a reason in the commit message.
+//! set, and 120 MB, the memory budget for everything, as the ceiling.
+//! Raise a budget only with a reason in the commit message.
 
 mod common;
 
@@ -22,7 +22,7 @@ const BUDGET_QUERY_MS: u64 = 10;
 /// `rn open clipboard <query>` with 2000 entries recorded: client, ranking
 /// and the list updated. Measured 1.3 ms.
 const BUDGET_CLIPBOARD_MS: u64 = 10;
-/// PSS with the apps view listed. DESIGN.md: 80-120 MB for everything.
+/// PSS with the apps view listed: 80-120 MB for everything.
 const BUDGET_PSS_MB: f64 = 120.0;
 /// Anonymous memory gained over 40 show and hide cycles after warming up:
 /// what a leak would show as.

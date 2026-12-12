@@ -58,8 +58,7 @@ and hide; showing the window or typing a key takes about 1 ms end to end.
 RSS reads higher (about 90 MB), as it counts the shared GTK libraries and
 fonts in full.
 
-Saved AI conversations and prompt templates are planned; see
-[DESIGN.md](DESIGN.md), which describes the whole design.
+Planned: saved AI conversations and prompt templates.
 
 ## Building
 
@@ -125,8 +124,20 @@ The clipboard operations follow the clipboard-history protocol of the
 Slate notes app, so its clipboard panel reads rn's history with
 `argv = ["rn", "api"]`. `rn api DIR` reads a data
 directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
-<view> [text]` prints a search as tab-separated rows or JSON lines. The
-details are in DESIGN.md, Read-only API.
+<view> [text]` prints a search as tab-separated rows or JSON lines.
+
+- **Clipboard pages:** pinned entries first, then by when last copied.
+  Each entry has `id`, `captured_at` (Unix seconds), `kind` (`text`,
+  `link`, `file`, `image`), `preview`, `pinned` and `mime`, and images
+  `width` and `height`. Pass `next_before` back as `before`, unread; it is
+  `null` on the last page. `get` gives a file copy as paths, one a line.
+- **Search items:** `view`, `provider`, `title`, `subtitle`, `icon`,
+  `kind` (`app`, `file`, `calc`, `weather`, `web`, `clipboard`) and
+  `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
+  `gh:`) switches views as in the window. Weather comes from the cache
+  only; nothing is ever fetched.
+- **Errors:** `{"result":"error","message":"…"}`, so a client always gets
+  a line to show.
 
 ### Sway
 
@@ -219,7 +230,12 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
 A currency rates script, for example, is `@every 6h` and writes
 `~/.cache/rn/rates`, one `CODE<TAB>units per base currency` a line, which
 the calculator converts with. `rn check` lists every script and prefix, and
-warns about a prefix taken twice. DESIGN.md, Scripts, has the rest.
+warns about a prefix taken twice.
+
+`rn dmenu` is a `list` script fed from stdin: it prints the picked row's
+value and exits 0, or exits 1 on Escape. With nothing matching, Return
+prints what was typed. `-p` sets the field's placeholder, `-n` the label
+beside it, as in `vicinae dmenu`.
 
 ### Config
 

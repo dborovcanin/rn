@@ -674,8 +674,8 @@ mod tests {
 
     #[test]
     fn the_home_prefix_does_not_match() {
-        let index = FileIndex::from_bytes(b"/home/dusan/a/Cargo.toml\n/home/dusan/notes/x.md\n")
-            .with_prefix("/home/dusan/");
+        let index = FileIndex::from_bytes(b"/home/user/a/Cargo.toml\n/home/user/notes/x.md\n")
+            .with_prefix("/home/user/");
         let found = |q: &str| -> Vec<String> {
             index
                 .search(q, 10, &|| false)
@@ -685,10 +685,10 @@ mod tests {
                 .collect()
         };
         assert!(
-            found("dusan").is_empty(),
+            found("user").is_empty(),
             "the letters of the home do not count"
         );
-        assert_eq!(found("notes"), ["/home/dusan/notes/x.md"]);
+        assert_eq!(found("notes"), ["/home/user/notes/x.md"]);
     }
 
     #[test]
