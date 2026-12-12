@@ -220,6 +220,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .messages {{ padding: 12px 6px; }}
 .message-user {{ background: {pill}; border-radius: {card_radius}px; padding: 6px 10px; }}
 .message-error {{ color: #f38ba8; }}
+.code-block {{ background: {card}; border-radius: {item}px; }}
+.code-block label.code {{ font-family: monospace; font-size: {preview}; padding: 8px 10px; }}
 .chat-input {{
   background: {card}; border: 1px solid {line}; border-radius: {card_radius}px;
   padding: 4px 6px; margin-top: 6px;

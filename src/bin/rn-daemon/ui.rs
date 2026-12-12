@@ -983,10 +983,37 @@ impl Launcher {
                     rn::ai::Event::Delta(delta) => {
                         this.chat.append(&delta);
                         reply.push_str(&delta);
-                        continue;
+                        // What came meanwhile too, then one drawing.
+                        let mut end = None;
+                        while let Ok(next) = receive.try_recv() {
+                            match next {
+                                rn::ai::Event::Delta(delta) => {
+                                    this.chat.append(&delta);
+                                    reply.push_str(&delta);
+                                }
+                                other => {
+                                    end = Some(other);
+                                    break;
+                                }
+                            }
+                        }
+                        match end {
+                            None => {
+                                this.chat.render_last();
+                                continue;
+                            }
+                            Some(rn::ai::Event::Failed(error)) => {
+                                this.chat.fail(&error);
+                                true
+                            }
+                            Some(_) => {
+                                this.chat.finish();
+                                true
+                            }
+                        }
                     }
                     rn::ai::Event::Done => {
-                        this.chat.finish_empty();
+                        this.chat.finish();
                         true
                     }
                     rn::ai::Event::Failed(error) => {
