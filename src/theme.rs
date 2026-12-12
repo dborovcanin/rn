@@ -210,6 +210,26 @@ textview, textview text {{ background: transparent; color: inherit; }}
   min-width: 10px;
 }}
 .footer separator.hint-bar {{ background: {line}; min-width: 1px; margin: 2px 10px; }}
+.ask-ai {{ opacity: 0.6; font-size: {small}; margin-right: 4px; }}
+.ask-ai label {{ margin-left: 6px; }}
+.chat button.flat {{ background: transparent; color: inherit; border: none; box-shadow: none; }}
+.chat-header {{ padding-bottom: 6px; box-shadow: inset 0 -1px {line}; margin: 0 -10px; padding: 0 10px 6px 10px; }}
+.chat-title {{ font-weight: bold; }}
+.greeting {{ font-size: {value}; font-weight: bold; }}
+.greeting-help {{ opacity: 0.6; }}
+.messages {{ padding: 12px 6px; }}
+.message-user {{ background: {pill}; border-radius: {card_radius}px; padding: 6px 10px; }}
+.message-error {{ color: #f38ba8; }}
+.chat-input {{
+  background: {card}; border: 1px solid {line}; border-radius: {card_radius}px;
+  padding: 4px 6px; margin-top: 6px;
+}}
+.chat-input entry, .chat-input entry > text {{
+  background: transparent; border: none; box-shadow: none; outline: none; color: inherit;
+  min-height: 32px;
+}}
+.chat-input entry > text > placeholder {{ color: {placeholder}; }}
+.chat-input entry selection, .messages label selection {{ background: {entry_selection}; }}
 "#,
             placeholder = fg.alpha(0.5),
             entry_selection = accent.alpha(0.4),

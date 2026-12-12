@@ -935,3 +935,25 @@ fn more_weather_places_list_in_w_and_open_from_the_cache() {
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(fetches().lines().count(), before, "{}", fetches());
 }
+
+#[test]
+fn tab_in_root_opens_the_chat_with_the_query() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["type", "what is rn"]);
+    session.rn(&["press", "Tab"]);
+    assert!(session.rows().is_empty(), "the greeting, no messages");
+    // Emptied, BackSpace goes back to root; ai: is the chat too.
+    session.rn(&["type", ""]);
+    assert!(session.rn(&["footer"]).0.contains("Back"));
+    session.rn(&["press", "BackSpace"]);
+    session.rn(&["type", "ai: hi"]);
+    assert!(session.rows().is_empty());
+    session.rn(&["type", ""]);
+    assert!(session.rn(&["footer"]).0.contains("Back"));
+    session.rn(&["press", "BackSpace"]);
+    session.rn(&["type", "6*7"]);
+    session.wait_titles("root", |t| t.first().is_some_and(|t| t == "42"));
+}

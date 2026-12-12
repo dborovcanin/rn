@@ -1,0 +1,113 @@
+//! The AI chat, in place of the search field and the list: a header, the
+//! messages (a greeting while there are none) and the input at the bottom,
+//! as in vicinae's Quick AI.
+
+use gtk4::prelude::*;
+use gtk4::{self as gtk, glib};
+use rn::ai::Role;
+use std::cell::RefCell;
+
+pub struct Chat {
+    pub root: gtk::Box,
+    pub back: gtk::Button,
+    pub input: gtk::Entry,
+    greeting: gtk::Label,
+    empty: gtk::Box,
+    scroller: gtk::ScrolledWindow,
+    list: gtk::Box,
+    /// Each message's label and text, oldest first.
+    messages: RefCell<Vec<(Role, gtk::Label, String)>>,
+}
+
+impl Chat {
+    pub fn new(height: i32) -> Self {
+        let back = gtk::Button::from_icon_name("go-previous-symbolic");
+        back.add_css_class("flat");
+        let title = gtk::Label::new(Some("Quick AI"));
+        title.add_css_class("chat-title");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.add_css_class("chat-header");
+        header.append(&back);
+        header.append(&title);
+
+        let greeting = gtk::Label::new(None);
+        greeting.add_css_class("greeting");
+        let help = gtk::Label::new(Some("What can I help with?"));
+        help.add_css_class("greeting-help");
+        let empty = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        empty.set_valign(gtk::Align::Center);
+        empty.set_vexpand(true);
+        empty.append(&greeting);
+        empty.append(&help);
+
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        list.add_css_class("messages");
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .build();
+        // New text keeps the end in view.
+        scroller
+            .vadjustment()
+            .connect_upper_notify(|a| a.set_value(a.upper() - a.page_size()));
+
+        let input = gtk::Entry::new();
+        input.set_hexpand(true);
+        input.set_placeholder_text(Some("Ask anything…"));
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bottom.add_css_class("chat-input");
+        bottom.append(&input);
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("chat");
+        root.set_size_request(-1, height);
+        root.append(&header);
+        root.append(&empty);
+        root.append(&scroller);
+        root.append(&bottom);
+        root.set_visible(false);
+        let chat = Self {
+            root,
+            back,
+            input,
+            greeting,
+            empty,
+            scroller,
+            list,
+            messages: RefCell::default(),
+        };
+        chat.clear();
+        chat
+    }
+
+    /// No messages: the greeting for the time of day.
+    pub fn clear(&self) {
+        for (_, label, _) in self.messages.borrow_mut().drain(..) {
+            self.list.remove(&label);
+        }
+        let hour = glib::DateTime::now_local().map_or(12, |t| t.hour());
+        self.greeting.set_text(match hour {
+            5..12 => "Good morning",
+            12..18 => "Good afternoon",
+            _ => "Good evening",
+        });
+        self.empty.set_visible(true);
+        self.scroller.set_visible(false);
+    }
+
+    /// Each message as `[text, role]`, for `rn rows`.
+    pub fn texts(&self) -> Vec<[String; 3]> {
+        self.messages
+            .borrow()
+            .iter()
+            .map(|(role, _, text)| {
+                let role = match role {
+                    Role::User => "user",
+                    Role::Assistant => "assistant",
+                };
+                [text.clone(), role.into(), String::new()]
+            })
+            .collect()
+    }
+}

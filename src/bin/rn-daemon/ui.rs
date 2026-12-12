@@ -4,6 +4,7 @@
 //! view and query rebuilds nothing.
 
 use crate::background::{Background, ClipState};
+use crate::chat::Chat;
 use crate::daemon;
 use crate::footer::{Footer, Hint, hint};
 use crate::loader::{self, Loader};
@@ -105,6 +106,11 @@ pub struct Launcher {
     entry: gtk::Entry,
     chip: gtk::Label,
     bar: gtk::Box,
+    /// "Ask AI Tab", right of the field in root.
+    ask: gtk::Box,
+    /// The bar and the list, hidden while the chat shows.
+    search: gtk::Box,
+    chat: Chat,
     /// A script view's `@arg` fields, after the search field.
     fields: RefCell<Vec<gtk::Entry>>,
     arg_memory: RefCell<ArgMemory>,
@@ -220,6 +226,15 @@ impl Launcher {
         bar.add_css_class("bar");
         bar.append(&chip);
         bar.append(&entry);
+        // Right of the field in root: Tab opens the chat, as in vicinae.
+        let ask = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        ask.add_css_class("ask-ai");
+        ask.set_valign(gtk::Align::Center);
+        ask.append(&gtk::Label::new(Some("Ask AI")));
+        let tab = gtk::Label::new(Some("Tab"));
+        tab.add_css_class("keycap");
+        ask.append(&tab);
+        bar.append(&ask);
 
         let rows = RowList::new();
         let preview = Preview::new();
@@ -236,9 +251,14 @@ impl Launcher {
         // Children are clipped to the rounded corners.
         frame.set_overflow(gtk::Overflow::Hidden);
         let loader = Loader::new();
-        frame.append(&bar);
-        frame.append(&loader.root);
-        frame.append(&body);
+        // The field and the list, or the chat in their place.
+        let search = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        search.append(&bar);
+        search.append(&loader.root);
+        search.append(&body);
+        frame.append(&search);
+        let chat = Chat::new(HEIGHT - FOOTER_HEIGHT - 20);
+        frame.append(&chat.root);
         let footer = Footer::new();
         let config = apply_config(&footer, &loader);
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
@@ -252,6 +272,9 @@ impl Launcher {
             entry,
             chip,
             bar,
+            ask,
+            search,
+            chat,
             fields: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
@@ -331,6 +354,10 @@ impl Launcher {
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
         self.rows.connect_activate(move |i| this.activate(i, false));
+        let this = self.clone();
+        self.chat.back.connect_clicked(move |_| this.leave_chat());
+        let this = self.clone();
+        self.chat.input.connect_changed(move |_| this.show_hints());
         let this = Rc::downgrade(self);
         self.rows.connect_selected(move |_| {
             if let Some(this) = this.upgrade() {
@@ -745,6 +772,31 @@ impl Launcher {
     }
 
     /// What the window lists now: a script's own view, or `view`'s kind.
+    /// Opens the chat with `text` in its input.
+    fn open_chat(&self, text: &str) {
+        self.set_view(views::index("ai").expect("an ai view"));
+        self.set_query(text);
+        self.refresh();
+        self.present();
+    }
+
+    /// Back from the chat to root, as left.
+    fn leave_chat(&self) {
+        self.set_view(0);
+        self.refresh();
+        self.present();
+    }
+
+    /// Keys in the chat; Escape was handled already.
+    fn chat_key(&self, key: gdk::Key) -> glib::Propagation {
+        if key == gdk::Key::BackSpace && self.chat.input.text().is_empty() {
+            self.leave_chat();
+        } else {
+            return glib::Propagation::Proceed;
+        }
+        glib::Propagation::Stop
+    }
+
     fn kind(&self) -> Kind {
         if self.script.borrow().is_some() {
             Kind::Script
@@ -1187,8 +1239,12 @@ impl Launcher {
             self.window.set_visible(true);
             self.window.present();
         }
-        self.entry.grab_focus();
-        self.entry.set_position(-1);
+        let field = match self.kind() {
+            Kind::Ai => &self.chat.input,
+            _ => &self.entry,
+        };
+        field.grab_focus();
+        field.set_position(-1);
     }
 
     /// Hides the window. What it showed stays, so showing the same again
@@ -1222,6 +1278,10 @@ impl Launcher {
             self.rows.scroller.set_visible(true);
         }
         self.view.set(view);
+        let chat = VIEWS[view].kind == Kind::Ai;
+        self.search.set_visible(!chat);
+        self.chat.root.set_visible(chat);
+        self.ask.set_visible(VIEWS[view].kind == Kind::Root);
         self.entry
             .set_placeholder_text(Some(match VIEWS[view].kind {
                 Kind::Weather => "Another place",
@@ -1243,6 +1303,13 @@ impl Launcher {
 
     /// Puts `query` in the field without treating it as typing.
     fn set_query(&self, query: &str) {
+        let query = if self.kind() == Kind::Ai {
+            self.chat.input.set_text(query);
+            self.chat.input.set_position(-1);
+            ""
+        } else {
+            query
+        };
         if self.entry.text() != query {
             self.quiet.set(true);
             self.entry.set_text(query);
@@ -1270,6 +1337,7 @@ impl Launcher {
                 this.set_query(&rest);
                 this.entry.set_position(-1);
                 this.refresh();
+                this.present();
             });
             return;
         }
@@ -1327,6 +1395,10 @@ impl Launcher {
         }
         let mut searching = false;
         match kind {
+            Kind::Ai => {
+                self.files.cancel(generation);
+                self.rows.set(Vec::new(), false);
+            }
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
                 let rows = view_rows(
@@ -1775,6 +1847,16 @@ impl Launcher {
         let at_end = self.entry.position() as usize >= self.entry.text().chars().count();
         if key == gdk::Key::Escape {
             self.hide();
+        } else if self.kind() == Kind::Ai {
+            return self.chat_key(key);
+        } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
+            && self.kind() == Kind::Root
+            && self.dmenu.borrow().is_none()
+        {
+            // What was typed is the question.
+            let text = self.entry.text();
+            self.set_query("");
+            self.open_chat(&text);
         } else if key == gdk::Key::Down || ctrl && (key == gdk::Key::j || key == gdk::Key::n) {
             self.rows.step(1);
         } else if key == gdk::Key::Up
@@ -1992,6 +2074,8 @@ impl Launcher {
             Kind::Script if self.output.root.get_visible() => {
                 vec![hint("Copy output", &["↵"])]
             }
+            Kind::Ai if self.chat.input.text().is_empty() => vec![hint("Back", &["⌫"])],
+            Kind::Ai => Vec::new(),
             _ => action.as_ref().map_or(Vec::new(), hints),
         };
         if !self.fields.borrow().is_empty() {
@@ -2037,6 +2121,9 @@ impl Launcher {
         if !self.window.is_visible() {
             return Vec::new();
         }
+        if self.kind() == Kind::Ai {
+            return self.chat.texts();
+        }
         if self.kind() == Kind::Script && self.output.root.get_visible() {
             let text = self.output.text();
             return text
@@ -2051,15 +2138,26 @@ impl Launcher {
         rows
     }
 
-    /// `rn press <key>`: the key as if pressed in the window.
+    /// `rn press <key>`: the key as if pressed in the window; `ctrl+n` and
+    /// `shift+Tab` hold a modifier.
     pub fn press(self: &Rc<Self>, name: &str) -> String {
         if !self.window.is_visible() {
             return "error: the window is hidden".into();
         }
-        let Some(key) = gdk::Key::from_name(name) else {
+        let mut state = gdk::ModifierType::empty();
+        let mut key_name = name;
+        while let Some((modifier, rest)) = key_name.split_once('+') {
+            state |= match modifier {
+                "ctrl" => gdk::ModifierType::CONTROL_MASK,
+                "shift" => gdk::ModifierType::SHIFT_MASK,
+                _ => return format!("error: no modifier {modifier}"),
+            };
+            key_name = rest;
+        }
+        let Some(key) = gdk::Key::from_name(key_name) else {
             return format!("error: no key {name}");
         };
-        if self.key(key, gdk::ModifierType::empty()) == glib::Propagation::Proceed {
+        if self.key(key, state) == glib::Propagation::Proceed {
             return format!("error: {name} does nothing here");
         }
         String::new()
@@ -2071,6 +2169,7 @@ impl Launcher {
             return "error: the window is hidden".into();
         }
         let field = match self.focused_field() {
+            _ if self.kind() == Kind::Ai => self.chat.input.clone(),
             0 => self.entry.clone(),
             i => self.fields.borrow()[i - 1].clone(),
         };
