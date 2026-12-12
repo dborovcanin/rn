@@ -125,11 +125,13 @@ impl Footer {
     }
 
     fn update_separators(&self) {
-        let clock = self.clock.is_visible();
-        let weather = self.weather.is_visible();
+        // The clock starts before the window is shown. Use each field's
+        // visibility property so a hidden parent does not hide its divider.
+        let clock = self.clock.get_visible();
+        let weather = self.weather.get_visible();
         self.weather_separator.set_visible(clock && weather);
         self.status_separator
-            .set_visible((clock || weather) && self.status.is_visible());
+            .set_visible((clock || weather) && self.status.get_visible());
     }
 
     /// The hints, separated by bars; unchanged hints rebuild nothing, so the
