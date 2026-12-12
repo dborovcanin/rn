@@ -722,7 +722,8 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
     std::fs::write(config.join("config.toml"), "[window]\ncompact = false\n").unwrap();
     session.rn(&["reload"]);
     let titles = session.wait_titles("not compact", |t| !t.is_empty());
-    assert!(titles.len() <= 8, "{titles:?}");
+    // Enough to fill the list; the headless session has the system's apps.
+    assert!(titles.len() > 8, "{titles:?}");
     assert!(
         !titles.contains(&"Zz tool".to_string()),
         "unused: {titles:?}"

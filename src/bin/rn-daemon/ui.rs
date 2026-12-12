@@ -55,9 +55,10 @@ const SCRIPT_ROWS: usize = 2000;
 const EVERY_TICK: Duration = Duration::from_secs(60);
 /// A live script runs this long after the last key.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
-/// Root before anything is typed, when not compact: this many of the apps
-/// and scripts used most.
-const ROOT_TOP: usize = 8;
+/// Root before anything is typed, when not compact: the apps and scripts
+/// used most, then apps by name, this many: more than the list shows at any
+/// font size, so it is never left half empty; the rest scrolls.
+const ROOT_TOP: usize = MAX_APPS;
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list

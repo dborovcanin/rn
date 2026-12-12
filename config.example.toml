@@ -34,7 +34,7 @@ time_format = "%H:%M"
 
 [window]
 # Root shows the search field alone until something is typed. false: it opens
-# full, listing up to 8 of the apps and scripts used most.
+# full, listing the apps and scripts used most, then the other apps.
 compact = true
 # The loading bar under the search field, and GTK's own animations. false: the
 # bar is a still line.
