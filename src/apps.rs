@@ -221,6 +221,15 @@ impl App {
 /// its own, in the home directory, without the variables in `unset`, so it
 /// outlives the daemon and leaves no zombie.
 pub fn spawn_detached(argv: &[String], unset: &[&str]) -> io::Result<()> {
+    spawn_detached_in(
+        argv,
+        unset,
+        std::env::var_os("HOME").as_deref().map(Path::new),
+    )
+}
+
+/// `spawn_detached`, started in `dir`.
+pub fn spawn_detached_in(argv: &[String], unset: &[&str], dir: Option<&Path>) -> io::Result<()> {
     let Some((program, args)) = argv.split_first() else {
         return Err(io::Error::other("nothing to run"));
     };
@@ -230,8 +239,8 @@ pub fn spawn_detached(argv: &[String], unset: &[&str]) -> io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    if let Some(home) = std::env::var_os("HOME") {
-        command.current_dir(home);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
     }
     for name in unset {
         command.env_remove(name);

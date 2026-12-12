@@ -94,6 +94,57 @@ fn files_picked_often_rank_first() {
 }
 
 #[test]
+fn shift_return_opens_a_terminal_in_the_folder() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(session) = session_with_files(&["zqxdir/zqxnote.md"]) else {
+        return;
+    };
+    // A terminal that writes where it started and what it was given.
+    let home = session.path("home");
+    let term = home.join("term");
+    std::fs::write(&term, "#!/bin/sh\necho \"$PWD $*\" > \"$HOME/started\"\n").unwrap();
+    std::fs::set_permissions(&term, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!("[files]\nterminal = \"{} --hold\"\n", term.display()),
+    )
+    .unwrap();
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let dir = home.join("zqxdir");
+
+    session.rn(&["open", "files", "zqxdir"]);
+    session.wait_titles("the folder", |t| t.first().is_some_and(|t| t == "zqxdir"));
+    let footer = session.rn(&["footer"]).0;
+    assert!(
+        footer.contains("Terminal") && !footer.contains("Open folder"),
+        "{footer}"
+    );
+    session.rn(&["press", "shift+Return"]);
+    assert_eq!(
+        wait_file(&session, "started"),
+        format!("{} --hold\n", dir.display())
+    );
+    std::fs::remove_file(home.join("started")).unwrap();
+
+    // A file: its folder, and Ctrl+Return still opens the folder.
+    session.rn(&["open", "files", "zqxnote"]);
+    session.wait_titles("the file", |t| t.first().is_some_and(|t| t == "zqxnote.md"));
+    let footer = session.rn(&["footer"]).0;
+    assert!(
+        footer.contains("Terminal") && footer.contains("Open folder"),
+        "{footer}"
+    );
+    session.rn(&["press", "shift+Return"]);
+    assert_eq!(
+        wait_file(&session, "started"),
+        format!("{} --hold\n", dir.display())
+    );
+}
+
+#[test]
 fn root_lists_files_after_the_first_apps() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;

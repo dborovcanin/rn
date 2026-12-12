@@ -194,6 +194,9 @@ pub struct Files {
     pub exclude: Vec<String>,
     /// How often the daemon rebuilds the index.
     pub rescan_minutes: u64,
+    /// The terminal Shift+Return starts in a folder: a command and its
+    /// arguments, run in that folder.
+    pub terminal: String,
 }
 
 impl Default for Files {
@@ -202,6 +205,7 @@ impl Default for Files {
             dirs: vec!["~".into()],
             exclude: Vec::new(),
             rescan_minutes: 30,
+            terminal: "foot".into(),
         }
     }
 }

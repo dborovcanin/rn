@@ -138,7 +138,7 @@ fn building_an_index_is_quick() {
     let config = rn::config::Files {
         dirs: vec![root.to_string_lossy().into_owned()],
         exclude: Vec::new(),
-        rescan_minutes: 30,
+        ..rn::config::Files::default()
     };
     let out = root.with_extension("idx");
     let start = Instant::now();

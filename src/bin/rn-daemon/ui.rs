@@ -118,6 +118,8 @@ pub struct Launcher {
     /// The line under the chat's header, sliding while a reply waits.
     chat_loader: Rc<Loader>,
     ai_config: RefCell<rn::config::Ai>,
+    /// `[files] terminal`, for Shift+Return on a file or folder.
+    terminal: RefCell<String>,
     /// The chat's backends, made when the chat first opens, and the one
     /// the conversation is with.
     backends: RefCell<Vec<rn::ai::Named>>,
@@ -303,6 +305,7 @@ impl Launcher {
             chat,
             chat_loader,
             ai_config: RefCell::new(config.ai),
+            terminal: RefCell::new(config.files.terminal),
             backends: RefCell::default(),
             active: Cell::new(0),
             history: RefCell::default(),
@@ -478,6 +481,7 @@ impl Launcher {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
         self.set_engines(config.web);
+        *self.terminal.borrow_mut() = config.files.terminal;
         let ai = format!("{:?}", config.ai);
         if format!("{:?}", self.ai_config.borrow()) != ai {
             *self.ai_config.borrow_mut() = config.ai;
@@ -2182,6 +2186,12 @@ impl Launcher {
             && self.output.root.get_visible()
         {
             self.copy_output();
+        } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+            && shift
+            && let Some(Action::OpenPath(path)) =
+                self.rows.selected().and_then(|i| self.rows.action(i))
+        {
+            self.open_terminal(&path);
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
@@ -2221,6 +2231,32 @@ impl Launcher {
             return glib::Propagation::Proceed;
         }
         glib::Propagation::Stop
+    }
+
+    /// Starts `[files] terminal` in `path`, or in the folder it is in.
+    fn open_terminal(self: &Rc<Self>, path: &str) {
+        let dir = std::path::Path::new(path);
+        let dir = if dir.is_dir() {
+            dir
+        } else {
+            dir.parent().unwrap_or(std::path::Path::new("/"))
+        };
+        let argv: Vec<String> = self
+            .terminal
+            .borrow()
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        if let Err(error) = apps::spawn_detached_in(&argv, &[], Some(dir)) {
+            eprintln!(
+                "rn: cannot start the terminal in {}: {error}",
+                dir.display()
+            );
+        }
+        self.frecency
+            .borrow_mut()
+            .record(&format!("file:{path}"), clipboard::now());
+        self.hide();
     }
 
     /// Return, or Ctrl+Return (`second`): files open their folder instead.
@@ -2567,6 +2603,7 @@ fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
 fn hints(action: &Action) -> Vec<Hint> {
     const RETURN: &[&str] = &["↵"];
     const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
+    const SHIFT_RETURN: &[&str] = &["Shift", "↵"];
     match action {
         Action::Launch(_) => vec![hint("Open application", RETURN)],
         Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => {
@@ -2574,9 +2611,16 @@ fn hints(action: &Action) -> Vec<Hint> {
         }
         Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
         Action::WeatherPlace(_) | Action::ShowPlace(_) => vec![hint("Show forecast", RETURN)],
+        // A folder's own folder is no use: the terminal opens in it instead.
+        Action::OpenPath(path) if std::path::Path::new(path).is_dir() => vec![
+            hint("Open", RETURN),
+            hint("Terminal", SHIFT_RETURN),
+            hint("Copy path", &["Ctrl", "Shift", "C"]),
+        ],
         Action::OpenPath(_) => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
+            hint("Terminal", SHIFT_RETURN),
             hint("Copy path", &["Ctrl", "Shift", "C"]),
         ],
         Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],

@@ -243,7 +243,7 @@ mod tests {
         let config = config::Files {
             dirs: vec![root.to_string_lossy().into_owned()],
             exclude: vec!["music".into()],
-            rescan_minutes: 30,
+            ..config::Files::default()
         };
         let count = build(&config, &out).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
