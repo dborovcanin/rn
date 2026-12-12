@@ -1222,6 +1222,30 @@ impl Launcher {
         rows
     }
 
+    /// `rn press <key>`: the key as if pressed in the window.
+    pub fn press(self: &Rc<Self>, name: &str) -> String {
+        if !self.window.is_visible() {
+            return "error: the window is hidden".into();
+        }
+        let Some(key) = gdk::Key::from_name(name) else {
+            return format!("error: no key {name}");
+        };
+        if self.key(key, gdk::ModifierType::empty()) == glib::Propagation::Proceed {
+            return format!("error: {name} does nothing here");
+        }
+        String::new()
+    }
+
+    /// `rn type <text>`: the field holds `text`, as if typed.
+    pub fn type_text(&self, text: &str) -> String {
+        if !self.window.is_visible() {
+            return "error: the window is hidden".into();
+        }
+        self.entry.set_text(text);
+        self.entry.set_position(-1);
+        String::new()
+    }
+
     /// The window's size now, for `rn mem`.
     pub fn size(&self) -> String {
         let surface = self

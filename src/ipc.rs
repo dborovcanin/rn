@@ -34,6 +34,15 @@ pub enum Request {
     Rows,
     /// The footer as shown: time, status and key hints, tab-separated.
     Footer,
+    /// A key pressed in the shown window, by its GDK name (`Return`,
+    /// `Down`): for tests and debugging.
+    Press {
+        key: String,
+    },
+    /// The field's text replaced as if typed: for tests and debugging.
+    Type {
+        text: String,
+    },
     /// The clipboard history changed: sent by `rn clip-store`, so a shown
     /// history lists the new entry.
     ClipChanged,
@@ -71,6 +80,8 @@ pub fn send(request: &Request) -> Result<String, String> {
                     | Request::Mem
                     | Request::Rows
                     | Request::Footer
+                    | Request::Press { .. }
+                    | Request::Type { .. }
                     | Request::Clipboard { op: ClipOp::Status }
                     | Request::ClipChanged
             ) =>

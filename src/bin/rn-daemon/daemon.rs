@@ -110,6 +110,8 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         }
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
         Ok(Request::Footer) => launcher.footer().join("\t"),
+        Ok(Request::Press { key }) => launcher.press(&key),
+        Ok(Request::Type { text }) => launcher.type_text(&text),
         Ok(Request::Quit) => {
             main_loop.quit();
             String::new()
