@@ -127,6 +127,9 @@ fn exchange(mut stream: UnixStream, request: &Request) -> Result<String, String>
     BufReader::new(stream)
         .read_line(&mut reply)
         .map_err(|e| format!("no reply from the daemon: {e}"))?;
+    if !reply.ends_with('\n') {
+        return Err("no complete reply from the daemon: connection closed".into());
+    }
     Ok(reply.trim_end().to_string())
 }
 
@@ -179,5 +182,26 @@ fn wait_for_daemon() -> Result<UnixStream, String> {
             return Err("the daemon did not start; run `rn daemon` to see why".into());
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_closed_before_the_reply_is_an_error() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let reader = std::thread::spawn(move || {
+            let mut line = String::new();
+            BufReader::new(server).read_line(&mut line).unwrap();
+            assert!(line.ends_with('\n'));
+        });
+        let reply = exchange(client, &Request::Mem);
+        reader.join().unwrap();
+        assert_eq!(
+            reply.unwrap_err(),
+            "no complete reply from the daemon: connection closed"
+        );
     }
 }
