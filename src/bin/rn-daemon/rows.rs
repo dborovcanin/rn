@@ -13,6 +13,8 @@ use std::rc::Rc;
 const ICON_SIZE: i32 = 32;
 /// Icons loaded from files, kept by path; cleared when it grows past this.
 const ICON_CACHE_MAX: usize = 256;
+/// Enough pooled slots to reopen any built-in search view.
+const RETAINED_SLOTS: usize = 200;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Icon {
@@ -148,6 +150,16 @@ impl RowList {
 
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
+    }
+
+    pub fn trim_unused(&self) {
+        let keep = self.len().max(RETAINED_SLOTS);
+        let mut slots = self.slots.borrow_mut();
+        if slots.len() > keep {
+            for slot in slots.drain(keep..) {
+                self.list.remove(&slot.row);
+            }
+        }
     }
 
     pub fn action(&self, i: usize) -> Option<Action> {

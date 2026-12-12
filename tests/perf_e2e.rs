@@ -8,7 +8,10 @@
 mod common;
 
 use common::{Session, median_max};
+use std::io::Write;
+use std::process::Stdio;
 use std::time::Duration;
+use std::time::Instant;
 
 /// `rn toggle` with no daemon running, until the window is shown: measured
 /// 60-90 ms.
@@ -127,4 +130,38 @@ fn searching_a_full_clipboard_history_is_fast() {
     let mem = session.mem();
     eprintln!("perf clipboard view memory: {mem:?}");
     assert!(mem.pss <= BUDGET_PSS_MB);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn large_dmenu_releases_memory_after_close() {
+    let session = Session::start();
+    session.rn(&["open", "apps"]);
+    std::thread::sleep(Duration::from_millis(400));
+    let baseline = session.mem();
+    let mut input = Vec::new();
+    for i in 0..100_000 {
+        writeln!(input, "item {i:06} example menu row").unwrap();
+    }
+    let start = Instant::now();
+    let mut menu = session
+        .command(common::RN)
+        .arg("dmenu")
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    menu.stdin.take().unwrap().write_all(&input).unwrap();
+    session.wait_titles("large dmenu", |rows| rows.len() == 2000);
+    let ready = start.elapsed();
+    let (_, query) = session.rn(&["type", "example"]);
+    let shown = session.mem();
+    session.rn(&["press", "Escape"]);
+    assert!(!menu.wait().unwrap().success());
+    std::thread::sleep(Duration::from_millis(500));
+    let hidden = session.mem();
+    eprintln!(
+        "perf dmenu: {ready:?} to rows, query {query:?}, baseline {baseline:?}, shown {shown:?}, hidden {hidden:?}"
+    );
+    assert!(hidden.pss <= BUDGET_PSS_MB);
+    assert!(hidden.anon - baseline.anon <= 25.0);
 }

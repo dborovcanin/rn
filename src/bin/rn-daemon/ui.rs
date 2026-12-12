@@ -1430,9 +1430,12 @@ impl Launcher {
     }
 
     /// Tells an open `rn dmenu` what was picked, `None` for nothing.
-    fn answer_dmenu(&self, picked: Option<String>) {
+    fn answer_dmenu(&self, picked: Option<String>) -> bool {
         if let Some(client) = self.dmenu.borrow_mut().take() {
             let _ = client.try_send(picked);
+            true
+        } else {
+            false
         }
     }
 
@@ -1440,8 +1443,7 @@ impl Launcher {
     /// a menu, the value goes back to `rn dmenu`.
     fn select(self: &Rc<Self>, value: String) {
         if self.dmenu.borrow().is_some() {
-            self.answer_dmenu(Some(value));
-            self.hide();
+            self.hide_with_pick(Some(value));
             return;
         }
         let script = self.script.borrow().clone();
@@ -1571,11 +1573,19 @@ impl Launcher {
         field.set_position(-1);
     }
 
-    /// Hides the window. What it showed stays, so showing the same again
-    /// costs nothing; pictures and the clipboard store are let go.
     fn hide(self: &Rc<Self>) {
+        self.hide_with_pick(None);
+    }
+
+    /// Keeps ordinary views ready for reopening. Menus belong to the
+    /// requesting client, so their input and results are dropped on close.
+    fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.window.set_visible(false);
-        self.answer_dmenu(None);
+        if self.answer_dmenu(picked) {
+            self.set_view(0);
+            self.set_query("");
+            self.refresh();
+        }
         self.stop_run();
         self.footer.stop_clock();
         self.loader.stop();
@@ -1601,8 +1611,15 @@ impl Launcher {
             old.remove();
         }
         // glibc keeps what was freed unless asked to hand it back.
-        glib::timeout_add_local_once(Duration::from_millis(300), || unsafe {
-            libc::malloc_trim(0);
+        let me = self.me.clone();
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if let Some(this) = me.upgrade()
+                && !this.window.is_visible()
+            {
+                this.rows.trim_unused();
+                // SAFETY: malloc_trim coordinates with other allocation threads.
+                unsafe { libc::malloc_trim(0) };
+            }
         });
     }
 
@@ -1612,7 +1629,7 @@ impl Launcher {
         self.engine.set(None);
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
-            self.script_rows.borrow_mut().clear();
+            self.script_rows.take();
             self.output.root.set_visible(false);
             self.output.clear();
             self.rows.scroller.set_visible(true);
@@ -2276,8 +2293,7 @@ impl Launcher {
                 self.activate(i, ctrl);
             } else if self.dmenu.borrow().is_some() {
                 // Nothing to pick: what was typed, as `vicinae dmenu` does.
-                self.answer_dmenu(Some(self.entry.text().into()));
-                self.hide();
+                self.hide_with_pick(Some(self.entry.text().into()));
             }
         } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
             self.copy_path();
