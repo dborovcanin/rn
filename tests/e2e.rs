@@ -918,6 +918,11 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
         return;
     };
     fake_curl(&mut session);
+    // An app named for a weather word, before the apps are read.
+    let apps = session.path("data").join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let radar = "[Desktop Entry]\nType=Application\nName=Rain Radar\nExec=true\n";
+    std::fs::write(apps.join("rain-radar.desktop"), radar).unwrap();
     let config = session.path("config").join("rn");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
@@ -942,6 +947,38 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
     assert_eq!(row[1], "3 °C, overcast, feels 1 °C");
     assert!(row[2].ends_with("Testville, Testland"), "{row:?}");
     assert!(session.path("cache").join("rn/weather.json").exists());
+    // Home's reading by the clock, with its icon.
+    let footer = session.rn(&["footer"]).0;
+    let time = footer.split('\t').next().unwrap_or_default();
+    assert!(time.ends_with(" weather-overcast 3 °C"), "{footer}");
+
+    // Ranked like the rest: an app named for what is typed comes first.
+    std::fs::write(
+        config.join("config.toml"),
+        "[weather]\nplaces = [\"Testville\"]\n[window]\ncompact = false\n",
+    )
+    .unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["open", "root", "rain"]);
+    let titles = session.wait_titles("rain", |t| {
+        t.iter().any(|t| t == "Weather") && t.iter().any(|t| t == "Rain Radar")
+    });
+    let at = |name: &str| titles.iter().position(|t| t == name).unwrap();
+    assert!(at("Rain Radar") < at("Weather"), "{titles:?}");
+
+    // Nothing typed: only once used, as apps are.
+    session.rn(&["open", "root", ""]);
+    let titles = session.wait_titles("top", |t| !t.is_empty());
+    assert!(!titles.iter().any(|t| t == "Weather"), "{titles:?}");
+    session.rn(&["open", "root", "weather"]);
+    let titles = session.wait_titles("weather", |t| t.iter().any(|t| t == "Weather"));
+    for _ in 0..titles.iter().position(|t| t == "Weather").unwrap() {
+        session.rn(&["press", "Down"]);
+    }
+    session.rn(&["press", "Return"]);
+    session.wait_titles("w:", |t| t.len() == 5);
+    session.rn(&["open", "root", ""]);
+    session.wait_titles("used", |t| t.iter().any(|t| t == "Weather"));
 
     // w: now, the next hours, the days.
     session.rn(&["open", "weather", ""]);

@@ -22,6 +22,10 @@ pub const fn hint(label: &'static str, keys: &'static [&'static str]) -> Hint {
 pub struct Footer {
     pub root: gtk::Box,
     clock: gtk::Label,
+    /// Home's weather by the clock: its icon and temperature.
+    weather: gtk::Box,
+    weather_icon: gtk::Image,
+    weather_label: gtk::Label,
     status: gtk::Label,
     hints: gtk::Box,
     shown: RefCell<Vec<Hint>>,
@@ -34,6 +38,14 @@ impl Footer {
     pub fn new() -> Self {
         let clock = gtk::Label::new(None);
         clock.add_css_class("clock");
+        let weather_icon = gtk::Image::new();
+        weather_icon.set_pixel_size(16);
+        let weather_label = gtk::Label::new(None);
+        let weather = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        weather.add_css_class("weather");
+        weather.append(&weather_icon);
+        weather.append(&weather_label);
+        weather.set_visible(false);
         let status = gtk::Label::new(None);
         status.add_css_class("status");
         status.set_visible(false);
@@ -43,11 +55,15 @@ impl Footer {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         root.add_css_class("footer");
         root.append(&clock);
+        root.append(&weather);
         root.append(&status);
         root.append(&hints);
         Self {
             root,
             clock,
+            weather,
+            weather_icon,
+            weather_label,
             status,
             hints,
             shown: RefCell::default(),
@@ -73,6 +89,16 @@ impl Footer {
         if let Some(source) = self.tick.borrow_mut().take() {
             source.remove();
         }
+    }
+
+    /// Home's weather after the time: an icon name and the temperature;
+    /// None hides it.
+    pub fn set_weather(&self, reading: Option<(&str, &str)>) {
+        if let Some((icon, text)) = reading {
+            self.weather_icon.set_icon_name(Some(icon));
+            self.weather_label.set_text(text);
+        }
+        self.weather.set_visible(reading.is_some());
     }
 
     /// Text after the time, such as the clipboard's count; empty hides it.
@@ -108,7 +134,8 @@ impl Footer {
         *self.shown.borrow_mut() = hints.to_vec();
     }
 
-    /// The texts shown, for `rn rows` and the tests: time, status, hints.
+    /// The texts shown, for `rn footer` and the tests: time and weather
+    /// (its icon by name), status, hints.
     pub fn texts(&self) -> [String; 3] {
         let hints: Vec<String> = self
             .shown
@@ -116,11 +143,12 @@ impl Footer {
             .iter()
             .map(|h| format!("{} {}", h.label, h.keys.join("+")))
             .collect();
-        [
-            self.clock.text().to_string(),
-            self.status.text().to_string(),
-            hints.join(" | "),
-        ]
+        let mut time = self.clock.text().to_string();
+        if self.weather.is_visible() {
+            let icon = self.weather_icon.icon_name().unwrap_or_default();
+            time = format!("{time} {icon} {}", self.weather_label.text());
+        }
+        [time, self.status.text().to_string(), hints.join(" | ")]
     }
 }
 

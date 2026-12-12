@@ -203,7 +203,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
   margin: 8px -10px -10px -10px; padding: 6px 14px;
   border-top: 1px solid {line}; background: {footer}; font-size: {footer_size};
 }}
-.footer .clock, .footer .status, .footer .hint-label {{ opacity: 0.6; }}
+.footer .clock, .footer .weather, .footer .status, .footer .hint-label {{ opacity: 0.6; }}
 .footer .hint-main, .footer .hint-label {{ margin-right: 6px; }}
 .keycap {{
   background: {pill}; border-radius: 4px; padding: 0 6px; margin-left: 3px;

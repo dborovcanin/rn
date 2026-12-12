@@ -369,6 +369,7 @@ impl Launcher {
         launcher.set_engines(config.web);
         launcher.reload_scripts_if_changed();
         launcher.run_due_scripts();
+        launcher.show_home_weather();
         launcher.refresh_weather_if_due();
         let me = launcher.me.clone();
         glib::timeout_add_local(EVERY_TICK, move || match me.upgrade() {
@@ -497,6 +498,7 @@ impl Launcher {
         if old != new {
             *self.weather.borrow_mut() = config.weather;
             self.weather_tried.set(0);
+            self.show_home_weather();
             self.refresh_weather_if_due();
         }
         self.reload_scripts_if_changed();
@@ -616,6 +618,7 @@ impl Launcher {
                     Some(Ok(forecast)) => {
                         this.forecast.replace(Some(forecast));
                         this.weather_error.replace(None);
+                        this.show_home_weather();
                     }
                     Some(Err(error)) => {
                         eprintln!("rn: weather: {error}");
@@ -634,6 +637,23 @@ impl Launcher {
                 }
             },
         );
+    }
+
+    /// Home's current reading in the footer, by the clock.
+    fn show_home_weather(&self) {
+        let forecast = self.forecast.borrow();
+        let reading = forecast
+            .as_ref()
+            .filter(|_| self.weather.borrow().enabled && self.weather_home_set())
+            .map(|f| {
+                let icon = weather::icon(f.now.code, f.now.day);
+                (
+                    icon,
+                    format!("{} {}", weather::round(f.now.temp), f.temp_unit()),
+                )
+            });
+        self.footer
+            .set_weather(reading.as_ref().map(|(i, t)| (i.as_str(), t.as_str())));
     }
 
     /// Whether the config names a place for the forecast.
@@ -1755,24 +1775,31 @@ impl Launcher {
                 // Calculator; apps, then scripts, whose names match; files;
                 // the rest.
                 let mut rows = calc_rows(&text, false);
-                let weather = Weather;
-                if !self
-                    .ranker
-                    .borrow_mut()
-                    .rank(&[weather], &text, 1)
-                    .is_empty()
-                {
-                    rows.extend(self.weather_row());
-                }
+                // Some(true) when its name matches, Some(false) when only
+                // its words do: with the apps and scripts matched alike.
+                let weather = {
+                    let mut ranker = self.ranker.borrow_mut();
+                    let found = ranker.rank(&[Weather], &text, 1);
+                    ranker
+                        .name_matches(&[Weather], &text, &found)
+                        .first()
+                        .copied()
+                };
                 let (apps, by_name) = self.root_app_rows(&text);
                 let (scripts, scripts_by_name) = self.root_script_rows(&text);
                 let mut apps = apps.into_iter();
                 let mut scripts = scripts.into_iter();
                 rows.extend(apps.by_ref().take(by_name.min(ROOT_APPS_FIRST)));
                 rows.extend(scripts.by_ref().take(scripts_by_name));
+                if weather == Some(true) {
+                    rows.extend(self.weather_row());
+                }
                 self.root_split.set(rows.len());
                 rows.extend(apps);
                 rows.extend(scripts);
+                if weather == Some(false) {
+                    rows.extend(self.weather_row());
+                }
                 *self.root_apps.borrow_mut() = rows;
                 // Typing in a shown list: one change a key, apps and files
                 // together, instead of the files dropping out and back in.
@@ -1879,6 +1906,7 @@ impl Launcher {
         enum Top {
             App(usize),
             Script(usize),
+            Weather,
         }
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
@@ -1896,20 +1924,24 @@ impl Launcher {
             .filter(|(_, s)| s.root)
             .map(|(i, s)| (boost(&s.key()), Top::Script(i)))
             .filter(|(b, _)| *b > 0.0);
-        let mut top: Vec<(f64, Top)> = apps.chain(used_scripts).collect();
-        // Stable: unused apps stay in name order.
-        top.sort_by(|a, b| b.0.total_cmp(&a.0));
-        top.truncate(ROOT_TOP);
-        // The reading first, once there is one.
         let weather = self
             .weather_row()
             .filter(|_| self.forecast.borrow().is_some() && self.weather_home_set());
-        weather
-            .into_iter()
-            .chain(top.into_iter().map(|(_, top)| match top {
-                Top::App(i) => self.rows_for_apps(vec![i]).remove(0),
-                Top::Script(i) => script_row(&scripts.list[i], true),
-            }))
+        let used_weather = weather
+            .as_ref()
+            .map(|_| (boost(WEATHER_KEY), Top::Weather))
+            .filter(|(b, _)| *b > 0.0);
+        let mut top: Vec<(f64, Top)> = apps.chain(used_scripts).chain(used_weather).collect();
+        // Stable: unused apps stay in name order.
+        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        top.truncate(ROOT_TOP);
+        let mut weather = weather;
+        top.into_iter()
+            .filter_map(|(_, top)| match top {
+                Top::App(i) => Some(self.rows_for_apps(vec![i]).remove(0)),
+                Top::Script(i) => Some(script_row(&scripts.list[i], true)),
+                Top::Weather => weather.take(),
+            })
             .collect()
     }
 
@@ -2302,6 +2334,11 @@ impl Launcher {
                 }
             }
             Action::OpenView(view) => {
+                if views::index("weather") == Some(view) {
+                    self.frecency
+                        .borrow_mut()
+                        .record(WEATHER_KEY, clipboard::now());
+                }
                 self.set_view(view);
                 self.set_query("");
                 self.refresh();
@@ -2783,6 +2820,9 @@ type PlaceLookup = Result<(Forecast, Vec<Place>), String>;
 
 /// Root's Weather row, for matching the query against.
 struct Weather;
+
+/// The use of the weather view, for root's rows.
+const WEATHER_KEY: &str = "view:weather";
 
 impl rank::Item for Weather {
     fn name(&self) -> &str {

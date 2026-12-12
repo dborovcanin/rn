@@ -42,8 +42,9 @@ Usable day to day:
   root only what looks like a calculation becomes a result; `=` evaluates
   anything.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
-  name or coordinates: the first, home, in root, and `w:` for the next
-  hours and days, every listed place, or any other.
+  name or coordinates: the first, home, by the clock and as a Weather row
+  in root, ranked like any other; `w:` for the next hours and days, every
+  listed place, or any other.
   Fetched every 15 minutes in the background and cached.
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the
   config has its own prefix (`gh:`, `aw:`, `rs:` by default).
