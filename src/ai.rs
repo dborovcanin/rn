@@ -79,6 +79,9 @@ pub fn backend(config: &crate::config::Ai) -> Result<Box<dyn Backend>, String> {
         "codex" => Ok(Box::new(crate::codex::Codex::new(
             named.command.as_deref().unwrap_or("codex"),
         ))),
+        "claude" => Ok(Box::new(crate::claude::Claude::new(
+            named.command.as_deref().unwrap_or("claude"),
+        ))),
         other => Err(format!(
             "[ai.backends.{}] type = {other:?} is not one rn has",
             config.default

@@ -26,10 +26,10 @@ pub struct Ai {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct AiBackend {
-    /// "codex" or "anthropic".
+    /// "codex" or "claude": the installed CLI, with its own login.
     #[serde(rename = "type")]
     pub kind: String,
-    /// The executable, for "codex".
+    /// The executable; "codex" or "claude" on `PATH` without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
     /// The model and reasoning effort; the backend's own default without.
@@ -37,20 +37,21 @@ pub struct AiBackend {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// A command printing the API key, for HTTP backends: never the key.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub key_command: Option<String>,
 }
 
 impl Default for Ai {
     fn default() -> Self {
-        let codex = AiBackend {
-            kind: "codex".into(),
+        let cli = |kind: &str| AiBackend {
+            kind: kind.into(),
             ..AiBackend::default()
         };
         Self {
             default: "codex".into(),
-            backends: [("codex".to_string(), codex)].into(),
+            backends: [
+                ("claude".to_string(), cli("claude")),
+                ("codex".to_string(), cli("codex")),
+            ]
+            .into(),
         }
     }
 }

@@ -88,12 +88,19 @@ url = "https://docs.rs/releases/search?query={query}"
 prefix = "rs"
 
 [ai]
-# The AI chat: Tab in an empty root search, or "ai: question". The backend
-# that answers, by its name below.
+# The AI chat: Tab in an empty root search, or "ai: question". It talks to
+# the AI command-line tools installed here, each with its own login; the
+# default is the backend first in the model picker, by its name below.
 default = "codex"
 
-# Codex: the installed codex CLI with its own ChatGPT login (codex login).
-# command is the executable; model and effort are optional, else Codex's own
-# defaults from ~/.codex/config.toml. Listing any backend replaces this list.
+# Claude Code (claude, logged in with "claude" then /login): without tools,
+# MCP servers, settings or hooks, and saving nothing. command is the
+# executable; model ("opus", "sonnet", ...) and effort are optional, else
+# Claude Code's own from ~/.claude/settings.json.
+[ai.backends.claude]
+type = "claude"
+
+# Codex (codex, logged in with "codex login"): ephemeral read-only threads.
+# model and effort are optional, else Codex's own from ~/.codex/config.toml.
 [ai.backends.codex]
 type = "codex"
