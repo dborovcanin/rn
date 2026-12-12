@@ -6,9 +6,12 @@ use crate::config;
 use ignore::{WalkBuilder, WalkState};
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Skipped everywhere, on top of `[files] exclude` and ignore files.
@@ -97,8 +100,11 @@ pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = out.with_extension("tmp");
-    let file = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+    // Scheduled and manual builds may overlap. Hold the lock from the
+    // start of the walk so publication has the same order as the scans.
+    let _lock = lock_index(out)?;
+    let (pending, file) = PendingIndex::create(out)?;
+    let file = io::BufWriter::with_capacity(1 << 20, file);
     let shared = Arc::new(Mutex::new(Sink {
         file,
         count: 0,
@@ -148,15 +154,55 @@ pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
         .into_inner()
         .map_err(|_| io::Error::other("a walker panicked"))?;
     if let Some(error) = sink.error {
-        let _ = std::fs::remove_file(&tmp);
         return Err(error);
     }
     sink.file
         .into_inner()
         .map_err(|e| e.into_error())?
         .sync_all()?;
-    std::fs::rename(&tmp, out)?;
+    std::fs::rename(&pending.0, out)?;
     Ok(sink.count)
+}
+
+fn lock_index(out: &Path) -> io::Result<File> {
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(out.with_extension("lock"))?;
+    loop {
+        // SAFETY: lock owns the descriptor and releases the lock on drop.
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } == 0 {
+            return Ok(lock);
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+struct PendingIndex(PathBuf);
+
+impl PendingIndex {
+    fn create(out: &Path) -> io::Result<(Self, File)> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = out.with_extension(format!("{}.{}.tmp", std::process::id(), n));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((Self(path), file)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for PendingIndex {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
 }
 
 struct Sink {
@@ -267,8 +313,38 @@ mod tests {
             ]
         );
         assert_eq!(count, rel.len());
-        assert!(!out.with_extension("tmp").exists());
+        assert_eq!(std::fs::read_dir(out.parent().unwrap()).unwrap().count(), 2);
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(root.with_extension("out")).unwrap();
+    }
+
+    #[test]
+    fn parallel_rebuilds_preserve_the_previous_mapping() {
+        let root = std::env::temp_dir().join(format!("rn-index-rebuild-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        tree(
+            &root,
+            &["old/original.txt", "first/one.txt", "second/two.txt"],
+        );
+        let out = root.join("files.idx");
+        let config = |sub: &str| config::Files {
+            dirs: vec![root.join(sub).to_string_lossy().into_owned()],
+            ..config::Files::default()
+        };
+        assert_eq!(build(&config("old"), &out).unwrap(), 1);
+        let previous = crate::files::FileIndex::open(&out);
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| build(&config("first"), &out));
+            let second = scope.spawn(|| build(&config("second"), &out));
+            assert_eq!(first.join().unwrap().unwrap(), 1);
+            assert_eq!(second.join().unwrap().unwrap(), 1);
+        });
+        let published = std::fs::read_to_string(&out).unwrap();
+        assert_eq!(published.lines().count(), 1);
+        assert!(published.ends_with("/one.txt\n") || published.ends_with("/two.txt\n"));
+        let hits = previous.search("original", 1, &|| false).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].path.ends_with("/original.txt"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
