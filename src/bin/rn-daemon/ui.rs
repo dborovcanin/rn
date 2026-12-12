@@ -20,7 +20,7 @@ use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
-use rn::scripts::{Mode, Script, Scripts};
+use rn::scripts::{Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -49,6 +49,10 @@ const FILES_LIMIT: usize = 100;
 /// The search keeps this many times the shown files by match, then ranks
 /// them again by use and time.
 const FILE_CANDIDATES: usize = 4;
+/// Rows a list or live script may print in one run.
+const SCRIPT_ROWS: usize = 2000;
+/// A live script runs this long after the last key.
+const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
@@ -116,6 +120,13 @@ pub struct Launcher {
     run_generation: Cell<u64>,
     /// The newest run's output passed its limit.
     output_cut: Cell<bool>,
+    /// What a list or live script printed.
+    script_rows: RefCell<Vec<ScriptRow>>,
+    /// The next line of a live run replaces the rows of the last one, so
+    /// they stay until the new ones come.
+    rows_fresh: Cell<bool>,
+    /// A live run waiting for the next key.
+    live_wait: RefCell<Option<glib::SourceId>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
@@ -221,6 +232,9 @@ impl Launcher {
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: Cell::new(false),
+            script_rows: RefCell::default(),
+            rows_fresh: Cell::new(false),
+            live_wait: RefCell::default(),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
@@ -362,51 +376,23 @@ impl Launcher {
                 }
             );
         };
-        self.start_script(&script, args);
+        self.start_script(&script, args, "");
         String::new()
     }
 
     /// Starts `script` with `args`, or the defaults of its `@arg` fields
-    /// when none are given, and counts the use.
-    fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>) {
-        let named: Vec<(String, String)> = script
-            .args
-            .iter()
-            .enumerate()
-            .map(|(i, arg)| {
-                let value = args.get(i).cloned().unwrap_or_else(|| {
-                    rn::dirs::expand(&arg.default)
-                        .to_string_lossy()
-                        .into_owned()
-                });
-                (arg.name.clone(), value)
-            })
-            .collect();
-        let args = if args.is_empty() {
-            named.iter().map(|(_, value)| value.clone()).collect()
-        } else {
-            args
-        };
-        let input = Input {
-            args,
-            named,
-            query: String::new(),
-            // The renderer chosen for this window is not the script's.
-            unset: if daemon::renderer_was_chosen() {
-                vec!["GSK_RENDERER"]
-            } else {
-                Vec::new()
-            },
-        };
+    /// when none are given, and counts the use. `query` is what was typed
+    /// in its view, if anything.
+    fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>, query: &str) {
         self.frecency
             .borrow_mut()
             .record(&script.key(), clipboard::now());
+        let input = script_input(script, args, query);
         match script.mode {
             Mode::Output => self.show_output(script.clone(), input),
-            // List and live views come next; until then they run as silent
-            // ones do.
-            Mode::Silent | Mode::List | Mode::Live => {
-                drop(process::run_silent(script.clone(), input));
+            Mode::List | Mode::Live => self.open_script_view(script.clone(), query),
+            Mode::Silent => {
+                drop(process::run_silent(script.clone(), Phase::Run, input));
                 if self.window.is_visible() {
                     self.hide();
                 }
@@ -414,26 +400,51 @@ impl Launcher {
         }
     }
 
-    /// Shows `script`'s view and streams its stdout into it.
-    fn show_output(self: &Rc<Self>, script: Script, input: Input) {
+    /// Shows `script`'s own view with `query` typed: the rows of a list or
+    /// live script, or a row to run any other.
+    fn open_script_view(self: &Rc<Self>, script: Script, query: &str) {
+        self.enter_script_view(&script, query);
+        if script.mode == Mode::List {
+            let input = script_input(&script, Vec::new(), "");
+            self.stream_script(script, Phase::Run, input, None, Self::row_events);
+        }
+        self.refresh();
+        self.show_hints();
+        self.present();
+    }
+
+    /// The window shows `script`'s view, empty, with `query` typed.
+    fn enter_script_view(&self, script: &Script, query: &str) {
         self.set_view(0);
-        self.set_query("");
+        self.set_query(query);
         self.chip.set_text(&script.title);
         self.chip.set_visible(true);
-        self.entry.set_placeholder_text(None);
-        self.rows.scroller.set_visible(false);
-        self.output.root.set_visible(true);
-        self.output.clear();
-        self.output_cut.set(false);
+        let placeholder = match script.mode {
+            Mode::List | Mode::Live => Some("Search"),
+            Mode::Silent | Mode::Output => None,
+        };
+        self.entry.set_placeholder_text(placeholder);
         *self.script.borrow_mut() = Some(script.clone());
+    }
+
+    /// Runs `script` with its stdout going to `on`, in batches, until a
+    /// newer run or `stop_run`.
+    fn stream_script(
+        &self,
+        script: Script,
+        phase: Phase,
+        input: Input,
+        timeout: Option<Duration>,
+        on: fn(&Self, Vec<Event>),
+    ) {
         let generation = self.run_generation.get() + 1;
         self.run_generation.set(generation);
         let (send, receive) = async_channel::unbounded();
-        let timeout = Some(script.timeout);
-        let running = process::stream(script, Phase::Run, input, usize::MAX, timeout, move |e| {
+        let running = process::stream(script, phase, input, SCRIPT_ROWS, timeout, move |e| {
             let _ = send.send_blocking(e);
         });
         *self.running.borrow_mut() = Some(running);
+        self.loader.set_loading(true);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
             while let Ok(event) = receive.recv().await {
@@ -447,9 +458,109 @@ impl Launcher {
                 if this.run_generation.get() != generation {
                     return;
                 }
-                this.output_events(events);
+                on(&this, events);
             }
         });
+    }
+
+    /// Lines of a list or live run, as rows.
+    fn row_events(&self, events: Vec<Event>) {
+        let Some(mode) = self.script.borrow().as_ref().map(|s| s.mode) else {
+            return;
+        };
+        let mut replaced = false;
+        for event in events {
+            let fresh = self.rows_fresh.get() && matches!(event, Event::Line(_) | Event::Ended(_));
+            if fresh {
+                self.rows_fresh.set(false);
+                self.script_rows.borrow_mut().clear();
+                replaced = true;
+            }
+            match event {
+                Event::Line(line) => self.script_rows.borrow_mut().push(ScriptRow::parse(&line)),
+                Event::Cut => self
+                    .footer
+                    .set_status(&format!("The first {SCRIPT_ROWS} rows")),
+                Event::Ended(outcome) => {
+                    self.running.borrow_mut().take();
+                    self.loader.set_loading(false);
+                    if let Some(status) = failure(outcome) {
+                        self.footer.set_status(&status);
+                    }
+                }
+            }
+        }
+        let rows = if mode == Mode::Live {
+            let script = self.script.borrow();
+            let script = script.as_ref().expect("a script's view");
+            self.script_rows
+                .borrow()
+                .iter()
+                .map(|row| list_row(script, row))
+                .collect()
+        } else {
+            self.list_rows(&self.entry.text())
+        };
+        self.rows.set(rows, !replaced);
+        self.show_hints();
+    }
+
+    /// A list script's rows that `query` finds, best first.
+    fn list_rows(&self, query: &str) -> Vec<Row> {
+        let script = self.script.borrow();
+        let Some(script) = script.as_ref() else {
+            return Vec::new();
+        };
+        let rows = self.script_rows.borrow();
+        let found = self.ranker.borrow_mut().rank(&rows, query, SCRIPT_ROWS);
+        found
+            .into_iter()
+            .map(|i| list_row(script, &rows[i]))
+            .collect()
+    }
+
+    /// Runs a live script for `query` once typing pauses; a run for an
+    /// older query stops at once.
+    fn schedule_live(&self, script: Script, query: String) {
+        self.stop_run();
+        // The first run, on an empty field, need not wait.
+        let delay = if query.is_empty() && self.script_rows.borrow().is_empty() {
+            Duration::ZERO
+        } else {
+            LIVE_DEBOUNCE
+        };
+        let me = self.me.clone();
+        let source = glib::timeout_add_local_once(delay, move || {
+            let Some(this) = me.upgrade() else { return };
+            this.live_wait.borrow_mut().take();
+            this.rows_fresh.set(true);
+            let mut input = script_input(&script, Vec::new(), &query);
+            input.args = vec![query];
+            this.stream_script(script, Phase::Run, input, None, Self::row_events);
+        });
+        *self.live_wait.borrow_mut() = Some(source);
+    }
+
+    /// Return on a list or live script's row: `script select <value>`.
+    fn select(self: &Rc<Self>, value: String) {
+        let script = self.script.borrow().clone();
+        if let Some(script) = script {
+            let mut input = script_input(&script, Vec::new(), &self.entry.text());
+            input.args = vec!["select".into(), value];
+            drop(process::run_silent(script, Phase::Select, input));
+        }
+        self.hide();
+    }
+
+    /// Shows `script`'s view and streams its stdout into it.
+    fn show_output(self: &Rc<Self>, script: Script, input: Input) {
+        self.enter_script_view(&script, "");
+        self.rows.scroller.set_visible(false);
+        self.output.root.set_visible(true);
+        self.output.clear();
+        self.output_cut.set(false);
+        let timeout = Some(script.timeout);
+        self.stream_script(script, Phase::Run, input, timeout, Self::output_events);
         self.footer.set_status("Running");
         self.refresh();
         self.show_hints();
@@ -469,17 +580,13 @@ impl Launcher {
                 Event::Ended(outcome) => {
                     self.running.borrow_mut().take();
                     self.loader.set_loading(false);
-                    let status = match outcome {
-                        _ if self.output_cut.get() => continue,
-                        Outcome::Done => "Done".to_string(),
-                        Outcome::Failed { code, stderr } => {
-                            lines.extend(stderr.lines().map(String::from));
-                            code.map_or("Killed".into(), |c| format!("Exit code {c}"))
-                        }
-                        Outcome::TimedOut => "Stopped: it ran too long".into(),
-                        Outcome::Stopped => "Stopped".into(),
-                        Outcome::NotStarted(error) => format!("Did not start: {error}"),
-                    };
+                    if self.output_cut.get() {
+                        continue;
+                    }
+                    if let Outcome::Failed { stderr, .. } = &outcome {
+                        lines.extend(stderr.lines().map(String::from));
+                    }
+                    let status = failure(outcome).unwrap_or_else(|| "Done".into());
                     self.footer.set_status(&status);
                 }
             }
@@ -490,6 +597,9 @@ impl Launcher {
     /// Stops the running script, if any; its events are dropped.
     fn stop_run(&self) {
         self.run_generation.set(self.run_generation.get() + 1);
+        if let Some(source) = self.live_wait.borrow_mut().take() {
+            source.remove();
+        }
         if let Some(running) = self.running.borrow_mut().take() {
             running.stop();
         }
@@ -561,6 +671,7 @@ impl Launcher {
     fn set_view(&self, view: usize) {
         self.stop_run();
         if self.script.borrow_mut().take().is_some() {
+            self.script_rows.borrow_mut().clear();
             self.output.root.set_visible(false);
             self.output.clear();
             self.rows.scroller.set_visible(true);
@@ -699,10 +810,18 @@ impl Launcher {
                 self.files.cancel(generation);
                 self.rows.set(calc_rows(&text, true), false);
             }
-            // Typing in a script's view changes nothing yet.
             Kind::Script => {
                 self.files.cancel(generation);
-                searching = self.running.borrow().is_some();
+                let script = self.script.borrow().clone().expect("a script's view");
+                match script.mode {
+                    _ if self.output.root.get_visible() => {}
+                    Mode::List => self.rows.set(self.list_rows(&text), false),
+                    Mode::Live => self.schedule_live(script, text),
+                    Mode::Silent | Mode::Output => {
+                        self.rows.set(vec![script_row(&script, false)], false);
+                    }
+                }
+                searching = self.running.borrow().is_some() || self.live_wait.borrow().is_some();
             }
             Kind::Scripts => {
                 self.files.cancel(generation);
@@ -1013,6 +1132,7 @@ impl Launcher {
             self.rows.step(-1);
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
             && self.kind() == Kind::Script
+            && self.output.root.get_visible()
         {
             self.copy_output();
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
@@ -1091,10 +1211,15 @@ impl Launcher {
             }
             Action::Script(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
+                let query = match self.kind() {
+                    Kind::Script => self.entry.text().to_string(),
+                    _ => String::new(),
+                };
                 if let Some(script) = script {
-                    self.start_script(&script, Vec::new());
+                    self.start_script(&script, Vec::new(), &query);
                 }
             }
+            Action::Select(value) => self.select(value),
             Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
@@ -1168,7 +1293,9 @@ impl Launcher {
     fn show_hints(&self) {
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
         let mut hints = match self.kind() {
-            Kind::Script => vec![hint("Copy output", &["↵"])],
+            Kind::Script if self.output.root.get_visible() => {
+                vec![hint("Copy output", &["↵"])]
+            }
             _ => action.map_or(Vec::new(), |a| hints(&a)),
         };
         if self.kind() == Kind::Clipboard {
@@ -1208,7 +1335,7 @@ impl Launcher {
         if !self.window.is_visible() {
             return Vec::new();
         }
-        if self.kind() == Kind::Script {
+        if self.kind() == Kind::Script && self.output.root.get_visible() {
             let text = self.output.text();
             return text
                 .lines()
@@ -1328,6 +1455,7 @@ fn hints(action: &Action) -> Vec<Hint> {
             hint("Delete", &["Del"]),
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
+        Action::Select(_) => vec![hint("Select", RETURN)],
         Action::Nothing => Vec::new(),
     }
 }
@@ -1372,4 +1500,77 @@ fn view_rows() -> Vec<Row> {
             })
         })
         .collect()
+}
+
+/// What a run of `script` with `args` and `query` is given: `args`, or
+/// else its `@arg` defaults, as positional arguments; the `@arg` values as
+/// `RN_ARG_*`.
+fn script_input(script: &Script, args: Vec<String>, query: &str) -> Input {
+    let named: Vec<(String, String)> = script
+        .args
+        .iter()
+        .enumerate()
+        .map(|(i, arg)| {
+            let value = args.get(i).cloned().unwrap_or_else(|| {
+                rn::dirs::expand(&arg.default)
+                    .to_string_lossy()
+                    .into_owned()
+            });
+            (arg.name.clone(), value)
+        })
+        .collect();
+    let args = if args.is_empty() {
+        named.iter().map(|(_, value)| value.clone()).collect()
+    } else {
+        args
+    };
+    Input {
+        args,
+        named,
+        query: query.into(),
+        // The renderer chosen for this window is not the script's.
+        unset: if daemon::renderer_was_chosen() {
+            vec!["GSK_RENDERER"]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+/// The footer's word for a run that went wrong; `None` when it did not.
+fn failure(outcome: Outcome) -> Option<String> {
+    match outcome {
+        Outcome::Done | Outcome::Stopped => None,
+        Outcome::Failed { code, stderr } => {
+            let why = stderr
+                .lines()
+                .last()
+                .map(|l| format!(": {l}"))
+                .unwrap_or_default();
+            Some(code.map_or("Killed".into(), |c| format!("Exit code {c}")) + &why)
+        }
+        Outcome::TimedOut => Some("Stopped: it ran too long".into()),
+        Outcome::NotStarted(error) => Some(format!("Did not start: {error}")),
+    }
+}
+
+/// A row a list or live script printed.
+fn list_row(script: &Script, row: &ScriptRow) -> Row {
+    let icon = if row.icon.is_empty() {
+        &script.icon
+    } else {
+        &row.icon
+    };
+    Row {
+        title: row.label.clone(),
+        subtitle: row.subtitle.clone(),
+        icon: if icon.starts_with('/') {
+            Icon::Path(icon.clone())
+        } else {
+            Icon::Name(icon.clone())
+        },
+        accessory: String::new(),
+        action: Action::Select(row.value.clone()),
+        card: None,
+    }
 }

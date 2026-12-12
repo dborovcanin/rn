@@ -164,6 +164,46 @@ impl Item for Script {
     }
 }
 
+/// A row a `list` or `live` script prints: `label<TAB>subtitle<TAB>icon<TAB>value`.
+/// Only the label is needed; the value is what `select` gets, the label
+/// when missing. So plain `ls` output works as it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptRow {
+    pub label: String,
+    pub subtitle: String,
+    pub icon: String,
+    pub value: String,
+}
+
+impl ScriptRow {
+    pub fn parse(line: &str) -> Self {
+        let mut parts = line.splitn(4, '\t').map(str::trim);
+        let label = parts.next().unwrap_or_default().to_string();
+        let subtitle = parts.next().unwrap_or_default().to_string();
+        let icon = parts.next().unwrap_or_default().to_string();
+        let value = match parts.next() {
+            Some(value) if !value.is_empty() => value.to_string(),
+            _ => label.clone(),
+        };
+        Self {
+            label,
+            subtitle,
+            icon,
+            value,
+        }
+    }
+}
+
+impl Item for ScriptRow {
+    fn name(&self) -> &str {
+        &self.label
+    }
+
+    fn haystack(&self) -> &str {
+        &self.subtitle
+    }
+}
+
 /// `# @key value`, after any comment marker: `#`, `//` or `--`.
 fn header_line(line: &str) -> Option<(&str, &str)> {
     let line = line.trim_start();
@@ -359,6 +399,27 @@ mod tests {
         assert!(s.api);
         assert_eq!(s.timeout, Duration::from_secs(5));
         assert!(s.haystack().contains("grep rg"));
+    }
+
+    #[test]
+    fn rows_are_tab_separated_with_the_label_as_default_value() {
+        assert_eq!(
+            ScriptRow::parse("Belgrade\t12°C, clear\tweather-clear\t44.8,20.5"),
+            ScriptRow {
+                label: "Belgrade".into(),
+                subtitle: "12°C, clear".into(),
+                icon: "weather-clear".into(),
+                value: "44.8,20.5".into(),
+            }
+        );
+        let plain = ScriptRow::parse("notes.txt");
+        assert_eq!(
+            (plain.label.as_str(), plain.value.as_str()),
+            ("notes.txt", "notes.txt")
+        );
+        assert!(plain.subtitle.is_empty() && plain.icon.is_empty());
+        assert_eq!(ScriptRow::parse("a\tb\t\t").value, "a");
+        assert_eq!(ScriptRow::parse("a\t\t\tv\tw").value, "v\tw");
     }
 
     #[test]

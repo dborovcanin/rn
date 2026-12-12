@@ -38,6 +38,8 @@ pub enum Action {
     Copy { main: String, alt: String },
     /// Runs the script of this name.
     Script(String),
+    /// `script select <value>` for the script whose view is shown.
+    Select(String),
     /// Shown only, as a calculator error.
     Nothing,
 }

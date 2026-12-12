@@ -426,7 +426,7 @@ fn output_scripts_stream_into_their_view_and_stop_on_hide() {
     session.rn(&["run", "broken"]);
     let lines = session.wait_titles("broken", |t| t.len() == 2);
     assert_eq!(lines, ["partial", "no such thing"]);
-    assert_eq!(status(), "Exit code 3");
+    assert_eq!(status(), "Exit code 3: no such thing");
 
     // Hiding stops a run, and what it started.
     session.rn(&["run", "slow"]);
@@ -436,4 +436,67 @@ fn output_scripts_stream_into_their_view_and_stop_on_hide() {
     assert!(!session.rn(&["footer"]).0.trim().is_empty(), "still shown");
     std::thread::sleep(Duration::from_millis(1500));
     assert!(!session.path("home").join("late").exists());
+}
+
+/// Waits for `file` under the session's home, and reads it.
+fn wait_file(session: &Session, file: &str) -> String {
+    let path = session.path("home").join(file);
+    for _ in 0..250 {
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && !text.is_empty()
+        {
+            return text;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("no {file}");
+}
+
+#[test]
+fn list_and_live_scripts_list_rows_and_select_one() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "pick",
+        r#"#!/bin/sh
+# @title Pick
+# @mode list
+if [ "$1" = select ]; then echo "$2 $RN_PHASE $RN_QUERY" > "$HOME/picked"; exit; fi
+printf 'alpha\tfirst\nbeta\tsecond\t\tB-value\ngamma\n'
+"#,
+    );
+    add_script(
+        &session,
+        "find",
+        r#"#!/bin/sh
+# @mode live
+if [ "$1" = select ]; then echo "$2" > "$HOME/found"; exit; fi
+for w in apple apricot banana; do case $w in "$1"*) echo $w;; esac; done
+"#,
+    );
+
+    // A list script runs once; typing filters its rows.
+    session.rn(&["run", "pick"]);
+    let titles = session.wait_titles("pick", |t| t.len() == 3);
+    assert_eq!(titles, ["alpha", "beta", "gamma"]);
+    session.rn(&["type", "bet"]);
+    assert_eq!(session.wait_titles("bet", |t| t.len() == 1), ["beta"]);
+    assert_eq!(session.rows()[0][1], "second");
+    assert!(session.rn(&["footer"]).0.contains("Select ↵"));
+    assert_eq!(session.rn(&["press", "Return"]).0, "");
+    assert_eq!(wait_file(&session, "picked"), "B-value select bet\n");
+    assert!(session.rows().is_empty(), "hidden after a pick");
+
+    // A live script runs again for every query.
+    session.rn(&["run", "find"]);
+    let titles = session.wait_titles("find", |t| t.len() == 3);
+    assert_eq!(titles, ["apple", "apricot", "banana"]);
+    session.rn(&["type", "ap"]);
+    let titles = session.wait_titles("find ap", |t| t.len() == 2);
+    assert_eq!(titles, ["apple", "apricot"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "found"), "apricot\n");
 }

@@ -149,17 +149,10 @@ pub fn stop_group(pid: u32) {
 
 /// Runs `script` in the background with stdout dropped, stopping it after
 /// its timeout; a failure is notified. The thread ends with the outcome.
-pub fn run_silent(script: Script, input: Input) -> JoinHandle<Outcome> {
+pub fn run_silent(script: Script, phase: Phase, input: Input) -> JoinHandle<Outcome> {
     std::thread::spawn(move || {
         let never = AtomicBool::new(false);
-        let outcome = run_to_end(
-            &script,
-            Phase::Run,
-            &input,
-            None,
-            Some(script.timeout),
-            &never,
-        );
+        let outcome = run_to_end(&script, phase, &input, None, Some(script.timeout), &never);
         notify_failure(&script, &outcome);
         outcome
     })
