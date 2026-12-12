@@ -127,8 +127,13 @@ impl Api {
     /// A page of entries: by the sort key without a query, from the cursor;
     /// by match with one, from an offset.
     fn list(&mut self, query: &str, before: Option<&str>, recording: bool) -> Reply {
+        let browse = query.trim().is_empty();
         let entries = match self.store() {
-            Ok(store) => match store.list() {
+            Ok(store) => match if browse {
+                store.list_page(before.and_then(parse_cursor), PAGE as i64 + 1)
+            } else {
+                store.list()
+            } {
                 Ok(entries) => entries,
                 Err(error) => return Reply::error(error.to_string()),
             },
@@ -138,14 +143,9 @@ impl Api {
             }
             Err(reply) => return reply,
         };
-        let (page, next) = if query.trim().is_empty() {
-            let after = before.and_then(parse_cursor);
-            let mut rest = entries
-                .iter()
-                .filter(|e| after.is_none_or(|key| sort_key(e) < key));
-            let page: Vec<&Entry> = rest.by_ref().take(PAGE).collect();
-            let more = rest.next().is_some();
-            let next = page.last().filter(|_| more).map(|e| cursor(e));
+        let (page, next) = if browse {
+            let page: Vec<&Entry> = entries.iter().take(PAGE).collect();
+            let next = (entries.len() > PAGE).then(|| cursor(&entries[PAGE - 1]));
             (page, next)
         } else {
             let now = clipboard::now();
@@ -162,7 +162,8 @@ impl Api {
                 .take(PAGE)
                 .map(|&i| &entries[i])
                 .collect();
-            let next = (from + PAGE < found.len()).then(|| format!("at:{}", from + PAGE));
+            let end = from.saturating_add(PAGE);
+            let next = (end < found.len()).then(|| format!("at:{end}"));
             (page, next)
         };
         Reply::json(json!({
@@ -249,11 +250,6 @@ fn entry_json(e: &Entry) -> Value {
         entry["height"] = json!(h);
     }
     entry
-}
-
-/// The order entries are listed in, largest first: pinned, time, copy order.
-fn sort_key(e: &Entry) -> (bool, i64, i64) {
-    (e.pinned, e.used_at, e.copy_order)
 }
 
 fn cursor(e: &Entry) -> String {

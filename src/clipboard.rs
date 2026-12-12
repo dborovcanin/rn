@@ -286,12 +286,30 @@ impl Store {
 
     /// Every entry, newest first, pinned ones leading.
     pub fn list(&self) -> rusqlite::Result<Vec<Entry>> {
+        self.list_page(None, -1)
+    }
+
+    pub(crate) fn list_page(
+        &self,
+        before: Option<(bool, i64, i64)>,
+        limit: i64,
+    ) -> rusqlite::Result<Vec<Entry>> {
         let order = self.order_column()?;
-        let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT {COLUMNS}, {order} FROM entries ORDER BY pinned DESC, used_at DESC, {order} DESC"
-        ))?;
-        let rows = statement.query_map([], entry_from_row)?;
-        rows.collect()
+        let select = format!("SELECT {COLUMNS}, {order} FROM entries");
+        let sort = format!("ORDER BY pinned DESC, used_at DESC, {order} DESC");
+        if let Some((pinned, time, sequence)) = before {
+            let mut statement = self.conn.prepare_cached(&format!(
+                "{select} WHERE (pinned, used_at, {order}) < (?1, ?2, ?3) {sort} LIMIT ?4"
+            ))?;
+            statement
+                .query_map(params![pinned, time, sequence, limit], entry_from_row)?
+                .collect()
+        } else {
+            let mut statement = self
+                .conn
+                .prepare_cached(&format!("{select} {sort} LIMIT ?1"))?;
+            statement.query_map([limit], entry_from_row)?.collect()
+        }
     }
 
     pub fn get(&self, id: i64) -> rusqlite::Result<Option<Entry>> {
