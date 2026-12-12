@@ -1,0 +1,407 @@
+//! The Codex backend: the installed `codex app-server`, so the ChatGPT login
+//! Codex already has is used as it is. One process while a conversation is
+//! in use; each conversation is an ephemeral thread (kept out of Codex's
+//! own history), read-only and never asking for approval, since this is a
+//! chat.
+
+use crate::ai::{Backend, Event, Message, Model, Options, Sink, transcript};
+use crate::jsonrpc::Client;
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex};
+
+/// Codex's own agent prompt is long and about coding; a chat needs little.
+const INSTRUCTIONS: &str = "You are a concise, helpful assistant answering in a desktop \
+    launcher's chat window. Answer in Markdown. You have no files or tools to work with here.";
+
+#[derive(Default)]
+struct State {
+    client: Option<Arc<Client>>,
+    /// The conversation's thread, and how many of its messages it has.
+    thread: Option<String>,
+    seen: usize,
+    /// The reply being written: its turn, once known, and where it goes.
+    turn: Option<String>,
+    sink: Option<Sink>,
+    /// A turn stopped early, whose last events are dropped.
+    stopped: Option<String>,
+    /// Counts sends, so a send overtaken by a newer one drops its turn.
+    generation: u64,
+}
+
+pub struct Codex {
+    command: String,
+    state: Arc<Mutex<State>>,
+}
+
+impl Codex {
+    /// `command` is the `codex` executable.
+    pub fn new(command: &str) -> Self {
+        Self {
+            command: command.into(),
+            state: Arc::default(),
+        }
+    }
+}
+
+/// The app server, started and greeted when it is not running.
+fn client(command: &str, state: &Arc<Mutex<State>>) -> Result<Arc<Client>, String> {
+    if let Some(client) = state.lock().unwrap().client.clone().filter(|c| c.alive()) {
+        return Ok(client);
+    }
+    let (on_note, on_exit) = (state.clone(), state.clone());
+    let client = Client::spawn(
+        command,
+        &["app-server"],
+        move |method, params| notification(method, params, &on_note),
+        move || {
+            let mut s = on_exit.lock().unwrap();
+            s.thread = None;
+            if let Some(sink) = s.sink.take() {
+                sink(Event::Failed("codex app-server exited".into()));
+            }
+        },
+    )?;
+    let info = json!({"clientInfo": {"name": "rn", "version": env!("CARGO_PKG_VERSION")}});
+    client.request("initialize", info)?;
+    client.notify("initialized")?;
+    state.lock().unwrap().client = Some(client.clone());
+    Ok(client)
+}
+
+fn notification(method: &str, params: &Value, state: &Arc<Mutex<State>>) {
+    let mut s = state.lock().unwrap();
+    let turn = params["turnId"].as_str().or(params["turn"]["id"].as_str());
+    // Before its id comes back, any turn on the thread is the one waited on.
+    let ours = match (&s.turn, turn) {
+        (_, None) => false,
+        (Some(t), Some(turn)) => t == turn,
+        (None, Some(turn)) => {
+            s.sink.is_some()
+                && s.thread.is_some()
+                && params["threadId"].as_str() == s.thread.as_deref()
+                && s.stopped.as_deref() != Some(turn)
+        }
+    };
+    if !ours {
+        return;
+    }
+    let end = match method {
+        "item/agentMessage/delta" => {
+            if let (Some(sink), Some(delta)) = (&s.sink, params["delta"].as_str()) {
+                sink(Event::Delta(delta.into()));
+            }
+            return;
+        }
+        "error" if params["willRetry"] != true => Event::Failed(
+            params["error"]["message"]
+                .as_str()
+                .unwrap_or("error")
+                .into(),
+        ),
+        "turn/completed" if params["turn"]["status"] == "failed" => Event::Failed(
+            params["turn"]["error"]["message"]
+                .as_str()
+                .unwrap_or("the reply failed")
+                .into(),
+        ),
+        "turn/completed" => Event::Done,
+        _ => return,
+    };
+    if let Some(sink) = s.sink.take() {
+        sink(end);
+    }
+    s.turn = None;
+    s.seen += 1;
+}
+
+/// One send: a thread when there is none, then a turn with what the thread
+/// has not seen.
+fn start_turn(
+    command: &str,
+    state: &Arc<Mutex<State>>,
+    history: &[Message],
+    options: &Options,
+    generation: u64,
+) -> Result<(), String> {
+    let client = client(command, state)?;
+    let known = {
+        let s = state.lock().unwrap();
+        s.thread.clone().filter(|_| s.seen + 1 == history.len())
+    };
+    let (thread, text) = match known {
+        Some(thread) => (
+            thread,
+            history.last().map(|m| m.text.clone()).unwrap_or_default(),
+        ),
+        None => {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".into());
+            let params = json!({"ephemeral": true, "sandbox": "read-only", "approvalPolicy": "never",
+                                "cwd": home, "baseInstructions": INSTRUCTIONS});
+            let started = client.request("thread/start", params)?;
+            let thread = started["thread"]["id"]
+                .as_str()
+                .ok_or("no thread id")?
+                .to_string();
+            let mut s = state.lock().unwrap();
+            s.thread = Some(thread.clone());
+            s.seen = history.len().saturating_sub(1);
+            (thread, transcript(history))
+        }
+    };
+    let mut params = json!({"threadId": thread, "input": [{"type": "text", "text": text}]});
+    if let Some(model) = &options.model {
+        params["model"] = json!(model);
+    }
+    if let Some(effort) = &options.effort {
+        params["effort"] = json!(effort);
+    }
+    let started = client.request("turn/start", params)?;
+    let turn = started["turn"]["id"]
+        .as_str()
+        .ok_or("no turn id")?
+        .to_string();
+    let mut s = state.lock().unwrap();
+    if s.generation == generation {
+        s.turn = Some(turn);
+        s.seen += 1;
+    }
+    Ok(())
+}
+
+impl Backend for Codex {
+    fn send(&mut self, history: Vec<Message>, options: Options, sink: Sink) {
+        self.stop();
+        let generation = {
+            let mut s = self.state.lock().unwrap();
+            s.generation += 1;
+            s.sink = Some(sink.clone());
+            s.generation
+        };
+        let (command, state) = (self.command.clone(), self.state.clone());
+        std::thread::spawn(move || {
+            if let Err(error) = start_turn(&command, &state, &history, &options, generation) {
+                let mut s = state.lock().unwrap();
+                if s.generation == generation && s.sink.take().is_some() {
+                    drop(s);
+                    sink(Event::Failed(error));
+                }
+            }
+        });
+    }
+
+    fn stop(&mut self) {
+        let (client, thread, turn, sink) = {
+            let mut s = self.state.lock().unwrap();
+            s.generation += 1;
+            s.stopped = s.turn.clone();
+            (
+                s.client.clone(),
+                s.thread.clone(),
+                s.turn.take(),
+                s.sink.take(),
+            )
+        };
+        if let Some(sink) = sink {
+            sink(Event::Done);
+        }
+        if let (Some(client), Some(thread), Some(turn)) = (client, thread, turn) {
+            std::thread::spawn(move || {
+                let _ = client.request(
+                    "turn/interrupt",
+                    json!({"threadId": thread, "turnId": turn}),
+                );
+            });
+        }
+    }
+
+    fn reset(&mut self) {
+        self.stop();
+        let mut s = self.state.lock().unwrap();
+        s.thread = None;
+        s.seen = 0;
+    }
+
+    fn models(&mut self) -> Result<Vec<Model>, String> {
+        let answer = client(&self.command, &self.state)?.request("model/list", json!({}))?;
+        let models = answer["data"].as_array().cloned().unwrap_or_default();
+        Ok(models
+            .iter()
+            .filter(|m| m["hidden"] != true)
+            .filter_map(|m| {
+                let efforts = m["supportedReasoningEfforts"].as_array();
+                Some(Model {
+                    id: m["id"].as_str()?.into(),
+                    name: m["displayName"].as_str().or(m["id"].as_str())?.into(),
+                    efforts: efforts
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|e| e["reasoningEffort"].as_str().or(e.as_str()))
+                        .map(String::from)
+                        .collect(),
+                    default_effort: m["defaultReasoningEffort"].as_str().map(String::from),
+                    default: m["isDefault"] == true,
+                })
+            })
+            .collect())
+    }
+
+    fn release(&mut self) {
+        self.stop();
+        let client = {
+            let mut s = self.state.lock().unwrap();
+            s.thread = None;
+            s.client.take()
+        };
+        if let Some(client) = client {
+            client.kill();
+        }
+    }
+}
+
+impl Drop for Codex {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::Role;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    /// A Codex on tests/fake-codex logging to its own file; the log's path.
+    fn fake(name: &str) -> (Codex, std::path::PathBuf) {
+        let log = std::env::temp_dir().join(format!("rn-codex-{name}-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        // A wrapper gives each test's fake its own log.
+        let script = format!(
+            "#!/bin/sh\nFAKE_CODEX_LOG={} exec {}/tests/fake-codex \"$@\"\n",
+            log.display(),
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let wrapper = log.with_extension("sh");
+        std::fs::write(&wrapper, script).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (Codex::new(&wrapper.to_string_lossy()), log)
+    }
+
+    /// Sends `history` and collects the reply's events until it ends.
+    fn reply(codex: &mut Codex, history: Vec<Message>) -> Vec<Event> {
+        let (send, receive) = mpsc::channel();
+        codex.send(
+            history,
+            Options::default(),
+            Arc::new(move |e| send.send(e).unwrap()),
+        );
+        let mut events = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while let Ok(event) = receive.recv_timeout(deadline - Instant::now()) {
+            let end = !matches!(event, Event::Delta(_));
+            events.push(event);
+            if end {
+                break;
+            }
+        }
+        events
+    }
+
+    fn msg(role: Role, text: &str) -> Message {
+        Message {
+            role,
+            text: text.into(),
+        }
+    }
+
+    fn requests(log: &std::path::Path, method: &str) -> Vec<Value> {
+        std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|m| m["method"] == method)
+            .map(|m| m["params"].clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_conversation_streams_replies_in_one_thread() {
+        let (mut codex, log) = fake("chat");
+        let first = reply(&mut codex, vec![msg(Role::User, "hello")]);
+        assert_eq!(
+            first,
+            [
+                Event::Delta("You said: ".into()),
+                Event::Delta("hello".into()),
+                Event::Done
+            ]
+        );
+        let history = vec![
+            msg(Role::User, "hello"),
+            msg(Role::Assistant, "You said: hello"),
+            msg(Role::User, "again"),
+        ];
+        assert_eq!(
+            reply(&mut codex, history.clone()).last(),
+            Some(&Event::Done)
+        );
+        assert_eq!(requests(&log, "thread/start").len(), 1, "one thread");
+        let turns = requests(&log, "turn/start");
+        assert_eq!(turns[1]["input"][0]["text"], "again", "only what is new");
+        assert_eq!(requests(&log, "thread/start")[0]["ephemeral"], true);
+
+        // A new conversation: a new thread, given what came before.
+        codex.reset();
+        reply(&mut codex, history);
+        assert_eq!(requests(&log, "thread/start").len(), 2);
+        let text = requests(&log, "turn/start")[2]["input"][0]["text"].clone();
+        assert!(
+            text.as_str()
+                .unwrap()
+                .contains("Assistant: You said: hello"),
+            "{text}"
+        );
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn stopping_interrupts_and_failures_say_why() {
+        let (mut codex, log) = fake("stop");
+        let (send, receive) = mpsc::channel();
+        codex.send(
+            vec![msg(Role::User, "slow")],
+            Options::default(),
+            Arc::new(move |e| send.send(e).unwrap()),
+        );
+        let wait = Duration::from_secs(10);
+        assert_eq!(
+            receive.recv_timeout(wait).unwrap(),
+            Event::Delta("You said: ".into())
+        );
+        codex.stop();
+        assert_eq!(receive.recv_timeout(wait).unwrap(), Event::Done);
+        let deadline = Instant::now() + wait;
+        while requests(&log, "turn/interrupt").is_empty() {
+            assert!(Instant::now() < deadline, "no interrupt");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let failed = reply(&mut codex, vec![msg(Role::User, "fail")]);
+        assert_eq!(failed, [Event::Failed("the model refused".into())]);
+        let models = codex.models().unwrap();
+        assert_eq!(models.len(), 1, "hidden ones left out");
+        assert_eq!(models[0].efforts, ["low", "medium"]);
+        assert!(models[0].default);
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn a_missing_codex_fails_the_reply() {
+        let mut codex = Codex::new("/nonexistent/codex");
+        let events = reply(&mut codex, vec![msg(Role::User, "hi")]);
+        assert!(
+            matches!(&events[..], [Event::Failed(e)] if e.contains("cannot start")),
+            "{events:?}"
+        );
+    }
+}

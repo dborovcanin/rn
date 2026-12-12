@@ -6,6 +6,7 @@ pub mod ai;
 pub mod apps;
 pub mod calc;
 pub mod clipboard;
+pub mod codex;
 pub mod config;
 pub mod dirs;
 pub mod files;
