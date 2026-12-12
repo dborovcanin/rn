@@ -4,9 +4,11 @@
 //! carrying the last lines of stderr, since nothing else would show it.
 
 use crate::scripts::Script;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -17,6 +19,11 @@ const STDERR_KEEP: usize = 4096;
 const STDERR_LINES: usize = 5;
 /// Between SIGTERM and SIGKILL.
 const KILL_AFTER: Duration = Duration::from_millis(500);
+/// Stdout read from one run at most; past it the run is stopped.
+pub const OUTPUT_MAX: usize = 1 << 20;
+/// How long stdout may stay open after the script ended (a child it left
+/// running holds it) before the run counts as ended anyway.
+const DRAIN_WAIT: Duration = Duration::from_millis(200);
 
 /// Why a script runs: `run`, or `select` for a picked row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,9 +48,41 @@ pub struct Input {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Done,
-    Failed { code: Option<i32>, stderr: String },
+    Failed {
+        code: Option<i32>,
+        stderr: String,
+    },
     TimedOut,
+    /// By `Running::stop`.
+    Stopped,
     NotStarted(String),
+}
+
+/// What a streamed run sends, in order: its stdout lines, then once how it
+/// ended. `Cut` comes before the end when stdout passed its limit.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Event {
+    Line(String),
+    Cut,
+    Ended(Outcome),
+}
+
+/// A streamed run; `stop` ends it, and whatever it started, early.
+#[derive(Debug, Clone)]
+pub struct Running {
+    stop: Arc<AtomicBool>,
+}
+
+impl Running {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How a run is read: where its stdout lines go, and its limits.
+struct Sink<'a> {
+    send: &'a (dyn Fn(Event) + Send + Sync),
+    lines: usize,
 }
 
 /// The command for one run of `script`: its own session, the home
@@ -112,19 +151,65 @@ pub fn stop_group(pid: u32) {
 /// its timeout; a failure is notified. The thread ends with the outcome.
 pub fn run_silent(script: Script, input: Input) -> JoinHandle<Outcome> {
     std::thread::spawn(move || {
-        let outcome = run_to_end(&script, &input);
+        let never = AtomicBool::new(false);
+        let outcome = run_to_end(
+            &script,
+            Phase::Run,
+            &input,
+            None,
+            Some(script.timeout),
+            &never,
+        );
         notify_failure(&script, &outcome);
         outcome
     })
 }
 
-fn run_to_end(script: &Script, input: &Input) -> Outcome {
-    let mut command = command(script, Phase::Run, input);
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
+/// Runs `script` in the background, sending each stdout line to `send` as
+/// it comes, at most `lines` of them and `OUTPUT_MAX` bytes, then how it
+/// ended. `timeout` stops it, as `Running::stop` does.
+pub fn stream(
+    script: Script,
+    phase: Phase,
+    input: Input,
+    lines: usize,
+    timeout: Option<Duration>,
+    send: impl Fn(Event) + Send + Sync + 'static,
+) -> Running {
+    let running = Running {
+        stop: Arc::default(),
+    };
+    let stop = running.stop.clone();
+    std::thread::spawn(move || {
+        let sink = Sink { send: &send, lines };
+        let outcome = run_to_end(&script, phase, &input, Some(&sink), timeout, &stop);
+        send(Event::Ended(outcome));
+    });
+    running
+}
+
+fn run_to_end(
+    script: &Script,
+    phase: Phase,
+    input: &Input,
+    sink: Option<&Sink>,
+    timeout: Option<Duration>,
+    stop: &AtomicBool,
+) -> Outcome {
+    let mut command = command(script, phase, input);
+    command
+        .stdout(if sink.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stderr(Stdio::piped());
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => return Outcome::NotStarted(error.to_string()),
     };
+    let pid = child.id();
+    let stdout = child.stdout.take();
     // Read on its own thread, so a script writing much cannot block on a
     // full pipe; only the last bytes are kept.
     let mut stderr = child.stderr.take().expect("piped");
@@ -139,18 +224,42 @@ fn run_to_end(script: &Script, input: &Input) -> Outcome {
         }
         kept
     });
-    let deadline = Instant::now() + script.timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                stop_group(child.id());
-                let _ = child.wait();
-                return Outcome::TimedOut;
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let status = std::thread::scope(|scope| {
+        let lines = stdout
+            .zip(sink)
+            .map(|(stdout, sink)| scope.spawn(move || read_lines(stdout, sink, pid)));
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) if stop.load(Ordering::Relaxed) => break Err(Outcome::Stopped),
+                Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
+                    break Err(Outcome::TimedOut);
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(error) => break Err(Outcome::NotStarted(error.to_string())),
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(error) => return Outcome::NotStarted(error.to_string()),
+        };
+        if status.is_err() {
+            stop_group(pid);
+            let _ = child.wait();
         }
+        // Every line is sent before the end, unless something the script
+        // left running keeps stdout open: then it is closed below.
+        if let Some(lines) = &lines {
+            let waited = Instant::now();
+            while !lines.is_finished() && waited.elapsed() < DRAIN_WAIT {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if !lines.is_finished() {
+                stop_group(pid);
+            }
+        }
+        status
+    });
+    let status = match status {
+        Ok(status) => status,
+        Err(outcome) => return outcome,
     };
     if status.success() {
         return Outcome::Done;
@@ -166,6 +275,29 @@ fn run_to_end(script: &Script, input: &Input) -> Outcome {
     Outcome::Failed {
         code: status.code(),
         stderr: last_lines(&String::from_utf8_lossy(&kept), STDERR_LINES),
+    }
+}
+
+/// Sends `stdout`'s lines to `sink` until it closes or passes a limit,
+/// which stops the run.
+fn read_lines(stdout: std::process::ChildStdout, sink: &Sink, pid: u32) {
+    let mut reader = BufReader::new(stdout);
+    let (mut bytes, mut lines) = (0, 0);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => bytes += n,
+        }
+        if bytes > OUTPUT_MAX || lines == sink.lines {
+            (sink.send)(Event::Cut);
+            stop_group(pid);
+            return;
+        }
+        lines += 1;
+        let text = String::from_utf8_lossy(&line);
+        (sink.send)(Event::Line(text.trim_end_matches(['\n', '\r']).to_string()));
     }
 }
 
@@ -189,6 +321,7 @@ fn notify_failure(script: &Script, outcome: &Outcome) {
             format!("It ran longer than {} s.", script.timeout.as_secs()),
         ),
         Outcome::NotStarted(error) => (format!("{} did not start", script.title), error.clone()),
+        Outcome::Stopped => return,
     };
     eprintln!("rn: {summary}: {body}");
     let _ = Command::new("notify-send")
@@ -233,7 +366,17 @@ mod tests {
             query: "typed".into(),
             unset: Vec::new(),
         };
-        assert_eq!(run_to_end(&s, &input), Outcome::Done);
+        assert_eq!(
+            run_to_end(
+                &s,
+                Phase::Run,
+                &input,
+                None,
+                Some(s.timeout),
+                &AtomicBool::new(false)
+            ),
+            Outcome::Done
+        );
         let out = std::fs::read_to_string(dir.join("out")).unwrap();
         done(&dir);
         assert_eq!(out, "first|typed|run|Belgrade\n");
@@ -246,7 +389,14 @@ mod tests {
             "",
             "for i in 1 2 3 4 5 6 7; do echo line $i >&2; done; exit 3",
         );
-        let outcome = run_to_end(&s, &Input::default());
+        let outcome = run_to_end(
+            &s,
+            Phase::Run,
+            &Input::default(),
+            None,
+            Some(s.timeout),
+            &AtomicBool::new(false),
+        );
         done(&dir);
         assert_eq!(
             outcome,
@@ -254,6 +404,63 @@ mod tests {
                 code: Some(3),
                 stderr: "line 3\nline 4\nline 5\nline 6\nline 7".into()
             }
+        );
+    }
+
+    /// Every event of a streamed run of `s`.
+    fn events(s: Script, lines: usize, stop_after: Option<Duration>) -> Vec<Event> {
+        let (send, receive) = std::sync::mpsc::channel();
+        let send = std::sync::Mutex::new(send);
+        let running = stream(s, Phase::Run, Input::default(), lines, None, move |e| {
+            let _ = send.lock().unwrap().send(e);
+        });
+        if let Some(after) = stop_after {
+            std::thread::sleep(after);
+            running.stop();
+        }
+        let mut all = Vec::new();
+        while let Ok(event) = receive.recv_timeout(Duration::from_secs(5)) {
+            let ended = matches!(event, Event::Ended(_));
+            all.push(event);
+            if ended {
+                break;
+            }
+        }
+        all
+    }
+
+    #[test]
+    fn a_stream_sends_every_line_then_the_end() {
+        let (s, dir) = script("lines", "", "printf 'one\\ntwo\\r\\nthree'; exit 2");
+        let all = events(s, 100, None);
+        done(&dir);
+        assert_eq!(
+            all,
+            [
+                Event::Line("one".into()),
+                Event::Line("two".into()),
+                Event::Line("three".into()),
+                Event::Ended(Outcome::Failed {
+                    code: Some(2),
+                    stderr: String::new()
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stream_stops_at_its_line_limit_and_on_stop() {
+        let (s, dir) = script("yes", "", "yes");
+        let all = events(s.clone(), 3, None);
+        assert_eq!(all.len(), 5, "{all:?}");
+        assert_eq!(all[3], Event::Cut);
+        done(&dir);
+        let (s, dir) = script("sleeper", "", "echo up; sleep 30");
+        let all = events(s, 100, Some(Duration::from_millis(200)));
+        done(&dir);
+        assert_eq!(
+            all,
+            [Event::Line("up".into()), Event::Ended(Outcome::Stopped)]
         );
     }
 
@@ -265,7 +472,14 @@ mod tests {
             "echo $$ > \"$(dirname \"$0\")/pid\"; sleep 30 & sleep 30",
         );
         let started = Instant::now();
-        let outcome = run_to_end(&s, &Input::default());
+        let outcome = run_to_end(
+            &s,
+            Phase::Run,
+            &Input::default(),
+            None,
+            Some(s.timeout),
+            &AtomicBool::new(false),
+        );
         assert_eq!(outcome, Outcome::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(3));
         let pid: i32 = std::fs::read_to_string(dir.join("pid"))
