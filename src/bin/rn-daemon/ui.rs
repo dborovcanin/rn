@@ -51,6 +51,8 @@ const FILES_LIMIT: usize = 100;
 const FILE_CANDIDATES: usize = 4;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
+/// How often `@every` scripts are checked for being due.
+const EVERY_TICK: Duration = Duration::from_secs(60);
 /// A live script runs this long after the last key.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 /// Clipboard entries listed; a query searches all of them.
@@ -127,6 +129,8 @@ pub struct Launcher {
     rows_fresh: Cell<bool>,
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
+    /// When each `@every` script last started, by name.
+    every_ran: RefCell<std::collections::HashMap<String, std::time::Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
@@ -235,6 +239,7 @@ impl Launcher {
             script_rows: RefCell::default(),
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
+            every_ran: RefCell::default(),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
@@ -247,6 +252,16 @@ impl Launcher {
         });
         launcher.connect();
         launcher.reload_scripts_if_changed();
+        launcher.run_due_scripts();
+        let me = launcher.me.clone();
+        glib::timeout_add_local(EVERY_TICK, move || match me.upgrade() {
+            Some(this) => {
+                this.reload_scripts_if_changed();
+                this.run_due_scripts();
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
+        });
         let this = launcher.clone();
         glib::spawn_future_local(async move {
             while let Ok(found) = found.recv().await {
@@ -341,6 +356,25 @@ impl Launcher {
                 eprintln!("rn: {warning}");
             }
             *self.scripts.borrow_mut() = scripts;
+        }
+    }
+
+    /// Starts each `@every` script not run within its interval: all of them
+    /// when the daemon starts.
+    fn run_due_scripts(&self) {
+        let now = std::time::Instant::now();
+        let scripts = self.scripts.borrow();
+        let mut ran = self.every_ran.borrow_mut();
+        for script in &scripts.list {
+            let Some(every) = script.every else { continue };
+            if ran.get(&script.name).is_some_and(|t| now - *t < every) {
+                continue;
+            }
+            ran.insert(script.name.clone(), now);
+            drop(process::run_background(
+                script.clone(),
+                script_input(script, Vec::new(), ""),
+            ));
         }
     }
 

@@ -6,6 +6,7 @@
 //! # @title   Weather
 //! # @mode    list
 //! # @prefix  w
+//! # @every   12h
 //! ```
 //!
 //! Putting a script in the folder is all it takes; `rn run <name>` opens one
@@ -23,6 +24,8 @@ const HEADER_LINES: usize = 30;
 /// At most this much of a script is read for its header.
 const HEADER_BYTES: u64 = 8192;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// `@every` runs a script at most this often.
+const EVERY_MIN: Duration = Duration::from_secs(60);
 
 /// `$XDG_CONFIG_HOME/rn/scripts`.
 pub fn dir() -> PathBuf {
@@ -67,6 +70,10 @@ pub struct Script {
     pub api: bool,
     /// For `silent` and `output`.
     pub timeout: Duration,
+    /// Run in the background this often, and once when the daemon starts,
+    /// as a silent script with failures only logged: fetching what other
+    /// parts of rn read, such as currency rates.
+    pub every: Option<Duration>,
     haystack: String,
 }
 
@@ -108,6 +115,7 @@ impl Script {
             root: true,
             api: false,
             timeout: DEFAULT_TIMEOUT,
+            every: None,
             haystack: String::new(),
         };
         let mut keywords = String::new();
@@ -129,6 +137,7 @@ impl Script {
                 "keywords" => keywords = value.into(),
                 "root" => script.root = yes(value),
                 "api" => script.api = yes(value),
+                "every" => script.every = parse_duration(value).map(|d| d.max(EVERY_MIN)),
                 "timeout" => {
                     if let Ok(seconds) = value.parse::<u64>() {
                         script.timeout = Duration::from_secs(seconds.max(1));
@@ -236,6 +245,23 @@ fn parse_arg(value: &str) -> Option<Arg> {
         },
         default: default.trim().into(),
     })
+}
+
+/// `90s`, `30m`, `12h`, `1d`; a bare number is seconds.
+fn parse_duration(value: &str) -> Option<Duration> {
+    let split = value
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(value.len());
+    let (number, unit) = value.split_at(split);
+    let number: u64 = number.parse().ok()?;
+    let seconds = match unit.trim() {
+        "" | "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
+        _ => return None,
+    };
+    Some(Duration::from_secs(number.checked_mul(seconds)?))
 }
 
 fn yes(value: &str) -> bool {
@@ -398,6 +424,12 @@ mod tests {
         assert!(!s.root);
         assert!(s.api);
         assert_eq!(s.timeout, Duration::from_secs(5));
+        assert_eq!(s.every, None);
+        let every = |v: &str| script("x", &format!("# @every {v}\n")).every;
+        assert_eq!(every("12h"), Some(Duration::from_secs(12 * 3600)));
+        assert_eq!(every("1d"), Some(Duration::from_secs(86400)));
+        assert_eq!(every("5s"), Some(EVERY_MIN));
+        assert_eq!(every("often"), None);
         assert!(s.haystack().contains("grep rg"));
     }
 

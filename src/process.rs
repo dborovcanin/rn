@@ -158,6 +158,26 @@ pub fn run_silent(script: Script, phase: Phase, input: Input) -> JoinHandle<Outc
     })
 }
 
+/// `run_silent` for a script run on its own (`@every`): a failure is only
+/// logged, since being offline would otherwise notify every time.
+pub fn run_background(script: Script, input: Input) -> JoinHandle<Outcome> {
+    std::thread::spawn(move || {
+        let never = AtomicBool::new(false);
+        let outcome = run_to_end(
+            &script,
+            Phase::Run,
+            &input,
+            None,
+            Some(script.timeout),
+            &never,
+        );
+        if outcome != Outcome::Done {
+            eprintln!("rn: {} (@every): {outcome:?}", script.name);
+        }
+        outcome
+    })
+}
+
 /// Runs `script` in the background, sending each stdout line to `send` as
 /// it comes, at most `lines` of them and `OUTPUT_MAX` bytes, then how it
 /// ended. `timeout` stops it, as `Running::stop` does.

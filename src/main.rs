@@ -122,8 +122,12 @@ fn check() -> ExitCode {
     for script in &scripts.list {
         let prefix = script.typed_prefix().unwrap_or_default();
         let mode = format!("{:?}", script.mode).to_lowercase();
+        let every = script
+            .every
+            .map(|d| format!("   every {}", short_duration(d.as_secs())))
+            .unwrap_or_default();
         println!(
-            "  {:<12} {prefix:<6} {mode:<7} rn run {}",
+            "  {:<12} {prefix:<6} {mode:<7} rn run {}{every}",
             script.name, script.name
         );
     }
@@ -135,4 +139,14 @@ fn check() -> ExitCode {
         println!("  {warning}");
     }
     ExitCode::FAILURE
+}
+
+/// `43200` as `12h`: the largest unit that divides it.
+fn short_duration(seconds: u64) -> String {
+    match seconds {
+        s if s % 86400 == 0 => format!("{}d", s / 86400),
+        s if s % 3600 == 0 => format!("{}h", s / 3600),
+        s if s % 60 == 0 => format!("{}m", s / 60),
+        s => format!("{s}s"),
+    }
 }

@@ -538,3 +538,19 @@ fn a_script_prefix_opens_its_view_from_root() {
     session.rn(&["press", "Return"]);
     assert_eq!(wait_file(&session, "note"), "buy milk\n");
 }
+
+#[test]
+fn every_scripts_run_when_the_daemon_starts() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "fetch",
+        "#!/bin/sh\n# @every 12h\n# @root no\necho fetched > \"$HOME/fetched\"\n",
+    );
+    session.rn(&["toggle"]);
+    assert_eq!(wait_file(&session, "fetched"), "fetched\n");
+    let (check, _) = session.rn(&["check"]);
+    assert!(check.contains("rn run fetch   every 12h"), "{check}");
+}
