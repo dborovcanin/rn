@@ -7,6 +7,7 @@ use crate::background::{Background, ClipState};
 use crate::daemon;
 use crate::footer::{Footer, Hint, hint};
 use crate::loader::{self, Loader};
+use crate::output::Output;
 use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, Row, RowList};
 use crate::search::{FileSearch, Found};
@@ -17,9 +18,9 @@ use rn::apps::{self, App};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
-use rn::process::{self, Input};
+use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
-use rn::scripts::{Script, Scripts};
+use rn::scripts::{Mode, Script, Scripts};
 use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -91,6 +92,7 @@ pub struct Launcher {
     body: gtk::Box,
     rows: Rc<RowList>,
     preview: Preview,
+    output: Output,
     footer: Footer,
     loader: Rc<Loader>,
     preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
@@ -107,6 +109,13 @@ pub struct Launcher {
     scripts: RefCell<Scripts>,
     /// The scripts folder as it was read (`scripts::stamp`).
     scripts_stamp: Cell<u64>,
+    /// The script whose view is shown, over `view`.
+    script: RefCell<Option<Script>>,
+    running: RefCell<Option<Running>>,
+    /// Counts runs; events of an older one are dropped.
+    run_generation: Cell<u64>,
+    /// The newest run's output passed its limit.
+    output_cut: Cell<bool>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
@@ -170,6 +179,8 @@ impl Launcher {
         body.set_size_request(-1, BODY_HEIGHT);
         body.append(&rows.scroller);
         body.append(&preview.root);
+        let output = Output::new();
+        body.append(&output.root);
         let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
         frame.add_css_class("frame");
         // Children are clipped to the rounded corners.
@@ -193,6 +204,7 @@ impl Launcher {
             body,
             rows,
             preview,
+            output,
             footer,
             loader,
             preview_wait: Rc::default(),
@@ -205,6 +217,10 @@ impl Launcher {
             files,
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
+            script: RefCell::default(),
+            running: RefCell::default(),
+            run_generation: Cell::new(0),
+            output_cut: Cell::new(false),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
@@ -258,7 +274,7 @@ impl Launcher {
 
     /// A copy was recorded: a shown history lists it.
     pub fn clip_changed(&self) {
-        if self.window.is_visible() && VIEWS[self.view.get()].kind == Kind::Clipboard {
+        if self.window.is_visible() && self.kind() == Kind::Clipboard {
             self.clip.borrow_mut().take();
             self.rows.set(self.clip_rows(&self.entry.text()), false);
             self.show_clip_status();
@@ -286,7 +302,7 @@ impl Launcher {
             Ok(state) => state.as_str().to_string(),
             Err(error) => format!("error: {error}"),
         };
-        if VIEWS[self.view.get()].kind == Kind::Clipboard {
+        if self.kind() == Kind::Clipboard {
             self.show_clip_status();
             self.show_hints();
         }
@@ -314,9 +330,24 @@ impl Launcher {
         }
     }
 
-    /// `rn run <script> [args]`: runs it without showing the window.
-    pub fn run_script(&self, name: &str, args: Vec<String>) -> String {
+    /// What the window lists now: a script's own view, or `view`'s kind.
+    fn kind(&self) -> Kind {
+        if self.script.borrow().is_some() {
+            Kind::Script
+        } else {
+            VIEWS[self.view.get()].kind
+        }
+    }
+
+    /// `rn run <script> [args]`: a silent script runs without showing the
+    /// window; one with a view shows it, or hides it when shown already.
+    pub fn run_script(self: &Rc<Self>, name: &str, args: Vec<String>) -> String {
         self.reload_scripts_if_changed();
+        let shown = self.script.borrow().as_ref().map(|s| s.name == name);
+        if self.window.is_visible() && shown == Some(true) {
+            self.hide();
+            return String::new();
+        }
         let script = self.scripts.borrow().get(name).cloned();
         let Some(script) = script else {
             let scripts = self.scripts.borrow();
@@ -337,7 +368,7 @@ impl Launcher {
 
     /// Starts `script` with `args`, or the defaults of its `@arg` fields
     /// when none are given, and counts the use.
-    fn start_script(&self, script: &Script, args: Vec<String>) {
+    fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>) {
         let named: Vec<(String, String)> = script
             .args
             .iter()
@@ -367,12 +398,101 @@ impl Launcher {
                 Vec::new()
             },
         };
-        // Output, list and live views come later; until then every script
-        // runs as silent ones do.
-        drop(process::run_silent(script.clone(), input));
         self.frecency
             .borrow_mut()
             .record(&script.key(), clipboard::now());
+        match script.mode {
+            Mode::Output => self.show_output(script.clone(), input),
+            // List and live views come next; until then they run as silent
+            // ones do.
+            Mode::Silent | Mode::List | Mode::Live => {
+                drop(process::run_silent(script.clone(), input));
+                if self.window.is_visible() {
+                    self.hide();
+                }
+            }
+        }
+    }
+
+    /// Shows `script`'s view and streams its stdout into it.
+    fn show_output(self: &Rc<Self>, script: Script, input: Input) {
+        self.set_view(0);
+        self.set_query("");
+        self.chip.set_text(&script.title);
+        self.chip.set_visible(true);
+        self.entry.set_placeholder_text(None);
+        self.rows.scroller.set_visible(false);
+        self.output.root.set_visible(true);
+        self.output.clear();
+        self.output_cut.set(false);
+        *self.script.borrow_mut() = Some(script.clone());
+        let generation = self.run_generation.get() + 1;
+        self.run_generation.set(generation);
+        let (send, receive) = async_channel::unbounded();
+        let timeout = Some(script.timeout);
+        let running = process::stream(script, Phase::Run, input, usize::MAX, timeout, move |e| {
+            let _ = send.send_blocking(e);
+        });
+        *self.running.borrow_mut() = Some(running);
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(event) = receive.recv().await {
+                // What came meanwhile goes in at once: one change, not one
+                // a line.
+                let mut events = vec![event];
+                while let Ok(event) = receive.try_recv() {
+                    events.push(event);
+                }
+                let Some(this) = me.upgrade() else { return };
+                if this.run_generation.get() != generation {
+                    return;
+                }
+                this.output_events(events);
+            }
+        });
+        self.footer.set_status("Running");
+        self.refresh();
+        self.show_hints();
+        self.present();
+    }
+
+    fn output_events(&self, events: Vec<Event>) {
+        let mut lines = Vec::new();
+        for event in events {
+            match event {
+                Event::Line(line) => lines.push(line),
+                Event::Cut => {
+                    self.output_cut.set(true);
+                    self.footer
+                        .set_status(&format!("Cut at {} MB", process::OUTPUT_MAX >> 20));
+                }
+                Event::Ended(outcome) => {
+                    self.running.borrow_mut().take();
+                    self.loader.set_loading(false);
+                    let status = match outcome {
+                        _ if self.output_cut.get() => continue,
+                        Outcome::Done => "Done".to_string(),
+                        Outcome::Failed { code, stderr } => {
+                            lines.extend(stderr.lines().map(String::from));
+                            code.map_or("Killed".into(), |c| format!("Exit code {c}"))
+                        }
+                        Outcome::TimedOut => "Stopped: it ran too long".into(),
+                        Outcome::Stopped => "Stopped".into(),
+                        Outcome::NotStarted(error) => format!("Did not start: {error}"),
+                    };
+                    self.footer.set_status(&status);
+                }
+            }
+        }
+        self.output.append(&lines);
+    }
+
+    /// Stops the running script, if any; its events are dropped.
+    fn stop_run(&self) {
+        self.run_generation.set(self.run_generation.get() + 1);
+        if let Some(running) = self.running.borrow_mut().take() {
+            running.stop();
+        }
     }
 
     /// Called when the index was rebuilt.
@@ -382,7 +502,8 @@ impl Launcher {
 
     /// Shows `view`, or hides the window when it shows that view already.
     pub fn toggle(self: &Rc<Self>, view: usize) {
-        if self.window.is_visible() && self.view.get() == view {
+        let on_view = self.view.get() == view && self.script.borrow().is_none();
+        if self.window.is_visible() && on_view {
             self.hide();
         } else {
             self.open(view, "");
@@ -399,12 +520,18 @@ impl Launcher {
         // The clipboard changes while hidden; everything else is as left.
         let stale = !shown && VIEWS[view].kind == Kind::Clipboard;
         let unsettled = !shown && !self.settled.get();
-        if stale || unsettled || view != self.view.get() || self.entry.text() != query {
+        let script = self.script.borrow().is_some();
+        if stale || unsettled || script || view != self.view.get() || self.entry.text() != query {
             self.set_view(view);
             self.set_query(query);
             self.refresh();
         }
-        if !shown {
+        self.present();
+    }
+
+    /// Shows the window, when hidden, with the field focused.
+    fn present(&self) {
+        if !self.window.is_visible() {
             self.footer.start_clock();
             self.window.set_visible(true);
             self.window.present();
@@ -417,6 +544,7 @@ impl Launcher {
     /// costs nothing; pictures and the clipboard store are let go.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
+        self.stop_run();
         self.footer.stop_clock();
         self.loader.stop();
         self.stop_root_wait();
@@ -431,6 +559,13 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        self.stop_run();
+        if self.script.borrow_mut().take().is_some() {
+            self.output.root.set_visible(false);
+            self.output.clear();
+            self.rows.scroller.set_visible(true);
+            self.entry.set_placeholder_text(Some("Search"));
+        }
         self.view.set(view);
         self.footer.set_status("");
         self.chip.set_text(VIEWS[view].title);
@@ -465,7 +600,7 @@ impl Launcher {
             return;
         }
         let text = self.entry.text();
-        if self.view.get() == 0
+        if self.kind() == Kind::Root
             && let Some((view, rest)) = views::split_prefix(&text)
         {
             // Not from inside the field's own signal.
@@ -491,7 +626,8 @@ impl Launcher {
         // Compact: the field alone until something is typed. A shown window
         // does not resize to new content by itself; asking the surface for a
         // new layout does, in place, where hiding and showing it again blinks.
-        let full = !text.is_empty() || view.lists_when_empty;
+        let kind = self.kind();
+        let full = !text.is_empty() || view.lists_when_empty || kind == Kind::Script;
         if self.body.get_visible() != full {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
@@ -501,7 +637,7 @@ impl Launcher {
             }
         }
         let mut searching = false;
-        match view.kind {
+        match kind {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
                 self.rows.set(view_rows(), false);
@@ -563,6 +699,11 @@ impl Launcher {
                 self.files.cancel(generation);
                 self.rows.set(calc_rows(&text, true), false);
             }
+            // Typing in a script's view changes nothing yet.
+            Kind::Script => {
+                self.files.cancel(generation);
+                searching = self.running.borrow().is_some();
+            }
             Kind::Scripts => {
                 self.files.cancel(generation);
                 let scripts = self.scripts.borrow();
@@ -576,7 +717,7 @@ impl Launcher {
         }
         self.loader.set_loading(searching);
         self.settled.set(!searching);
-        self.listed.set(view.kind);
+        self.listed.set(kind);
     }
 
     /// Lists root's apps (and calculator) of the newest query.
@@ -712,7 +853,7 @@ impl Launcher {
         self.loader.set_loading(false);
         self.stop_root_wait();
         self.settled.set(true);
-        let kind = VIEWS[self.view.get()].kind;
+        let kind = self.kind();
         let limit = if kind == Kind::Root {
             ROOT_FILES
         } else {
@@ -825,7 +966,7 @@ impl Launcher {
     }
 
     fn schedule_preview(self: &Rc<Self>) {
-        if VIEWS[self.view.get()].kind != Kind::Clipboard {
+        if self.kind() != Kind::Clipboard {
             return;
         }
         if let Some(source) = self.preview_wait.borrow_mut().take() {
@@ -860,7 +1001,7 @@ impl Launcher {
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-        let clipboard = VIEWS[self.view.get()].kind == Kind::Clipboard;
+        let clipboard = self.kind() == Kind::Clipboard;
         let at_end = self.entry.position() as usize >= self.entry.text().chars().count();
         if key == gdk::Key::Escape {
             self.hide();
@@ -870,6 +1011,10 @@ impl Launcher {
             || ctrl && (key == gdk::Key::k || !clipboard && key == gdk::Key::p)
         {
             self.rows.step(-1);
+        } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
+            && self.kind() == Kind::Script
+        {
+            self.copy_output();
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
@@ -885,7 +1030,9 @@ impl Launcher {
             self.edit_clip(|store, entry| store.set_pinned(entry.id, !entry.pinned));
         } else if clipboard && key == gdk::Key::Delete && at_end {
             self.edit_clip(|store, entry| store.delete(entry.id));
-        } else if key == gdk::Key::BackSpace && self.entry.text().is_empty() && self.view.get() != 0
+        } else if key == gdk::Key::BackSpace
+            && self.entry.text().is_empty()
+            && self.kind() != Kind::Root
         {
             self.set_view(0);
             self.refresh();
@@ -947,7 +1094,6 @@ impl Launcher {
                 if let Some(script) = script {
                     self.start_script(&script, Vec::new());
                 }
-                self.hide();
             }
             Action::Nothing => {}
             Action::Clip(id) => {
@@ -965,6 +1111,15 @@ impl Launcher {
                 self.hide();
             }
         }
+    }
+
+    /// Return in a script's view: copies its output.
+    fn copy_output(self: &Rc<Self>) {
+        let text = self.output.text();
+        if let Err(error) = clipboard::copy("text/plain;charset=utf-8", text.as_bytes()) {
+            eprintln!("rn: {error}");
+        }
+        self.hide();
     }
 
     /// Ctrl+Shift+C on a file: copies its path.
@@ -1012,8 +1167,11 @@ impl Launcher {
     /// The keys for the selected row, in the footer.
     fn show_hints(&self) {
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
-        let mut hints = action.map_or(Vec::new(), |a| hints(&a));
-        if VIEWS[self.view.get()].kind == Kind::Clipboard {
+        let mut hints = match self.kind() {
+            Kind::Script => vec![hint("Copy output", &["↵"])],
+            _ => action.map_or(Vec::new(), |a| hints(&a)),
+        };
+        if self.kind() == Kind::Clipboard {
             const KEYS: &[&str] = &["Ctrl", "Shift", "P"];
             match self.clip_state() {
                 ClipState::Recording => hints.push(hint("Pause", KEYS)),
@@ -1049,6 +1207,13 @@ impl Launcher {
     pub fn rows(&self) -> Vec<[String; 3]> {
         if !self.window.is_visible() {
             return Vec::new();
+        }
+        if self.kind() == Kind::Script {
+            let text = self.output.text();
+            return text
+                .lines()
+                .map(|l| [l.into(), String::new(), String::new()])
+                .collect();
         }
         let mut rows = self.rows.texts();
         if let Some(row) = self.rows.selected().and_then(|i| rows.get_mut(i)) {

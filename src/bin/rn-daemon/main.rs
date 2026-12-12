@@ -7,6 +7,7 @@ mod daemon;
 mod footer;
 mod loader;
 mod mem;
+mod output;
 mod preview;
 mod rows;
 mod search;

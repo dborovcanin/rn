@@ -14,6 +14,8 @@ pub enum Kind {
     /// The calculator and conversions alone.
     Calc,
     Scripts,
+    /// A script's own view; not in `VIEWS`, opened by running the script.
+    Script,
 }
 
 pub struct View {

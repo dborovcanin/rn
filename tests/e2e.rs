@@ -375,3 +375,65 @@ fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
         ["Quiet hours"]
     );
 }
+
+#[test]
+fn output_scripts_stream_into_their_view_and_stop_on_hide() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "hello",
+        "#!/bin/sh\n# @title Hello\n# @mode output\necho one; echo two\n",
+    );
+    add_script(
+        &session,
+        "broken",
+        "#!/bin/sh\n# @mode output\necho partial; echo 'no such thing' >&2; exit 3\n",
+    );
+    add_script(
+        &session,
+        "slow",
+        "#!/bin/sh\n# @mode output\necho started; sleep 1; touch \"$HOME/late\"\n",
+    );
+    let status = || {
+        session
+            .rn(&["footer"])
+            .0
+            .split('\t')
+            .nth(1)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    session.rn(&["run", "hello"]);
+    assert_eq!(
+        session.wait_titles("hello", |t| t.len() == 2),
+        ["one", "two"]
+    );
+    for _ in 0..100 {
+        if status() == "Done" {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(status(), "Done");
+    assert!(session.rn(&["footer"]).0.contains("Copy output ↵"));
+    // Its key again hides it.
+    session.rn(&["run", "hello"]);
+    assert!(session.rows().is_empty());
+
+    session.rn(&["run", "broken"]);
+    let lines = session.wait_titles("broken", |t| t.len() == 2);
+    assert_eq!(lines, ["partial", "no such thing"]);
+    assert_eq!(status(), "Exit code 3");
+
+    // Hiding stops a run, and what it started.
+    session.rn(&["run", "slow"]);
+    session.wait_titles("slow", |t| t == ["started"]);
+    session.rn(&["toggle", "root"]);
+    assert!(session.rows().is_empty(), "root, not the script");
+    assert!(!session.rn(&["footer"]).0.trim().is_empty(), "still shown");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!session.path("home").join("late").exists());
+}
