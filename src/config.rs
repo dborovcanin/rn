@@ -11,6 +11,67 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub footer: Footer,
     pub window: Window,
+    pub web: Web,
+}
+
+/// Web search: `<prefix>: query` opens an engine's search page, `web:` the
+/// default engine's.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Web {
+    /// The `id` of the engine `web:` opens.
+    pub default: String,
+    pub engines: Vec<Engine>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Engine {
+    pub id: String,
+    pub name: String,
+    /// The search page, with `{query}` where the query goes.
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+}
+
+impl Default for Web {
+    fn default() -> Self {
+        let engine = |id: &str, prefix: Option<&str>, name: &str, url: &str| Engine {
+            id: id.into(),
+            name: name.into(),
+            url: url.into(),
+            prefix: prefix.map(String::from),
+        };
+        Self {
+            default: "ddg".into(),
+            engines: vec![
+                engine(
+                    "ddg",
+                    None,
+                    "DuckDuckGo",
+                    "https://duckduckgo.com/?q={query}",
+                ),
+                engine(
+                    "gh",
+                    Some("gh"),
+                    "GitHub",
+                    "https://github.com/search?q={query}&type=repositories",
+                ),
+                engine(
+                    "aw",
+                    Some("aw"),
+                    "Arch Wiki",
+                    "https://wiki.archlinux.org/index.php?search={query}",
+                ),
+                engine(
+                    "rs",
+                    Some("rs"),
+                    "docs.rs",
+                    "https://docs.rs/releases/search?query={query}",
+                ),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -166,16 +166,40 @@ fn index() -> ExitCode {
     }
 }
 
-/// `rn check`: the views and scripts with their prefixes, and what is wrong
-/// with them; fails when anything is.
+/// `rn check`: the views, web search engines and scripts with their
+/// prefixes, and what is wrong with them; fails when anything is.
 fn check() -> ExitCode {
     println!("views");
     for view in views::VIEWS {
         let prefix = view.typed_prefix().unwrap_or_default();
         println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
     }
+    let web = rn::config::load().web;
+    let (prefixes, mut warnings) = rn::web::prefixes(&web);
+    println!("web search");
+    for (prefix, i) in &prefixes {
+        let engine = &web.engines[*i];
+        println!(
+            "  {:<12} {:<6} {}",
+            engine.id,
+            format!("{prefix}:"),
+            engine.url
+        );
+    }
     let dir = rn::scripts::dir();
-    let scripts = rn::scripts::Scripts::scan(&dir);
+    let mut scripts = rn::scripts::Scripts::scan(&dir);
+    warnings.append(&mut scripts.warnings);
+    for script in &scripts.list {
+        if let Some((prefix, i)) = prefixes
+            .iter()
+            .find(|(p, _)| Some(p) == script.prefix.as_ref())
+        {
+            warnings.push(format!(
+                "{}: prefix {prefix}: belongs to the web search {}; the script is not reached by it",
+                script.name, web.engines[*i].name
+            ));
+        }
+    }
     println!("scripts in {}", rn::dirs::tilde(&dir.to_string_lossy()));
     for script in &scripts.list {
         let prefix = script.typed_prefix().unwrap_or_default();
@@ -189,11 +213,11 @@ fn check() -> ExitCode {
             script.name, script.name
         );
     }
-    if scripts.warnings.is_empty() {
+    if warnings.is_empty() {
         return ExitCode::SUCCESS;
     }
     println!("warnings");
-    for warning in &scripts.warnings {
+    for warning in &warnings {
         println!("  {warning}");
     }
     ExitCode::FAILURE

@@ -735,3 +735,50 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
     session.rn(&["toggle"]);
     session.wait_titles("used first", |t| t.first().is_some_and(|t| t == "Zz tool"));
 }
+
+/// A stand-in for `xdg-open` that writes what it was given to `~/opened`.
+fn fake_xdg_open(session: &mut Session) {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = session.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("xdg-open");
+    std::fs::write(&path, "#!/bin/sh\necho \"$@\" > \"$HOME/opened\"\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    session.set_env("PATH", &search);
+}
+
+#[test]
+fn web_prefixes_open_an_engines_search_page() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_xdg_open(&mut session);
+    session.rn(&["toggle"]);
+    session.rn(&["type", "gh: rn launcher"]);
+    session.wait_titles("gh", |t| t == ["Search GitHub for “rn launcher”"]);
+    assert_eq!(
+        session.rows()[0][1],
+        "https://github.com/search?q=rn%20launcher&type=repositories"
+    );
+    assert!(session.rn(&["footer"]).0.contains("Open in browser"));
+    session.rn(&["press", "Return"]);
+    assert_eq!(
+        wait_file(&session, "opened"),
+        "https://github.com/search?q=rn%20launcher&type=repositories\n"
+    );
+
+    // web: is the default engine; : lists the engines.
+    session.rn(&["toggle"]);
+    session.rn(&["type", "web: sway"]);
+    session.wait_titles("web", |t| t == ["Search DuckDuckGo for “sway”"]);
+    session.rn(&["press", "Escape"]);
+    session.rn(&["toggle"]);
+    session.rn(&["type", ":"]);
+    let rows = session.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "Arch Wiki" && r[1].starts_with("aw:")),
+        "{rows:?}"
+    );
+}

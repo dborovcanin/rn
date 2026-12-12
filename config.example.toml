@@ -39,3 +39,34 @@ compact = true
 # The loading bar under the search field, and GTK's own animations. false: the
 # bar is a still line.
 animations = true
+
+[web]
+# Web search: "<prefix>: query" in the window opens an engine's search page,
+# "web: query" the default engine's. `rn check` lists the prefixes.
+# The id of the engine web: opens.
+default = "ddg"
+
+# Each engine: url has {query} where the query goes; prefix is optional.
+# Listing any engine here replaces this whole list.
+[[web.engines]]
+id = "ddg"
+name = "DuckDuckGo"
+url = "https://duckduckgo.com/?q={query}"
+
+[[web.engines]]
+id = "gh"
+name = "GitHub"
+url = "https://github.com/search?q={query}&type=repositories"
+prefix = "gh"
+
+[[web.engines]]
+id = "aw"
+name = "Arch Wiki"
+url = "https://wiki.archlinux.org/index.php?search={query}"
+prefix = "aw"
+
+[[web.engines]]
+id = "rs"
+name = "docs.rs"
+url = "https://docs.rs/releases/search?query={query}"
+prefix = "rs"

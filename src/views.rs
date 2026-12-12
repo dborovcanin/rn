@@ -16,6 +16,8 @@ pub enum Kind {
     Scripts,
     /// A script's own view; not in `VIEWS`, opened by running the script.
     Script,
+    /// A web search engine's view; not in `VIEWS`, opened by its prefix.
+    Web,
 }
 
 pub struct View {

@@ -16,6 +16,7 @@ use gtk4::{self as gtk, gdk, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
+use rn::config::Engine;
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
@@ -128,6 +129,11 @@ pub struct Launcher {
     scripts_stamp: Cell<u64>,
     /// The script whose view is shown, over `view`.
     script: RefCell<Option<Script>>,
+    /// `[web]`'s engines, and the prefixes that open them.
+    engines: RefCell<Vec<Engine>>,
+    engine_prefixes: RefCell<Vec<(String, usize)>>,
+    /// The web search engine whose view is shown, over `view`.
+    engine: Cell<Option<usize>>,
     running: RefCell<Option<Running>>,
     /// Counts runs; events of an older one are dropped.
     run_generation: Cell<u64>,
@@ -250,6 +256,9 @@ impl Launcher {
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
             script: RefCell::default(),
+            engines: RefCell::default(),
+            engine_prefixes: RefCell::default(),
+            engine: Cell::new(None),
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: Cell::new(false),
@@ -269,6 +278,7 @@ impl Launcher {
             background: RefCell::default(),
         });
         launcher.connect();
+        launcher.set_engines(config.web);
         launcher.reload_scripts_if_changed();
         launcher.run_due_scripts();
         let me = launcher.me.clone();
@@ -360,10 +370,67 @@ impl Launcher {
     pub fn reload(&self) {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &self.loader);
+        self.set_engines(config.web);
         self.reload_scripts_if_changed();
         if self.compact.replace(config.window.compact) != config.window.compact {
             self.refresh();
         }
+    }
+
+    /// Takes `[web]`'s engines; a view showing one goes back to root.
+    fn set_engines(&self, web: rn::config::Web) {
+        let (prefixes, warnings) = rn::web::prefixes(&web);
+        for warning in &warnings {
+            eprintln!("rn: {warning}");
+        }
+        if self.engine.get().is_some() {
+            self.set_view(0);
+        }
+        *self.engine_prefixes.borrow_mut() = prefixes;
+        *self.engines.borrow_mut() = web.engines;
+    }
+
+    /// Shows web search engine `i`'s view with `query` typed.
+    fn open_engine_view(&self, i: usize, query: &str) {
+        self.set_view(0);
+        self.set_query(query);
+        self.chip
+            .set_text(self.engines.borrow().get(i).map_or("", |e| e.name.as_str()));
+        self.chip.set_visible(true);
+        self.engine.set(Some(i));
+        self.entry.set_position(-1);
+        self.refresh();
+        self.show_hints();
+    }
+
+    /// The one row of an engine's view: open its search page for `query`.
+    fn engine_rows(&self, i: usize, query: &str) -> Vec<Row> {
+        let engines = self.engines.borrow();
+        let Some(engine) = engines.get(i) else {
+            return Vec::new();
+        };
+        let query = query.trim();
+        let url = rn::web::url(engine, query);
+        vec![Row {
+            title: if query.is_empty() {
+                format!("Search {}", engine.name)
+            } else {
+                format!("Search {} for “{query}”", engine.name)
+            },
+            subtitle: if query.is_empty() {
+                "Type what to search for".into()
+            } else {
+                url.clone()
+            },
+            icon: Icon::Name("web-browser".into()),
+            accessory: String::new(),
+            action: if query.is_empty() {
+                Action::Nothing
+            } else {
+                Action::OpenUrl(url)
+            },
+            card: None,
+        }]
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -403,6 +470,8 @@ impl Launcher {
     fn kind(&self) -> Kind {
         if self.script.borrow().is_some() {
             Kind::Script
+        } else if self.engine.get().is_some() {
+            Kind::Web
         } else {
             VIEWS[self.view.get()].kind
         }
@@ -800,7 +869,7 @@ impl Launcher {
 
     /// Shows `view`, or hides the window when it shows that view already.
     pub fn toggle(self: &Rc<Self>, view: usize) {
-        let on_view = self.view.get() == view && self.script.borrow().is_none();
+        let on_view = self.view.get() == view && self.kind() == VIEWS[view].kind;
         if self.window.is_visible() && on_view {
             self.hide();
         } else {
@@ -824,8 +893,8 @@ impl Launcher {
                 _ => false,
             };
         let unsettled = !shown && !self.settled.get();
-        let script = self.script.borrow().is_some();
-        if stale || unsettled || script || view != self.view.get() || self.entry.text() != query {
+        let overlay = self.kind() != VIEWS[self.view.get()].kind;
+        if stale || unsettled || overlay || view != self.view.get() || self.entry.text() != query {
             self.set_view(view);
             self.set_query(query);
             self.refresh();
@@ -866,6 +935,7 @@ impl Launcher {
     fn set_view(&self, view: usize) {
         self.answer_dmenu(None);
         self.stop_run();
+        self.engine.set(None);
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
             self.script_rows.borrow_mut().clear();
@@ -921,6 +991,16 @@ impl Launcher {
             });
             return;
         }
+        let engine = match self.kind() {
+            Kind::Root => rn::web::split_prefix(&self.engine_prefixes.borrow(), &text)
+                .map(|(i, rest)| (i, rest.to_string())),
+            _ => None,
+        };
+        if let Some((i, rest)) = engine {
+            let this = self.clone();
+            glib::idle_add_local_once(move || this.open_engine_view(i, &rest));
+            return;
+        }
         let script = match self.kind() {
             Kind::Root => self
                 .scripts
@@ -953,7 +1033,7 @@ impl Launcher {
         let kind = self.kind();
         let full = !text.is_empty()
             || view.lists_when_empty
-            || kind == Kind::Script
+            || matches!(kind, Kind::Script | Kind::Web)
             || kind == Kind::Root && !self.compact.get();
         if self.body.get_visible() != full {
             self.body.set_visible(full);
@@ -967,7 +1047,17 @@ impl Launcher {
         match kind {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
-                self.rows.set(view_rows(&self.scripts.borrow()), false);
+                let rows = view_rows(
+                    &self.scripts.borrow(),
+                    &self.engines.borrow(),
+                    &self.engine_prefixes.borrow(),
+                );
+                self.rows.set(rows, false);
+            }
+            Kind::Web => {
+                self.files.cancel(generation);
+                let i = self.engine.get().unwrap_or_default();
+                self.rows.set(self.engine_rows(i, &text), false);
             }
             Kind::Root if text.is_empty() => {
                 self.files.cancel(generation);
@@ -1509,6 +1599,13 @@ impl Launcher {
                 }
             }
             Action::Select(value) => self.select(value),
+            Action::OpenUrl(url) => {
+                if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
+                    eprintln!("rn: cannot open {url}: {error}");
+                }
+                self.hide();
+            }
+            Action::OpenEngine(i) => self.open_engine_view(i, ""),
             Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
@@ -1737,7 +1834,10 @@ fn hints(action: &Action) -> Vec<Hint> {
     const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
     match action {
         Action::Launch(_) => vec![hint("Open application", RETURN)],
-        Action::OpenView(_) | Action::OpenScript(_) => vec![hint("Open view", RETURN)],
+        Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => {
+            vec![hint("Open view", RETURN)]
+        }
+        Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
         Action::OpenPath(_) => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
@@ -1783,8 +1883,8 @@ fn script_row(script: &Script, root: bool) -> Row {
     }
 }
 
-/// Every view and script with a prefix, for `:`.
-fn view_rows(scripts: &Scripts) -> Vec<Row> {
+/// Every view, web search engine and script with a prefix, for `:`.
+fn view_rows(scripts: &Scripts, engines: &[Engine], prefixes: &[(String, usize)]) -> Vec<Row> {
     let views = VIEWS.iter().enumerate().filter_map(|(i, view)| {
         Some(Row {
             title: view.title.into(),
@@ -1804,7 +1904,15 @@ fn view_rows(scripts: &Scripts) -> Vec<Row> {
             ..script_row(script, false)
         })
     });
-    views.chain(scripts).collect()
+    let engines = prefixes.iter().map(|(prefix, i)| Row {
+        title: engines[*i].name.clone(),
+        subtitle: format!("{prefix}:   web search"),
+        icon: Icon::Name("web-browser".into()),
+        accessory: "Web".into(),
+        action: Action::OpenEngine(*i),
+        card: None,
+    });
+    views.chain(engines).chain(scripts).collect()
 }
 
 /// What a run of `script` with `args` and `query` is given: `args`, or

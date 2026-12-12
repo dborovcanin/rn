@@ -42,6 +42,10 @@ pub enum Action {
     OpenScript(String),
     /// `script select <value>` for the script whose view is shown.
     Select(String),
+    /// Opens a web page in the browser.
+    OpenUrl(String),
+    /// Shows the view of web search engine `i`.
+    OpenEngine(usize),
     /// Shown only, as a calculator error.
     Nothing,
 }

@@ -16,3 +16,4 @@ pub mod rank;
 pub mod scripts;
 pub mod theme;
 pub mod views;
+pub mod web;

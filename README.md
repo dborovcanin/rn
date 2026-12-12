@@ -89,9 +89,12 @@ bindsym $mod+c exec rn toggle clipboard
 | `f:` | Files | files and directories |
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
-| `:` | | the views |
+| `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
+| `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
+| `:` | | the views, web search engines and scripts with a prefix |
 
 Type a prefix in root to switch, Backspace on an empty field to go back.
+The engines and their prefixes are `[web]` in the config.
 
 ### Keys
 
