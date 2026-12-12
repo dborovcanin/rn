@@ -196,7 +196,7 @@ pub struct Launcher {
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
     /// The client of an open `rn dmenu`, waiting for the pick.
-    dmenu: RefCell<Option<std::os::unix::net::UnixStream>>,
+    dmenu: RefCell<Option<async_channel::Sender<Option<String>>>>,
     /// When each `@every` script last started, by name.
     every_ran: RefCell<std::collections::HashMap<String, std::time::Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
@@ -1414,7 +1414,7 @@ impl Launcher {
         lines: &[String],
         title: &str,
         placeholder: &str,
-        client: std::os::unix::net::UnixStream,
+        client: async_channel::Sender<Option<String>>,
     ) {
         self.reload_scripts_if_changed();
         self.enter_script_view(&Script::dmenu(title), "");
@@ -1430,11 +1430,8 @@ impl Launcher {
 
     /// Tells an open `rn dmenu` what was picked, `None` for nothing.
     fn answer_dmenu(&self, picked: Option<String>) {
-        use std::io::Write;
-        if let Some(mut client) = self.dmenu.borrow_mut().take() {
-            let reply = serde_json::to_string(&picked).unwrap_or_default();
-            client.set_write_timeout(Some(Duration::from_secs(1))).ok();
-            let _ = client.write_all(format!("{reply}\n").as_bytes());
+        if let Some(client) = self.dmenu.borrow_mut().take() {
+            let _ = client.try_send(picked);
         }
     }
 

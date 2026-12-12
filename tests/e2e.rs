@@ -5,8 +5,38 @@
 mod common;
 
 use common::Session;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::process::Stdio;
 use std::time::Duration;
+
+#[test]
+fn a_partial_daemon_request_does_not_delay_another_client() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "apps"]);
+    let path = session.path("runtime/rn.sock");
+    let mut partial = UnixStream::connect(&path).unwrap();
+    partial.write_all(br#"{"cmd":"foot"#).unwrap();
+
+    let mut next = UnixStream::connect(&path).unwrap();
+    next.set_read_timeout(Some(Duration::from_millis(750)))
+        .unwrap();
+    next.write_all(b"{\"cmd\":\"mem\"}\n").unwrap();
+    let mut reply = String::new();
+    BufReader::new(next).read_line(&mut reply).unwrap();
+    assert!(reply.starts_with("pss "), "{reply:?}");
+
+    partial.write_all(b"er\"}\n").unwrap();
+    partial
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    reply.clear();
+    BufReader::new(partial).read_line(&mut reply).unwrap();
+    assert!(reply.ends_with('\n'));
+    assert!(reply.contains('\t'), "{reply:?}");
+}
 
 /// Writes `files` under the session's home and starts the daemon, which
 /// indexes them; returns once the index exists.

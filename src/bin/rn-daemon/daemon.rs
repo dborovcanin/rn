@@ -2,10 +2,10 @@
 //! and hides it.
 
 use crate::{background::Background, mem, ui};
-use gtk4::glib;
+use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
-use std::io::{BufRead, BufReader, Write};
+use std::cell::Cell;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
@@ -14,6 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 static RENDERER_CHOSEN: AtomicBool = AtomicBool::new(false);
+const IO_TIMEOUT: Duration = Duration::from_secs(1);
+const MAX_CLIENTS: usize = 32;
+const ACCEPT_BATCH: usize = 16;
 
 /// Whether the daemon set `GSK_RENDERER` itself, so launched apps get the
 /// environment it was started with.
@@ -60,9 +63,25 @@ pub fn run() -> ExitCode {
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
     let quit = main_loop.clone();
+    let clients = Rc::new(Cell::new(0));
     glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
-        while let Ok((stream, _)) = listener.accept() {
-            serve(&launcher, stream, &quit);
+        for _ in 0..ACCEPT_BATCH {
+            let Ok((stream, _)) = listener.accept() else {
+                break;
+            };
+            if clients.get() >= MAX_CLIENTS {
+                continue;
+            }
+            let Ok(socket) = gio::Socket::from_fd(stream.into()) else {
+                continue;
+            };
+            let connection = socket.connection_factory_create_connection();
+            let (launcher, quit, clients) = (launcher.clone(), quit.clone(), clients.clone());
+            clients.set(clients.get() + 1);
+            glib::spawn_future_local(async move {
+                serve(&launcher, connection, &quit).await;
+                clients.set(clients.get() - 1);
+            });
         }
         glib::ControlFlow::Continue
     });
@@ -84,15 +103,45 @@ fn choose_renderer() {
     RENDERER_CHOSEN.store(true, Ordering::Relaxed);
 }
 
-/// Answers one client: its request line, then one reply line.
-fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::MainLoop) {
-    stream.set_nonblocking(false).ok();
-    stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
-    let mut line = String::new();
-    if BufReader::new(&stream).read_line(&mut line).is_err() {
-        return;
+async fn read_request(input: gio::InputStream) -> Result<Vec<u8>, String> {
+    let mut line = Vec::new();
+    loop {
+        let chunk = input
+            .read_bytes_future(16 << 10, glib::Priority::DEFAULT)
+            .await
+            .map_err(|error| error.to_string())?;
+        let end = memchr::memchr(b'\n', &chunk);
+        let len = end.map_or(chunk.len(), |i| i + 1);
+        if line.len() + len > ipc::MAX_REQUEST_BYTES {
+            return Err("request is larger than 16 MiB".into());
+        }
+        line.extend_from_slice(&chunk[..len]);
+        if end.is_some() || chunk.is_empty() {
+            return Ok(line);
+        }
     }
-    let reply = match serde_json::from_str::<Request>(&line) {
+}
+
+/// Answers one client asynchronously on the main context. A menu waits
+/// for the user before its reply starts.
+async fn serve(
+    launcher: &Rc<ui::Launcher>,
+    connection: gio::SocketConnection,
+    main_loop: &glib::MainLoop,
+) {
+    let request = match glib::future_with_timeout(
+        IO_TIMEOUT,
+        read_request(connection.input_stream()),
+    )
+    .await
+    {
+        Ok(Ok(line)) if line.is_empty() => return,
+        Ok(Ok(line)) => serde_json::from_slice::<Request>(&line).map_err(|e| e.to_string()),
+        Ok(Err(error)) => Err(error),
+        Err(_) => return,
+    };
+    let quit = matches!(request, Ok(Request::Quit));
+    let reply = match request {
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
         Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
@@ -101,7 +150,13 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
             rows,
             title,
             placeholder,
-        }) => return launcher.dmenu(&rows, &title, &placeholder, stream),
+        }) => {
+            let (send, receive) = async_channel::bounded(1);
+            launcher.dmenu(&rows, &title, &placeholder, send);
+            drop(rows);
+            let picked = receive.recv().await.ok().flatten();
+            serde_json::to_string(&picked).unwrap_or_default()
+        }
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }
@@ -118,13 +173,18 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         Ok(Request::Footer) => launcher.footer().join("\t"),
         Ok(Request::Press { key }) => launcher.press(&key),
         Ok(Request::Type { text }) => launcher.type_text(&text),
-        Ok(Request::Quit) => {
-            main_loop.quit();
-            String::new()
-        }
+        Ok(Request::Quit) => String::new(),
         Err(error) => format!("error: {error}"),
     };
-    let _ = stream.write_all(format!("{reply}\n").as_bytes());
+    let output = connection.output_stream();
+    let _ = glib::future_with_timeout(
+        IO_TIMEOUT,
+        output.write_all_future(format!("{reply}\n"), glib::Priority::DEFAULT),
+    )
+    .await;
+    if quit {
+        main_loop.quit();
+    }
 }
 
 fn with_view(name: &str, show: impl FnOnce(usize)) -> String {

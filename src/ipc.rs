@@ -8,6 +8,10 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Maximum bytes in a daemon request, including the newline. Allows large
+/// dmenu lists while bounding the daemon's receive buffer.
+pub const MAX_REQUEST_BYTES: usize = 16 << 20;
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -113,6 +117,9 @@ fn exchange(mut stream: UnixStream, request: &Request) -> Result<String, String>
     stream.set_read_timeout(wait).ok();
     let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
     line.push('\n');
+    if line.len() > MAX_REQUEST_BYTES {
+        return Err("request is larger than 16 MiB".into());
+    }
     stream
         .write_all(line.as_bytes())
         .map_err(|e| e.to_string())?;
