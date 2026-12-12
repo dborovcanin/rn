@@ -273,7 +273,8 @@ warns about a prefix taken twice.
 `rn dmenu` is a `list` script fed from stdin: it prints the picked row's
 value and exits 0, or exits 1 on Escape. With nothing matching, Return
 prints what was typed. `-p` sets the field's placeholder, `-n` the label
-beside it, as in `vicinae dmenu`.
+beside it, as in `vicinae dmenu`. A menu accepts up to 100,000 rows within
+the daemon's 16 MiB limit on the encoded request.
 
 ### Config
 

@@ -148,15 +148,30 @@ fn large_dmenu_releases_memory_after_close() {
         .command(common::RN)
         .arg("dmenu")
         .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     menu.stdin.take().unwrap().write_all(&input).unwrap();
     session.wait_titles("large dmenu", |rows| rows.len() == 2000);
     let ready = start.elapsed();
+    // Allow GTK to lay out the initial list before timing a warm query.
+    std::thread::sleep(Duration::from_millis(400));
     let (_, query) = session.rn(&["type", "example"]);
     let shown = session.mem();
-    session.rn(&["press", "Escape"]);
-    assert!(!menu.wait().unwrap().success());
+    session.rn(&["type", "item 099999"]);
+    session.rn(&["press", "Return"]);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while menu.try_wait().unwrap().is_none() {
+        if Instant::now() >= deadline {
+            let _ = menu.kill();
+            let _ = menu.wait();
+            panic!("dmenu did not finish the pending pick");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let picked = menu.wait_with_output().unwrap();
+    assert!(picked.status.success());
+    assert_eq!(picked.stdout, b"item 099999 example menu row\n");
     std::thread::sleep(Duration::from_millis(500));
     let hidden = session.mem();
     eprintln!(

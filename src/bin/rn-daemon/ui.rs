@@ -29,6 +29,7 @@ use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FRO
 use rn::weather::{self, Forecast, Place};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 const WIDTH: i32 = 960;
@@ -92,6 +93,11 @@ fn apply_theme(css: &gtk::CssProvider) {
 struct Clip {
     store: Option<Store>,
     entries: Vec<Entry>,
+}
+
+struct Menu {
+    client: async_channel::Sender<Option<String>>,
+    rows: Arc<[ScriptRow]>,
 }
 
 pub struct Launcher {
@@ -187,8 +193,11 @@ pub struct Launcher {
     rows_fresh: Cell<bool>,
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
-    /// The client of an open `rn dmenu`, waiting for the pick.
-    dmenu: RefCell<Option<async_channel::Sender<Option<String>>>>,
+    dmenu: RefCell<Option<Menu>>,
+    menu_pending: RefCell<Option<(u64, String)>>,
+    menu_running: Cell<bool>,
+    menu_searching: Cell<bool>,
+    menu_pick_pending: Cell<bool>,
     /// When each `@every` script last started, by name.
     every_ran: RefCell<std::collections::HashMap<String, std::time::Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
@@ -349,6 +358,10 @@ impl Launcher {
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
             dmenu: RefCell::default(),
+            menu_pending: RefCell::default(),
+            menu_running: Cell::new(false),
+            menu_searching: Cell::new(false),
+            menu_pick_pending: Cell::new(false),
             every_ran: RefCell::default(),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
@@ -1367,7 +1380,11 @@ impl Launcher {
         let Some(script) = script.as_ref() else {
             return Vec::new();
         };
-        let rows = self.script_rows.borrow();
+        let menu = self.dmenu.borrow();
+        let script_rows = self.script_rows.borrow();
+        let rows = menu
+            .as_ref()
+            .map_or(script_rows.as_slice(), |menu| menu.rows.as_ref());
         if query.trim().is_empty() {
             return rows
                 .iter()
@@ -1375,12 +1392,68 @@ impl Launcher {
                 .map(|row| list_row(script, row))
                 .collect();
         }
-        let found = self.ranker.borrow_mut().rank(&rows, query, SCRIPT_ROWS);
+        let found = self.ranker.borrow_mut().rank(rows, query, SCRIPT_ROWS);
         found
             .into_iter()
             .take(SCRIPT_ROWS)
             .map(|i| list_row(script, &rows[i]))
             .collect()
+    }
+
+    fn search_large_menu(&self, generation: u64, query: &str) -> bool {
+        let large = self
+            .dmenu
+            .borrow()
+            .as_ref()
+            .is_some_and(|menu| menu.rows.len() > SCRIPT_ROWS);
+        if !large || query.trim().is_empty() {
+            return false;
+        }
+        self.menu_searching.set(true);
+        self.menu_pending.replace(Some((generation, query.into())));
+        self.run_pending_menu_search();
+        true
+    }
+
+    fn run_pending_menu_search(&self) {
+        if self.menu_running.get() {
+            return;
+        }
+        let Some((generation, query)) = self.menu_pending.borrow_mut().take() else {
+            return;
+        };
+        let Some(rows) = self.dmenu.borrow().as_ref().map(|menu| menu.rows.clone()) else {
+            return;
+        };
+        self.menu_running.set(true);
+        self.in_background(
+            move || {
+                let found = Ranker::default().rank(&rows, &query, SCRIPT_ROWS);
+                (rows, found)
+            },
+            move |this, (rows, found)| {
+                this.menu_running.set(false);
+                if this.generation.get() == generation {
+                    this.menu_searching.set(false);
+                    this.loader.set_loading(false);
+                    this.settled.set(true);
+                    if let Some(script) = this.script.borrow().as_ref() {
+                        let result = found.into_iter().map(|i| list_row(script, &rows[i]));
+                        this.rows.set(result.collect(), false);
+                    }
+                    if this.menu_pick_pending.replace(false)
+                        && let Some(this) = this.me.upgrade()
+                    {
+                        if let Some(i) = this.rows.selected() {
+                            this.activate(i, false);
+                        } else {
+                            this.hide_with_pick(Some(this.entry.text().into()));
+                        }
+                    }
+                }
+                this.run_pending_menu_search();
+            },
+        );
     }
 
     /// Runs a live script for `query`, or a list script again, once typing
@@ -1424,8 +1497,8 @@ impl Launcher {
         if !placeholder.is_empty() {
             self.entry.set_placeholder_text(Some(placeholder));
         }
-        *self.script_rows.borrow_mut() = lines.iter().map(|l| ScriptRow::parse(l)).collect();
-        *self.dmenu.borrow_mut() = Some(client);
+        let rows = lines.iter().map(|l| ScriptRow::parse(l)).collect();
+        self.dmenu.replace(Some(Menu { client, rows }));
         self.refresh();
         self.show_hints();
         self.present();
@@ -1433,8 +1506,8 @@ impl Launcher {
 
     /// Tells an open `rn dmenu` what was picked, `None` for nothing.
     fn answer_dmenu(&self, picked: Option<String>) -> bool {
-        if let Some(client) = self.dmenu.borrow_mut().take() {
-            let _ = client.try_send(picked);
+        if let Some(menu) = self.dmenu.borrow_mut().take() {
+            let _ = menu.client.try_send(picked);
             true
         } else {
             false
@@ -1736,6 +1809,9 @@ impl Launcher {
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
         let generation = self.next_generation();
+        self.menu_pending.borrow_mut().take();
+        self.menu_searching.set(false);
+        self.menu_pick_pending.set(false);
         self.calc_pending.borrow_mut().take();
         self.calculating.set(false);
         self.root_files_pending.set(false);
@@ -1872,13 +1948,16 @@ impl Launcher {
                 let script = self.script.borrow().clone().expect("a script's view");
                 match script.mode {
                     _ if self.output.root.get_visible() => {}
+                    Mode::List if self.search_large_menu(generation, &text) => {}
                     Mode::List => self.rows.set(self.list_rows(&text), false),
                     Mode::Live => self.schedule_run(script, text),
                     Mode::Silent | Mode::Output => {
                         self.rows.set(vec![script_row(&script, false)], false);
                     }
                 }
-                searching = self.running.borrow().is_some() || self.live_wait.borrow().is_some();
+                searching = self.running.borrow().is_some()
+                    || self.live_wait.borrow().is_some()
+                    || self.menu_searching.get();
             }
             Kind::Scripts => {
                 self.files.cancel(generation);
@@ -2276,7 +2355,9 @@ impl Launcher {
         {
             self.open_terminal(&path);
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
-            if let Some(i) = self.rows.selected() {
+            if self.menu_searching.get() {
+                self.menu_pick_pending.set(true);
+            } else if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
             } else if self.dmenu.borrow().is_some() {
                 // Nothing to pick: what was typed, as `vicinae dmenu` does.
@@ -2343,6 +2424,9 @@ impl Launcher {
 
     /// Return, or Ctrl+Return (`second`): files open their folder instead.
     fn activate(self: &Rc<Self>, i: usize, second: bool) {
+        if self.menu_searching.get() {
+            return;
+        }
         let Some(action) = self.rows.action(i) else {
             return;
         };
