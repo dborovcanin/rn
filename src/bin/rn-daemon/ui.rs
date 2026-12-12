@@ -55,6 +55,9 @@ const SCRIPT_ROWS: usize = 2000;
 const EVERY_TICK: Duration = Duration::from_secs(60);
 /// A live script runs this long after the last key.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
+/// Root before anything is typed, when not compact: this many of the apps
+/// and scripts used most.
+const ROOT_TOP: usize = 8;
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
@@ -65,14 +68,15 @@ const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
 const PREVIEW_DELAY: Duration = Duration::from_millis(40);
 
 /// Reads `config.toml` for what the window shows: the clock's format and
-/// whether anything moves.
-fn apply_config(footer: &Footer, loader: &Loader) {
+/// whether anything moves. The rest is for the caller.
+fn apply_config(footer: &Footer, loader: &Loader) -> rn::config::Config {
     let config = rn::config::load();
     footer.set_time_format(&config.footer.time_format);
     loader.set_animate(config.window.animations);
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_enable_animations(config.window.animations);
     }
+    config
 }
 
 /// Loads `theme.toml` into `css` and sets its icon theme.
@@ -108,6 +112,8 @@ pub struct Launcher {
     preview_wait: Rc<RefCell<Option<glib::SourceId>>>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
+    /// `[window] compact`: root is the field alone until something is typed.
+    compact: Cell<bool>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
@@ -211,7 +217,7 @@ impl Launcher {
         frame.append(&loader.root);
         frame.append(&body);
         let footer = Footer::new();
-        apply_config(&footer, &loader);
+        let config = apply_config(&footer, &loader);
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         window.set_child(Some(&frame));
@@ -233,6 +239,7 @@ impl Launcher {
             loader,
             preview_wait: Rc::default(),
             view: Cell::new(0),
+            compact: Cell::new(config.window.compact),
             quiet: Cell::new(false),
             generation: Cell::new(0),
             apps: apps::load(),
@@ -351,8 +358,11 @@ impl Launcher {
     /// Reads the theme and the footer's time format again: `rn reload`.
     pub fn reload(&self) {
         apply_theme(&self.css);
-        apply_config(&self.footer, &self.loader);
+        let config = apply_config(&self.footer, &self.loader);
         self.reload_scripts_if_changed();
+        if self.compact.replace(config.window.compact) != config.window.compact {
+            self.refresh();
+        }
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -804,8 +814,14 @@ impl Launcher {
             self.files.reload_if_changed();
             self.reload_scripts_if_changed();
         }
-        // The clipboard changes while hidden; everything else is as left.
-        let stale = !shown && VIEWS[view].kind == Kind::Clipboard;
+        // The clipboard changes while hidden, and so do the uses behind
+        // root's first rows; everything else is as left.
+        let stale = !shown
+            && match VIEWS[view].kind {
+                Kind::Clipboard => true,
+                Kind::Root => query.is_empty() && !self.compact.get(),
+                _ => false,
+            };
         let unsettled = !shown && !self.settled.get();
         let script = self.script.borrow().is_some();
         if stale || unsettled || script || view != self.view.get() || self.entry.text() != query {
@@ -934,7 +950,10 @@ impl Launcher {
         // does not resize to new content by itself; asking the surface for a
         // new layout does, in place, where hiding and showing it again blinks.
         let kind = self.kind();
-        let full = !text.is_empty() || view.lists_when_empty || kind == Kind::Script;
+        let full = !text.is_empty()
+            || view.lists_when_empty
+            || kind == Kind::Script
+            || kind == Kind::Root && !self.compact.get();
         if self.body.get_visible() != full {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
@@ -948,6 +967,15 @@ impl Launcher {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
                 self.rows.set(view_rows(&self.scripts.borrow()), false);
+            }
+            Kind::Root if text.is_empty() => {
+                self.files.cancel(generation);
+                let rows = if self.compact.get() {
+                    Vec::new()
+                } else {
+                    self.top_rows()
+                };
+                self.rows.set(rows, false);
             }
             Kind::Root => {
                 // Calculator; apps, then scripts, whose names match; files;
@@ -1060,6 +1088,41 @@ impl Launcher {
         if let Some(source) = self.root_wait.borrow_mut().take() {
             source.remove();
         }
+    }
+
+    /// Root before anything is typed, when not compact: the apps and
+    /// scripts used most, then apps by name to fill the rows.
+    fn top_rows(&self) -> Vec<Row> {
+        enum Top {
+            App(usize),
+            Script(usize),
+        }
+        let now = clipboard::now();
+        let frecency = self.frecency.borrow();
+        let boost = |key: &str| rank::boost(&frecency.signals(key), Weights::APPS, now);
+        let scripts = self.scripts.borrow();
+        let apps = self
+            .apps
+            .iter()
+            .enumerate()
+            .map(|(i, app)| (boost(&app.key()), Top::App(i)));
+        let used_scripts = scripts
+            .list
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.root)
+            .map(|(i, s)| (boost(&s.key()), Top::Script(i)))
+            .filter(|(b, _)| *b > 0.0);
+        let mut top: Vec<(f64, Top)> = apps.chain(used_scripts).collect();
+        // Stable: unused apps stay in name order.
+        top.sort_by(|a, b| b.0.total_cmp(&a.0));
+        top.truncate(ROOT_TOP);
+        top.into_iter()
+            .map(|(_, top)| match top {
+                Top::App(i) => self.rows_for_apps(vec![i]).remove(0),
+                Top::Script(i) => script_row(&scripts.list[i], true),
+            })
+            .collect()
     }
 
     /// Apps by match and use; by use, then name, when nothing is typed.

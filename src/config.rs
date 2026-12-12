@@ -16,6 +16,9 @@ pub struct Config {
 #[derive(Debug, Deserialize)]
 #[serde(default)]
 pub struct Window {
+    /// Root shows the search field alone until something is typed. Off, it
+    /// opens full, listing the apps and scripts used most.
+    pub compact: bool,
     /// Moving parts: the loading bar, and GTK's own animations. Off, the
     /// loading bar is a still line.
     pub animations: bool,
@@ -23,7 +26,10 @@ pub struct Window {
 
 impl Default for Window {
     fn default() -> Self {
-        Self { animations: true }
+        Self {
+            compact: true,
+            animations: true,
+        }
     }
 }
 

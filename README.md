@@ -119,6 +119,10 @@ rescan_minutes = 30
 enabled = true
 max_entries = 2000         # oldest unpinned entries go past either limit; 0: none
 max_total = "200MB"
+
+[window]
+compact = true             # false: root lists the apps and scripts used most before typing
+animations = true          # the loading bar, and GTK's own; false: a still line
 ```
 
 Data lives in `~/.cache/rn/files.idx` (the index), `~/.local/share/rn/`

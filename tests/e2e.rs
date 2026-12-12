@@ -704,3 +704,33 @@ fn dmenu_prints_the_pick_or_what_was_typed() {
     session.rn(&["press", "Escape"]);
     assert_eq!(picked(second), (false, String::new()));
 }
+
+#[test]
+fn root_lists_what_is_used_most_before_typing_unless_compact() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(&session, "zz-tool", "#!/bin/sh\n# @title Zz tool\n");
+    // Compact, the default: the field alone.
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(session.rows().is_empty());
+    assert!(session.rn(&["mem"]).0.contains("list shown false"));
+
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[window]\ncompact = false\n").unwrap();
+    session.rn(&["reload"]);
+    let titles = session.wait_titles("not compact", |t| !t.is_empty());
+    assert!(titles.len() <= 8, "{titles:?}");
+    assert!(
+        !titles.contains(&"Zz tool".to_string()),
+        "unused: {titles:?}"
+    );
+    assert!(session.rn(&["mem"]).0.contains("list shown true"));
+
+    // Used once, it comes first the next time the window opens.
+    session.rn(&["run", "zz-tool"]);
+    session.rn(&["toggle"]);
+    session.wait_titles("used first", |t| t.first().is_some_and(|t| t == "Zz tool"));
+}
