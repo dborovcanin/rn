@@ -145,6 +145,20 @@ fn shift_return_opens_a_terminal_in_the_folder() {
 }
 
 #[test]
+fn ctrl_w_deletes_the_word_before_the_cursor() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "calc", "2+3 *10"]);
+    session.wait_titles("calc for 2+3 *10", |t| t == ["32"]);
+    session.rn(&["press", "ctrl+w"]);
+    session.wait_titles("calc for 2+3", |t| t == ["5"]);
+    // The spaces before the cursor go with the word before them.
+    session.rn(&["press", "ctrl+w"]);
+    session.wait_titles("calc for nothing", |t| t.is_empty());
+}
+
+#[test]
 fn root_lists_files_after_the_first_apps() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;

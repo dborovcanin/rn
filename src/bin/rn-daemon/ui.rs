@@ -2165,6 +2165,13 @@ impl Launcher {
         }
         if key == gdk::Key::Escape {
             self.hide();
+        } else if ctrl && !shift && (key == gdk::Key::w || key == gdk::Key::W) {
+            // In whichever field has the cursor: search, a script's, the chat's.
+            if let Some(field) = gtk::prelude::GtkWindowExt::focus(&self.window)
+                .and_then(|f| f.downcast::<gtk::Editable>().ok())
+            {
+                delete_word_back(&field);
+            }
         } else if self.kind() == Kind::Ai {
             return self.chat_key(key, ctrl);
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
@@ -2597,6 +2604,21 @@ fn calc_rows(query: &str, eager: bool) -> Vec<Row> {
             }
         })
         .collect()
+}
+
+/// Ctrl+W: deletes the word before the cursor, and the spaces after it, as
+/// a shell does.
+fn delete_word_back(field: &gtk::Editable) {
+    let text: Vec<char> = field.text().chars().collect();
+    let end = (field.position().max(0) as usize).min(text.len());
+    let mut start = end;
+    while start > 0 && text[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    while start > 0 && !text[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    field.delete_text(start as i32, end as i32);
 }
 
 /// What the keys do to a row with `action`: Return first.
