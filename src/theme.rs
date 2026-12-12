@@ -210,7 +210,11 @@ textview, textview text {{ background: transparent; color: inherit; }}
   background: {pill}; border-radius: 4px; padding: 0 6px; margin-left: 3px;
   min-width: 10px;
 }}
-.footer separator.hint-bar {{ background: {line}; min-width: 1px; margin: 2px 10px; }}
+.footer separator.footer-divider {{
+  background: {footer_divider}; border: none; box-shadow: none;
+  min-width: 1px; min-height: 14px;
+}}
+.footer separator.hint-bar {{ margin: 0 10px; }}
 .ask-ai {{ opacity: 0.6; font-size: {small}; margin-right: 4px; }}
 .ask-ai label {{ margin-left: 6px; }}
 .chat button.flat {{ background: transparent; color: inherit; border: none; box-shadow: none; }}
@@ -259,6 +263,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
             pill = fg.alpha(0.10),
             line = fg.alpha(0.12),
             footer = fg.alpha(0.03),
+            footer_divider = fg.alpha(0.50),
         )
     }
 }

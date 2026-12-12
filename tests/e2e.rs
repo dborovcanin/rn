@@ -390,6 +390,19 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     std::fs::write(config.join("config.toml"), "[footer]\ntime_format = \"\"\n").unwrap();
     session.rn(&["reload"]);
     assert!(session.rn(&["footer"]).0.starts_with("\t\tCopy ↵"));
+
+    std::fs::write(
+        config.join("config.toml"),
+        "[footer]\ntime_format = \"%Y\"\n",
+    )
+    .unwrap();
+    session.rn(&["reload"]);
+    assert!(
+        session
+            .rn(&["footer"])
+            .0
+            .starts_with(&format!("{year}\t\tCopy ↵"))
+    );
 }
 
 fn glib_year() -> String {

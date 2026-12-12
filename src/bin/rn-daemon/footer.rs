@@ -4,7 +4,7 @@
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,15 +22,18 @@ pub const fn hint(label: &'static str, keys: &'static [&'static str]) -> Hint {
 pub struct Footer {
     pub root: gtk::Box,
     clock: gtk::Label,
+    weather_separator: gtk::Separator,
     /// Home's weather by the clock: its icon and temperature.
     weather: gtk::Box,
     weather_icon: gtk::Image,
     weather_label: gtk::Label,
+    status_separator: gtk::Separator,
     status: gtk::Label,
     hints: gtk::Box,
     shown: RefCell<Vec<Hint>>,
     /// GLib's `g_date_time_format` codes; empty hides the clock.
     format: Rc<RefCell<String>>,
+    clock_active: Cell<bool>,
     tick: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
@@ -38,6 +41,10 @@ impl Footer {
     pub fn new() -> Self {
         let clock = gtk::Label::new(None);
         clock.add_css_class("clock");
+        let weather_separator = separator();
+        weather_separator.set_visible(false);
+        let status_separator = separator();
+        status_separator.set_visible(false);
         let weather_icon = gtk::Image::new();
         weather_icon.set_pixel_size(16);
         let weather_label = gtk::Label::new(None);
@@ -52,29 +59,34 @@ impl Footer {
         let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         hints.set_hexpand(true);
         hints.set_halign(gtk::Align::End);
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         root.add_css_class("footer");
         root.append(&clock);
+        root.append(&weather_separator);
         root.append(&weather);
+        root.append(&status_separator);
         root.append(&status);
         root.append(&hints);
         Self {
             root,
             clock,
+            weather_separator,
             weather,
             weather_icon,
             weather_label,
+            status_separator,
             status,
             hints,
             shown: RefCell::default(),
             format: Rc::default(),
+            clock_active: Cell::new(false),
             tick: Rc::default(),
         }
     }
 
     pub fn set_time_format(&self, format: &str) {
         *self.format.borrow_mut() = format.to_string();
-        if self.tick.borrow().is_some() {
+        if self.clock_active.get() {
             self.start_clock();
         }
     }
@@ -82,10 +94,13 @@ impl Footer {
     /// Shows the time and keeps it current until `stop_clock`.
     pub fn start_clock(&self) {
         self.stop_clock();
+        self.clock_active.set(true);
         tick(self.clock.clone(), self.format.clone(), self.tick.clone());
+        self.update_separators();
     }
 
     pub fn stop_clock(&self) {
+        self.clock_active.set(false);
         if let Some(source) = self.tick.borrow_mut().take() {
             source.remove();
         }
@@ -99,12 +114,22 @@ impl Footer {
             self.weather_label.set_text(text);
         }
         self.weather.set_visible(reading.is_some());
+        self.update_separators();
     }
 
     /// Text after the time, such as the clipboard's count; empty hides it.
     pub fn set_status(&self, text: &str) {
         self.status.set_text(text);
         self.status.set_visible(!text.is_empty());
+        self.update_separators();
+    }
+
+    fn update_separators(&self) {
+        let clock = self.clock.is_visible();
+        let weather = self.weather.is_visible();
+        self.weather_separator.set_visible(clock && weather);
+        self.status_separator
+            .set_visible((clock || weather) && self.status.is_visible());
     }
 
     /// The hints, separated by bars; unchanged hints rebuild nothing, so the
@@ -118,7 +143,7 @@ impl Footer {
         }
         for (i, hint) in hints.iter().enumerate() {
             if i > 0 {
-                let bar = gtk::Separator::new(gtk::Orientation::Vertical);
+                let bar = separator();
                 bar.add_css_class("hint-bar");
                 self.hints.append(&bar);
             }
@@ -150,6 +175,13 @@ impl Footer {
         }
         [time, self.status.text().to_string(), hints.join(" | ")]
     }
+}
+
+fn separator() -> gtk::Separator {
+    let bar = gtk::Separator::new(gtk::Orientation::Vertical);
+    bar.add_css_class("footer-divider");
+    bar.set_valign(gtk::Align::Center);
+    bar
 }
 
 /// Sets the time and waits for the next second or minute, whichever the
