@@ -1,7 +1,18 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo.svg">
+    <img src="assets/logo-light.svg" alt="rn" width="240">
+  </picture>
+</p>
+
 # rn
+
+[![CI](https://github.com/dborovcanin/rn/actions/workflows/ci.yml/badge.svg)](https://github.com/dborovcanin/rn/actions/workflows/ci.yml)
 
 A small launcher for sway: one window, one search field, one list. Written in
 Rust on GTK4 and `gtk4-layer-shell`, with no extension runtime.
+
+<p align="center"><img src="assets/screenshot.png" alt="rn showing apps and files for the query re" width="640"></p>
 
 The goal is to cover what a launcher like vicinae is used for day to day
 (applications, files, live text search, clipboard history, calculator and
@@ -60,12 +71,34 @@ fonts in full.
 
 Planned: saved AI conversations and prompt templates.
 
+## Installing
+
+rn runs on Linux, on Wayland compositors with the layer-shell protocol
+(sway, Hyprland, river, niri, labwc and the like; tested on sway). It does
+not run on GNOME or KDE Plasma without layer-shell, nor on Windows or macOS:
+its window is a layer-shell surface and its clipboard history needs
+`wl-clipboard`.
+
+Each [release](https://github.com/dborovcanin/rn/releases) has, for x86_64
+and aarch64:
+
+| File | For |
+|---|---|
+| `rn_<version>_<arch>.deb` | Debian 13, Ubuntu 25.10 and later: `sudo apt install ./rn_*.deb` |
+| `rn-<version>-1.<arch>.rpm` | Fedora: `sudo dnf install ./rn-*.rpm` |
+| `rn-<version>-linux-<arch>.tar.gz` | any other distribution, e.g. Arch: `tar -xzf rn-*.tar.gz -C ~/.local --strip-components=1` |
+
+The packages pull in GTK, `gtk4-layer-shell` and `wl-clipboard`. With the
+tarball, install them yourself (on Arch:
+`pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`). Each installs
+`rn` and `rn-daemon`, the icon, a desktop entry and, under `share/doc/rn`,
+this README and the example config. `SHA256SUMS` lists every file's checksum.
+
 ## Building
 
 Needs Rust 1.88 or later, GTK 4.12 or later and `gtk4-layer-shell`, plus
 `wl-clipboard` for the clipboard history and `xdg-open` to open files (on
-Arch: `pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`). Runs on
-any Wayland compositor with the layer-shell protocol; tested on sway.
+Arch: `pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`).
 
 Used when present, each for one feature:
 
@@ -82,8 +115,12 @@ make install          # both to ~/.local/bin; PREFIX=/usr/local, DESTDIR as usua
 make test lint        # tests, rustfmt and clippy
 ```
 
-`make install` restarts a daemon already running, so the new build takes
-over at once.
+`make install` also installs the logo as the icon `rn` (16 to 512 px and
+scalable, into `~/.local/share/icons/hicolor`) and a desktop entry that
+toggles the window, and restarts a daemon already running, so the new build
+takes over at once. `packaging/release.sh VERSION` builds the release
+files into `dist/`; pushing a `v*` tag builds them for both architectures
+and publishes the release.
 
 ## Usage
 
@@ -308,7 +345,8 @@ make fuzz             # every fuzz target for FUZZ_TIME seconds (nightly, cargo-
 The end-to-end tests run the real daemon in a private headless sway, with
 its own home, clipboard and data directories: they never show a window on
 your screen or touch your clipboard. They are skipped when sway is not
-installed.
+installed. CI runs rustfmt, clippy and every test on Debian trixie for each
+push and pull request.
 
 Each performance budget is about three times what was measured when it was
 set:
