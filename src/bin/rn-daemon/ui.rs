@@ -20,7 +20,7 @@ use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
-use rn::scripts::{Mode, Script, ScriptRow, Scripts};
+use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -95,6 +95,10 @@ pub struct Launcher {
     css: gtk::CssProvider,
     entry: gtk::Entry,
     chip: gtk::Label,
+    bar: gtk::Box,
+    /// A script view's `@arg` fields, after the search field.
+    fields: RefCell<Vec<gtk::Entry>>,
+    arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
     preview: Preview,
@@ -216,6 +220,9 @@ impl Launcher {
             css,
             entry,
             chip,
+            bar,
+            fields: RefCell::default(),
+            arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
             rows,
             preview,
@@ -373,7 +380,7 @@ impl Launcher {
             ran.insert(script.name.clone(), now);
             drop(process::run_background(
                 script.clone(),
-                script_input(script, Vec::new(), ""),
+                self.input(script, Vec::new(), ""),
             ));
         }
     }
@@ -421,7 +428,7 @@ impl Launcher {
         self.frecency
             .borrow_mut()
             .record(&script.key(), clipboard::now());
-        let input = script_input(script, args, query);
+        let input = self.input(script, args, query);
         match script.mode {
             Mode::Output => self.show_output(script.clone(), input),
             Mode::List | Mode::Live => self.open_script_view(script.clone(), query),
@@ -439,7 +446,7 @@ impl Launcher {
     fn open_script_view(self: &Rc<Self>, script: Script, query: &str) {
         self.enter_script_view(&script, query);
         if script.mode == Mode::List {
-            let input = script_input(&script, Vec::new(), "");
+            let input = self.input(&script, Vec::new(), "");
             self.stream_script(script, Phase::Run, input, None, Self::row_events);
         }
         self.refresh();
@@ -459,6 +466,96 @@ impl Launcher {
         };
         self.entry.set_placeholder_text(placeholder);
         *self.script.borrow_mut() = Some(script.clone());
+        self.add_fields(script);
+    }
+
+    /// One field per `@arg` of `script`, after the search field, holding
+    /// the value it ran with last.
+    fn add_fields(&self, script: &Script) {
+        let memory = self.arg_memory.borrow();
+        let mut fields = self.fields.borrow_mut();
+        for arg in &script.args {
+            let field = gtk::Entry::new();
+            field.add_css_class("arg");
+            field.set_placeholder_text(Some(&arg.placeholder));
+            field.set_text(&memory.value(script, arg));
+            field.set_width_chars(16);
+            let me = self.me.clone();
+            field.connect_changed(move |_| {
+                if let Some(this) = me.upgrade() {
+                    this.arg_changed();
+                }
+            });
+            self.bar.append(&field);
+            fields.push(field);
+        }
+    }
+
+    fn remove_fields(&self) {
+        for field in self.fields.borrow_mut().drain(..) {
+            self.bar.remove(&field);
+        }
+    }
+
+    /// A field changed: a list or live script runs again with it.
+    fn arg_changed(&self) {
+        let Some(script) = self.script.borrow().clone() else {
+            return;
+        };
+        if matches!(script.mode, Mode::List | Mode::Live) {
+            self.schedule_run(script, self.entry.text().into());
+        }
+    }
+
+    /// What a run of `script` is given. The `@arg` values are its fields'
+    /// when its view shows them, which are then remembered; otherwise the
+    /// ones it ran with last, or the defaults.
+    fn input(&self, script: &Script, args: Vec<String>, query: &str) -> Input {
+        let shown = self
+            .script
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.name == script.name);
+        let fields = self.fields.borrow();
+        let values: Vec<String> = if shown && !fields.is_empty() {
+            let values: Vec<String> = fields.iter().map(|f| f.text().into()).collect();
+            self.arg_memory.borrow_mut().remember(script, &values);
+            values
+        } else {
+            let memory = self.arg_memory.borrow();
+            script
+                .args
+                .iter()
+                .map(|a| memory.value(script, a))
+                .collect()
+        };
+        script_input(script, args, &values, query)
+    }
+
+    /// Which field has the keys: 0 for the search field, then the `@arg`
+    /// fields from 1.
+    fn focused_field(&self) -> usize {
+        let Some(focus) = gtk::prelude::RootExt::focus(&self.window) else {
+            return 0;
+        };
+        self.fields
+            .borrow()
+            .iter()
+            .position(|f| focus == *f.upcast_ref::<gtk::Widget>() || focus.is_ancestor(f))
+            .map_or(0, |i| i + 1)
+    }
+
+    /// Tab and Shift+Tab: the next or previous field, round to the search
+    /// field.
+    fn focus_step(&self, step: isize) {
+        let fields = self.fields.borrow();
+        let count = fields.len() as isize + 1;
+        let next = (self.focused_field() as isize + step).rem_euclid(count) as usize;
+        if next == 0 {
+            self.entry.grab_focus();
+        } else {
+            fields[next - 1].grab_focus();
+        }
     }
 
     /// Runs `script` with its stdout going to `on`, in batches, until a
@@ -553,9 +650,9 @@ impl Launcher {
             .collect()
     }
 
-    /// Runs a live script for `query` once typing pauses; a run for an
-    /// older query stops at once.
-    fn schedule_live(&self, script: Script, query: String) {
+    /// Runs a live script for `query`, or a list script again, once typing
+    /// pauses; a run for an older query stops at once.
+    fn schedule_run(&self, script: Script, query: String) {
         self.stop_run();
         // The first run, on an empty field, need not wait.
         let delay = if query.is_empty() && self.script_rows.borrow().is_empty() {
@@ -568,8 +665,13 @@ impl Launcher {
             let Some(this) = me.upgrade() else { return };
             this.live_wait.borrow_mut().take();
             this.rows_fresh.set(true);
-            let mut input = script_input(&script, Vec::new(), &query);
-            input.args = vec![query];
+            let input = if script.mode == Mode::Live {
+                let mut input = this.input(&script, Vec::new(), &query);
+                input.args = vec![query];
+                input
+            } else {
+                this.input(&script, Vec::new(), "")
+            };
             this.stream_script(script, Phase::Run, input, None, Self::row_events);
         });
         *self.live_wait.borrow_mut() = Some(source);
@@ -579,7 +681,7 @@ impl Launcher {
     fn select(self: &Rc<Self>, value: String) {
         let script = self.script.borrow().clone();
         if let Some(script) = script {
-            let mut input = script_input(&script, Vec::new(), &self.entry.text());
+            let mut input = self.input(&script, Vec::new(), &self.entry.text());
             input.args = vec!["select".into(), value];
             drop(process::run_silent(script, Phase::Select, input));
         }
@@ -705,6 +807,7 @@ impl Launcher {
     fn set_view(&self, view: usize) {
         self.stop_run();
         if self.script.borrow_mut().take().is_some() {
+            self.remove_fields();
             self.script_rows.borrow_mut().clear();
             self.output.root.set_visible(false);
             self.output.clear();
@@ -866,7 +969,7 @@ impl Launcher {
                 match script.mode {
                     _ if self.output.root.get_visible() => {}
                     Mode::List => self.rows.set(self.list_rows(&text), false),
-                    Mode::Live => self.schedule_live(script, text),
+                    Mode::Live => self.schedule_run(script, text),
                     Mode::Silent | Mode::Output => {
                         self.rows.set(vec![script_row(&script, false)], false);
                     }
@@ -1200,9 +1303,18 @@ impl Launcher {
             self.edit_clip(|store, entry| store.set_pinned(entry.id, !entry.pinned));
         } else if clipboard && key == gdk::Key::Delete && at_end {
             self.edit_clip(|store, entry| store.delete(entry.id));
+        } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
+            && !self.fields.borrow().is_empty()
+        {
+            self.focus_step(if shift || key == gdk::Key::ISO_Left_Tab {
+                -1
+            } else {
+                1
+            });
         } else if key == gdk::Key::BackSpace
             && self.entry.text().is_empty()
             && self.kind() != Kind::Root
+            && self.focused_field() == 0
         {
             self.set_view(0);
             self.refresh();
@@ -1271,8 +1383,17 @@ impl Launcher {
                     Kind::Script => self.entry.text().to_string(),
                     _ => String::new(),
                 };
-                if let Some(script) = script {
-                    self.start_script(&script, Vec::new(), &query);
+                match script {
+                    // Its fields first, outside its own view.
+                    Some(script)
+                        if self.kind() != Kind::Script
+                            && !script.args.is_empty()
+                            && matches!(script.mode, Mode::Silent | Mode::Output) =>
+                    {
+                        self.open_script_view(script, "");
+                    }
+                    Some(script) => self.start_script(&script, Vec::new(), &query),
+                    None => {}
                 }
             }
             Action::Select(value) => self.select(value),
@@ -1354,6 +1475,9 @@ impl Launcher {
             }
             _ => action.map_or(Vec::new(), |a| hints(&a)),
         };
+        if !self.fields.borrow().is_empty() {
+            hints.push(hint("Next field", &["Tab"]));
+        }
         if self.kind() == Kind::Clipboard {
             const KEYS: &[&str] = &["Ctrl", "Shift", "P"];
             match self.clip_state() {
@@ -1419,13 +1543,17 @@ impl Launcher {
         String::new()
     }
 
-    /// `rn type <text>`: the field holds `text`, as if typed.
+    /// `rn type <text>`: the focused field holds `text`, as if typed.
     pub fn type_text(&self, text: &str) -> String {
         if !self.window.is_visible() {
             return "error: the window is hidden".into();
         }
-        self.entry.set_text(text);
-        self.entry.set_position(-1);
+        let field = match self.focused_field() {
+            0 => self.entry.clone(),
+            i => self.fields.borrow()[i - 1].clone(),
+        };
+        field.set_text(text);
+        field.set_position(-1);
         String::new()
     }
 
@@ -1565,19 +1693,19 @@ fn view_rows(scripts: &Scripts) -> Vec<Row> {
 }
 
 /// What a run of `script` with `args` and `query` is given: `args`, or
-/// else its `@arg` defaults, as positional arguments; the `@arg` values as
-/// `RN_ARG_*`.
-fn script_input(script: &Script, args: Vec<String>, query: &str) -> Input {
+/// else its `@arg` `values` with `~` expanded, as positional arguments; the
+/// `@arg` values as `RN_ARG_*`, `args` taking their place by position.
+fn script_input(script: &Script, args: Vec<String>, values: &[String], query: &str) -> Input {
     let named: Vec<(String, String)> = script
         .args
         .iter()
+        .zip(values)
         .enumerate()
-        .map(|(i, arg)| {
-            let value = args.get(i).cloned().unwrap_or_else(|| {
-                rn::dirs::expand(&arg.default)
-                    .to_string_lossy()
-                    .into_owned()
-            });
+        .map(|(i, (arg, value))| {
+            let value = args
+                .get(i)
+                .cloned()
+                .unwrap_or_else(|| rn::dirs::expand(value).to_string_lossy().into_owned());
             (arg.name.clone(), value)
         })
         .collect();

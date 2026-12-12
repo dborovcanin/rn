@@ -375,9 +375,106 @@ impl Scripts {
     }
 }
 
+/// The `@arg` values each script last ran with, so its fields show them next
+/// time: `$XDG_STATE_HOME/rn/script-args`, `script<TAB>arg<TAB>value` a line.
+#[derive(Debug, Default)]
+pub struct ArgMemory {
+    path: PathBuf,
+    values: Vec<(String, String, String)>,
+}
+
+impl ArgMemory {
+    pub fn path() -> PathBuf {
+        crate::dirs::state().join("script-args")
+    }
+
+    /// What `path` holds; nothing when it cannot be read.
+    pub fn load(path: PathBuf) -> Self {
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let values = text
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.splitn(3, '\t');
+                let script = parts.next()?.to_string();
+                let arg = parts.next()?.to_string();
+                Some((script, arg, parts.next()?.to_string()))
+            })
+            .collect();
+        Self { path, values }
+    }
+
+    /// The value `script`'s `arg` last ran with, else its default: unexpanded,
+    /// as the field shows it.
+    pub fn value(&self, script: &Script, arg: &Arg) -> String {
+        self.values
+            .iter()
+            .find(|(s, a, _)| *s == script.name && *a == arg.name)
+            .map_or_else(|| arg.default.clone(), |(_, _, v)| v.clone())
+    }
+
+    /// Keeps `values`, one per `@arg` of `script`, and writes the file when
+    /// any changed.
+    pub fn remember(&mut self, script: &Script, values: &[String]) {
+        let mut changed = false;
+        for (arg, value) in script.args.iter().zip(values) {
+            // A field holds one line; a pasted tab or newline would break
+            // the file's.
+            let value = value.replace(['\t', '\n', '\r'], " ");
+            let found = self
+                .values
+                .iter_mut()
+                .find(|(s, a, _)| *s == script.name && *a == arg.name);
+            match found {
+                Some((_, _, old)) if *old == value => {}
+                Some((_, _, old)) => (*old, changed) = (value, true),
+                None => {
+                    self.values
+                        .push((script.name.clone(), arg.name.clone(), value));
+                    changed = true;
+                }
+            }
+        }
+        if changed && let Err(error) = self.save() {
+            eprintln!("rn: {}: {error}", self.path.display());
+        }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let text: String = self
+            .values
+            .iter()
+            .map(|(s, a, v)| format!("{s}\t{a}\t{v}\n"))
+            .collect();
+        let tmp = self.path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, &self.path)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arg_values_are_remembered_per_script_in_a_file() {
+        let dir = std::env::temp_dir().join(format!("rn-args-{}", std::process::id()));
+        let path = dir.join("script-args");
+        let text = script("text", "# @arg dir \"Directory\" ~\n# @arg glob\n");
+        let other = script("other", "# @arg dir \"Directory\" /tmp\n");
+        let mut memory = ArgMemory::load(path.clone());
+        assert_eq!(memory.value(&text, &text.args[0]), "~");
+        assert_eq!(memory.value(&text, &text.args[1]), "");
+        memory.remember(&text, &["~/Projects".into(), "*.rs\tx".into()]);
+        memory.remember(&other, &["/var".into()]);
+        let memory = ArgMemory::load(path);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(memory.value(&text, &text.args[0]), "~/Projects");
+        assert_eq!(memory.value(&text, &text.args[1]), "*.rs x");
+        assert_eq!(memory.value(&other, &other.args[0]), "/var");
+    }
 
     fn script(name: &str, header: &str) -> Script {
         Script::parse(name, Path::new(name), header)

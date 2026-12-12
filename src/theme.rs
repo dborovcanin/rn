@@ -156,6 +156,10 @@ window.rn {{ background: transparent; }}
 .bar entry {{ font-size: {entry}; min-height: 36px; padding: 4px 8px; }}
 .bar entry > text > placeholder {{ color: {placeholder}; }}
 .bar entry selection {{ background: {entry_selection}; color: inherit; }}
+.bar entry.arg {{
+  background: {pill}; border-radius: {item}px;
+  font-size: {base}; min-height: 28px; margin: 4px 0;
+}}
 .chip {{
   background: {accent_hex}; color: {on_accent}; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;

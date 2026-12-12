@@ -502,6 +502,72 @@ for w in apple apricot banana; do case $w in "$1"*) echo $w;; esac; done
 }
 
 #[test]
+fn arg_fields_feed_a_script_and_keep_their_values() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "greet",
+        r#"#!/bin/sh
+# @mode live
+# @arg who "Who" ~
+# @arg tone
+if [ "$1" = select ]; then echo "$2 $RN_ARG_who" > "$HOME/greeted"; exit; fi
+printf '%s\t%s\n' "$RN_ARG_who" "$RN_ARG_tone"
+"#,
+    );
+    add_script(
+        &session,
+        "note",
+        "#!/bin/sh\n# @title Jotter\n# @arg file \"File\" ~/notes\n\
+         echo \"$1 $RN_ARG_file\" > \"$HOME/noted\"\n",
+    );
+    let home = session.path("home").to_string_lossy().into_owned();
+
+    // The default, with ~ expanded; Tab moves to each field and round.
+    session.rn(&["run", "greet"]);
+    assert_eq!(
+        session.wait_titles("default", |t| t.len() == 1),
+        [home.as_str()]
+    );
+    assert!(session.rn(&["footer"]).0.contains("Next field Tab"));
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "world"]);
+    session.wait_titles("who", |t| t == ["world"]);
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "warm"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.rows().first().map(|r| r[1].as_str()) != Some("warm") {
+        assert!(std::time::Instant::now() < deadline, "{:?}", session.rows());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    session.rn(&["press", "Tab"]);
+    // Back in the search field: BackSpace on it empty leaves the view, so
+    // it must not have stayed in a field.
+    session.rn(&["type", "q"]);
+    session.wait_titles("query", |t| t == ["world"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "greeted"), "world world\n");
+
+    // Shown again: the values it ran with.
+    session.rn(&["run", "greet"]);
+    session.wait_titles("remembered", |t| t == ["world"]);
+    session.rn(&["press", "Escape"]);
+
+    // A silent script with fields opens its view from root first.
+    session.rn(&["open", "root", "Jotter"]);
+    session.wait_titles("root", |t| t.first().is_some_and(|t| t == "Jotter"));
+    session.rn(&["press", "Return"]);
+    assert!(session.rn(&["footer"]).0.contains("Next field Tab"));
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "~/todo"]);
+    session.rn(&["press", "Return"]);
+    let todo = format!("{home}/todo");
+    assert_eq!(wait_file(&session, "noted"), format!("{todo} {todo}\n"));
+}
+
+#[test]
 fn a_script_prefix_opens_its_view_from_root() {
     let Some(session) = Session::try_start() else {
         return;
