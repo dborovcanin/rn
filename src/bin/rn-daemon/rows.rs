@@ -15,6 +15,7 @@ const ICON_SIZE: i32 = 32;
 const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
 const RETAINED_SLOTS: usize = 200;
+pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Icon {
@@ -101,6 +102,7 @@ struct Slot {
     title: gtk::Label,
     subtitle: gtk::Label,
     accessory: gtk::Label,
+    pinned_star: RefCell<Option<gtk::Label>>,
     shown_icon: RefCell<Option<Icon>>,
 }
 
@@ -211,7 +213,7 @@ impl RowList {
             set_text(&slot.title, &row.title);
             set_text(&slot.subtitle, &row.subtitle);
             slot.subtitle.set_visible(!row.subtitle.is_empty());
-            set_text(&slot.accessory, &row.accessory);
+            slot.set_accessory(row);
             if slot.shown_icon.borrow().as_ref() != Some(&row.icon) {
                 self.set_icon(&slot.icon, &row.icon);
                 *slot.shown_icon.borrow_mut() = Some(row.icon.clone());
@@ -290,6 +292,7 @@ impl RowList {
         };
         let (title, subtitle, accessory) = (label("title"), label("subtitle"), label("accessory"));
         accessory.set_xalign(1.0);
+        accessory.set_valign(gtk::Align::Center);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         text.set_valign(gtk::Align::Center);
         text.set_hexpand(true);
@@ -312,6 +315,7 @@ impl RowList {
             title,
             subtitle,
             accessory,
+            pinned_star: RefCell::default(),
             shown_icon: RefCell::new(None),
         }
     }
@@ -343,6 +347,35 @@ impl RowList {
 }
 
 impl Slot {
+    fn set_accessory(&self, row: &Row) {
+        let age = match row.action {
+            Action::Clip(_) => row.accessory.strip_prefix(PINNED_STAR).map(str::trim_start),
+            _ => None,
+        };
+        let mut star = self.pinned_star.borrow_mut();
+        if let Some(star) = star.as_ref() {
+            star.set_visible(age.is_some());
+        } else if age.is_some() {
+            // Centre each label independently so the taller star cannot
+            // alter the age label's baseline. Only pinned rows need a box.
+            let group = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            group.add_css_class("accessory");
+            let label = gtk::Label::new(Some(&PINNED_STAR.to_string()));
+            label.add_css_class("pinned-star");
+            label.set_valign(gtk::Align::Center);
+            let style = pango::AttrList::new();
+            style.insert(pango::AttrFloat::new_scale(2.0));
+            label.set_attributes(Some(&style));
+            self.line.append(&group);
+            self.line.remove(&self.accessory);
+            self.accessory.remove_css_class("accessory");
+            group.append(&label);
+            group.append(&self.accessory);
+            *star = Some(label);
+        }
+        set_text(&self.accessory, age.unwrap_or(&row.accessory));
+    }
+
     /// Shows `card` in place of the line, or the line again for `None`.
     fn show_card(&self, card: Option<&Card>) {
         let mut slot = self.card.borrow_mut();

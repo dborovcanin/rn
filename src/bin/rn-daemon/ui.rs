@@ -10,7 +10,7 @@ use crate::footer::{Footer, Hint, hint};
 use crate::loader::Loader;
 use crate::output::Output;
 use crate::preview::Preview;
-use crate::rows::{Action, Card, Icon, Row, RowList};
+use crate::rows::{Action, Card, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
@@ -2321,7 +2321,11 @@ impl Launcher {
                         }
                         .into(),
                     ),
-                    accessory: if e.pinned { format!("★ {age}") } else { age },
+                    accessory: if e.pinned {
+                        format!("{PINNED_STAR} {age}")
+                    } else {
+                        age
+                    },
                     action: Action::Clip(e.id),
                     card: None,
                 }
