@@ -578,17 +578,17 @@ mod tests {
         let scripts = Scripts::from_list(vec![
             script("apps-too", "# @prefix a\n"),
             script("bad", "# @prefix x y\n"),
-            script("weather", "# @prefix w\n"),
-            script("weather2", "# @prefix w\n"),
+            script("weather", "# @prefix ci\n"),
+            script("weather2", "# @prefix ci\n"),
             script("weather", "# @title Duplicate\n"),
         ]);
         let names: Vec<_> = scripts.list.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["apps-too", "bad", "weather", "weather2"]);
         let prefixes: Vec<_> = scripts.list.iter().map(|s| s.prefix.as_deref()).collect();
-        assert_eq!(prefixes, [None, None, Some("w"), None]);
+        assert_eq!(prefixes, [None, None, Some("ci"), None]);
         assert_eq!(scripts.warnings.len(), 4, "{:?}", scripts.warnings);
-        assert_eq!(scripts.split_prefix("w: belgrade"), Some((2, "belgrade")));
-        assert_eq!(scripts.split_prefix("w:"), Some((2, "")));
+        assert_eq!(scripts.split_prefix("ci: belgrade"), Some((2, "belgrade")));
+        assert_eq!(scripts.split_prefix("ci:"), Some((2, "")));
         assert_eq!(scripts.split_prefix("x: y"), None);
     }
 

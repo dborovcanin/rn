@@ -90,6 +90,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
+| `w:` | Weather | now, the next 12 hours and 3 days at `[weather] place` |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
 

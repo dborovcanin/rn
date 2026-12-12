@@ -575,7 +575,7 @@ fn a_script_prefix_opens_its_view_from_root() {
     add_script(
         &session,
         "cities",
-        "#!/bin/sh\n# @title Cities\n# @mode list\n# @prefix w\n\
+        "#!/bin/sh\n# @title Cities\n# @mode list\n# @prefix ci\n\
          [ \"$1\" = select ] && exit\nprintf 'Belgrade\\nBerlin\\nParis\\n'\n",
     );
     add_script(
@@ -588,12 +588,12 @@ fn a_script_prefix_opens_its_view_from_root() {
     let rows = session.rows();
     assert!(
         rows.iter()
-            .any(|r| r[0] == "Cities" && r[1].starts_with("w:")),
+            .any(|r| r[0] == "Cities" && r[1].starts_with("ci:")),
         "{rows:?}"
     );
 
-    session.rn(&["type", "w: be"]);
-    let titles = session.wait_titles("w: be", |t| t.len() == 2);
+    session.rn(&["type", "ci: be"]);
+    let titles = session.wait_titles("ci: be", |t| t.len() == 2);
     assert_eq!(titles, ["Belgrade", "Berlin"]);
 
     // A silent script's prefix: one row, run with what was typed.
@@ -779,6 +779,95 @@ fn web_prefixes_open_an_engines_search_page() {
     assert!(
         rows.iter()
             .any(|r| r[0] == "Arch Wiki" && r[1].starts_with("aw:")),
+        "{rows:?}"
+    );
+}
+
+/// A stand-in for `curl` answering Open-Meteo's geocoding and forecast
+/// requests from files, and logging the URLs to `~/curl.log`.
+fn fake_curl(session: &mut Session) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = session.path("home");
+    std::fs::write(
+        home.join("places.json"),
+        r#"{"results":[
+            {"name":"Testville","latitude":45.0,"longitude":20.0,"country":"Testland"},
+            {"name":"Testburg","latitude":46.0,"longitude":21.0,"country":"Testland"}]}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        home.join("forecast.json"),
+        r#"{"current":{"time":"2026-12-12T10:30","temperature_2m":3.2,
+        "apparent_temperature":0.6,"relative_humidity_2m":80,"weather_code":3,
+        "is_day":1,"wind_speed_10m":10.4},
+        "hourly":{"time":["2026-12-12T10:00","2026-12-12T11:00"],
+        "temperature_2m":[3.0,4.0],"weather_code":[3,61],"is_day":[1,1]},
+        "daily":{"time":["2026-12-12","2026-12-13"],"weather_code":[3,71],
+        "temperature_2m_max":[5.0,2.0],"temperature_2m_min":[-1.0,-3.0]}}"#,
+    )
+    .unwrap();
+    let bin = session.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("curl");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nfor url; do :; done\necho \"$url\" >> \"$HOME/curl.log\"\n\
+         case $url in *geocoding*) cat \"$HOME/places.json\";; *) cat \"$HOME/forecast.json\";; esac\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    session.set_env("PATH", &search);
+}
+
+#[test]
+fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_curl(&mut session);
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[weather]\nplace = \"Testville\"\n",
+    )
+    .unwrap();
+
+    session.rn(&["open", "root", "weather"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let row = loop {
+        let rows = session.rows();
+        if let Some(row) = rows
+            .iter()
+            .find(|r| r[0] == "Weather" && r[1].contains('°'))
+        {
+            break row.clone();
+        }
+        assert!(std::time::Instant::now() < deadline, "{rows:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(row[1], "3 °C, overcast, feels 1 °C");
+    assert!(row[2].ends_with("Testville, Testland"), "{row:?}");
+    assert!(session.path("cache").join("rn/weather.json").exists());
+
+    // w: now, the next hours, the days.
+    session.rn(&["open", "weather", ""]);
+    let titles = session.wait_titles("w:", |t| t.len() == 5);
+    assert_eq!(
+        titles,
+        ["3 °C, overcast", "3 °C", "4 °C", "-1 – 5 °C", "-3 – 2 °C"]
+    );
+    assert_eq!(session.rows()[4][2], "Sun 13");
+
+    // No place set: the row says how to set one.
+    std::fs::write(config.join("config.toml"), "[weather]\nplace = \"\"\n").unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["open", "root", "weather"]);
+    let rows = session.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "Weather" && r[1].starts_with("Set your place")),
         "{rows:?}"
     );
 }

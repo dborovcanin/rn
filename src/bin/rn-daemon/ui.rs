@@ -23,6 +23,7 @@ use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, VIEWS};
+use rn::weather::{self, Forecast};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -134,6 +135,12 @@ pub struct Launcher {
     engine_prefixes: RefCell<Vec<(String, usize)>>,
     /// The web search engine whose view is shown, over `view`.
     engine: Cell<Option<usize>>,
+    /// `[weather]`, the home forecast fetched last and why the last fetch
+    /// failed; when a fetch last started, in unix seconds.
+    weather: RefCell<rn::config::Weather>,
+    forecast: RefCell<Option<Forecast>>,
+    weather_error: RefCell<Option<String>>,
+    weather_tried: Cell<i64>,
     running: RefCell<Option<Running>>,
     /// Counts runs; events of an older one are dropped.
     run_generation: Cell<u64>,
@@ -259,6 +266,10 @@ impl Launcher {
             engines: RefCell::default(),
             engine_prefixes: RefCell::default(),
             engine: Cell::new(None),
+            forecast: RefCell::new(weather::cached()),
+            weather: RefCell::new(config.weather),
+            weather_error: RefCell::default(),
+            weather_tried: Cell::new(0),
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: Cell::new(false),
@@ -281,11 +292,13 @@ impl Launcher {
         launcher.set_engines(config.web);
         launcher.reload_scripts_if_changed();
         launcher.run_due_scripts();
+        launcher.refresh_weather_if_due();
         let me = launcher.me.clone();
         glib::timeout_add_local(EVERY_TICK, move || match me.upgrade() {
             Some(this) => {
                 this.reload_scripts_if_changed();
                 this.run_due_scripts();
+                this.refresh_weather_if_due();
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -371,6 +384,15 @@ impl Launcher {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &self.loader);
         self.set_engines(config.web);
+        let (old, new) = (
+            format!("{:?}", self.weather.borrow()),
+            format!("{:?}", config.weather),
+        );
+        if old != new {
+            *self.weather.borrow_mut() = config.weather;
+            self.weather_tried.set(0);
+            self.refresh_weather_if_due();
+        }
         self.reload_scripts_if_changed();
         if self.compact.replace(config.window.compact) != config.window.compact {
             self.refresh();
@@ -431,6 +453,114 @@ impl Launcher {
             },
             card: None,
         }]
+    }
+
+    /// Runs `work` on a thread of its own, then `done` with its result here.
+    fn in_background<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&Self, T) + 'static,
+    ) {
+        let (send, receive) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = send.send_blocking(work());
+        });
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            if let (Ok(value), Some(this)) = (receive.recv().await, me.upgrade()) {
+                done(&this, value);
+            }
+        });
+    }
+
+    /// Fetches the home forecast when it is older than `weather::REFRESH`
+    /// and no fetch started within it; a failure is retried after it.
+    fn refresh_weather_if_due(&self) {
+        let config = self.weather.borrow().clone();
+        let now = clipboard::now();
+        let age = |t: i64| now - t >= weather::REFRESH.as_secs() as i64;
+        let fresh = self
+            .forecast
+            .borrow()
+            .as_ref()
+            .is_some_and(|f| !age(f.fetched));
+        if !config.enabled || fresh || !age(self.weather_tried.get()) {
+            return;
+        }
+        self.weather_tried.set(now);
+        self.in_background(
+            move || weather::refresh_home(&config, now),
+            |this, result| {
+                match result {
+                    Some(Ok(forecast)) => {
+                        this.forecast.replace(Some(forecast));
+                        this.weather_error.replace(None);
+                    }
+                    Some(Err(error)) => {
+                        eprintln!("rn: weather: {error}");
+                        this.weather_error.replace(Some(error));
+                    }
+                    None => {}
+                }
+                if this.window.is_visible() && matches!(this.kind(), Kind::Root | Kind::Weather) {
+                    this.refresh();
+                }
+            },
+        );
+    }
+
+    /// Whether the config names a place for the forecast.
+    fn weather_home_set(&self) -> bool {
+        let config = self.weather.borrow();
+        !config.place.trim().is_empty() || config.lat.is_some() && config.lon.is_some()
+    }
+
+    /// Root's Weather row: the home reading, or what keeps it from showing.
+    fn weather_row(&self) -> Option<Row> {
+        if !self.weather.borrow().enabled {
+            return None;
+        }
+        let forecast = self.forecast.borrow();
+        let forecast = forecast.as_ref().filter(|_| self.weather_home_set());
+        let subtitle = match (forecast, self.weather_error.borrow().as_ref()) {
+            _ if !self.weather_home_set() => {
+                "Set your place: [weather] place in ~/.config/rn/config.toml".into()
+            }
+            (Some(f), _) => f.summary(clipboard::now()),
+            (None, Some(error)) => format!("Could not fetch the weather: {error}"),
+            (None, None) => "Fetching…".into(),
+        };
+        Some(Row {
+            title: "Weather".into(),
+            subtitle,
+            icon: Icon::Name(forecast.map_or("weather-few-clouds".into(), |f| {
+                weather::icon(f.now.code, f.now.day)
+            })),
+            accessory: forecast.map(|f| f.place.name.clone()).unwrap_or_default(),
+            action: Action::OpenView(views::index("weather").unwrap_or_default()),
+            card: None,
+        })
+    }
+
+    /// The `w:` view: the home forecast.
+    fn weather_rows(&self) -> Vec<Row> {
+        let note = |title: &str, subtitle: String| {
+            vec![Row {
+                title: title.into(),
+                subtitle,
+                icon: Icon::Name("weather-severe-alert".into()),
+                accessory: String::new(),
+                action: Action::Nothing,
+                card: None,
+            }]
+        };
+        match self.weather_row() {
+            None => note("Weather is off", "[weather] enabled = false".into()),
+            Some(_) if self.forecast.borrow().is_some() && self.weather_home_set() => {
+                forecast_rows(self.forecast.borrow().as_ref().expect("checked"))
+            }
+            Some(row) => vec![row],
+        }
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -942,9 +1072,13 @@ impl Launcher {
             self.output.root.set_visible(false);
             self.output.clear();
             self.rows.scroller.set_visible(true);
-            self.entry.set_placeholder_text(Some("Search"));
         }
         self.view.set(view);
+        self.entry
+            .set_placeholder_text(Some(match VIEWS[view].kind {
+                Kind::Weather => "Another place",
+                _ => "Search",
+            }));
         self.footer.set_status("");
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
@@ -1054,6 +1188,10 @@ impl Launcher {
                 );
                 self.rows.set(rows, false);
             }
+            Kind::Weather => {
+                self.files.cancel(generation);
+                self.rows.set(self.weather_rows(), false);
+            }
             Kind::Web => {
                 self.files.cancel(generation);
                 let i = self.engine.get().unwrap_or_default();
@@ -1072,6 +1210,15 @@ impl Launcher {
                 // Calculator; apps, then scripts, whose names match; files;
                 // the rest.
                 let mut rows = calc_rows(&text, false);
+                let weather = Weather;
+                if !self
+                    .ranker
+                    .borrow_mut()
+                    .rank(&[weather], &text, 1)
+                    .is_empty()
+                {
+                    rows.extend(self.weather_row());
+                }
                 let (apps, by_name) = self.root_app_rows(&text);
                 let (scripts, scripts_by_name) = self.root_script_rows(&text);
                 let mut apps = apps.into_iter();
@@ -1208,11 +1355,16 @@ impl Launcher {
         // Stable: unused apps stay in name order.
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
         top.truncate(ROOT_TOP);
-        top.into_iter()
-            .map(|(_, top)| match top {
+        // The reading first, once there is one.
+        let weather = self
+            .weather_row()
+            .filter(|_| self.forecast.borrow().is_some() && self.weather_home_set());
+        weather
+            .into_iter()
+            .chain(top.into_iter().map(|(_, top)| match top {
                 Top::App(i) => self.rows_for_apps(vec![i]).remove(0),
                 Top::Script(i) => script_row(&scripts.list[i], true),
-            })
+            }))
             .collect()
     }
 
@@ -1965,6 +2117,78 @@ fn failure(outcome: Outcome) -> Option<String> {
         Outcome::TimedOut => Some("Stopped: it ran too long".into()),
         Outcome::NotStarted(error) => Some(format!("Did not start: {error}")),
     }
+}
+
+/// Root's Weather row, for matching the query against.
+struct Weather;
+
+impl rank::Item for Weather {
+    fn name(&self) -> &str {
+        "Weather"
+    }
+
+    fn haystack(&self) -> &str {
+        "forecast temperature rain"
+    }
+}
+
+/// The forecast's rows: now, the next hours, the days.
+fn forecast_rows(f: &Forecast) -> Vec<Row> {
+    let unit = f.temp_unit();
+    let row = |title: String, subtitle: String, icon: String, accessory: String| Row {
+        title,
+        subtitle,
+        icon: Icon::Name(icon),
+        accessory,
+        action: Action::Nothing,
+        card: None,
+    };
+    let now = clipboard::now();
+    let mut rows = vec![row(
+        format!(
+            "{} {unit}, {}",
+            weather::round(f.now.temp),
+            weather::describe(f.now.code).to_lowercase()
+        ),
+        format!(
+            "Feels {} {unit} · wind {} {} · humidity {} % · updated {}",
+            weather::round(f.now.feels),
+            f.now.wind.round(),
+            f.wind_unit(),
+            f.now.humidity.round(),
+            match now - f.fetched {
+                ..60 => "just now".into(),
+                age => format!("{} ago", clipboard::age_short(age)),
+            }
+        ),
+        weather::icon(f.now.code, f.now.day),
+        f.place.name.clone(),
+    )];
+    rows.extend(f.hours.iter().map(|h| {
+        row(
+            format!("{} {unit}", weather::round(h.temp)),
+            weather::describe(h.code).into(),
+            weather::icon(h.code, h.day),
+            h.time.clone(),
+        )
+    }));
+    rows.extend(f.days.iter().map(|d| {
+        row(
+            format!(
+                "{} – {} {unit}",
+                weather::round(d.min),
+                weather::round(d.max)
+            ),
+            weather::describe(d.code).into(),
+            weather::icon(d.code, true),
+            format!(
+                "{} {}",
+                weather::weekday(&d.date),
+                d.date.get(8..).unwrap_or("")
+            ),
+        )
+    }));
+    rows
 }
 
 /// A row a list or live script printed.

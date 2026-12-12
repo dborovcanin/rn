@@ -14,6 +14,8 @@ pub enum Kind {
     /// The calculator and conversions alone.
     Calc,
     Scripts,
+    /// The forecast: home, or the place typed.
+    Weather,
     /// A script's own view; not in `VIEWS`, opened by running the script.
     Script,
     /// A web search engine's view; not in `VIEWS`, opened by its prefix.
@@ -75,6 +77,13 @@ pub const VIEWS: &[View] = &[
         prefix: Some("s"),
         lists_when_empty: true,
         kind: Kind::Scripts,
+    },
+    View {
+        name: "weather",
+        title: "Weather",
+        prefix: Some("w"),
+        lists_when_empty: true,
+        kind: Kind::Weather,
     },
 ];
 
