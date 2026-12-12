@@ -503,7 +503,22 @@ mod tests {
         done(&dir);
         // The background sleep is gone too, after the SIGKILL at the latest.
         std::thread::sleep(KILL_AFTER + Duration::from_millis(200));
-        // SAFETY: signal 0 only checks that the group exists.
-        assert_eq!(unsafe { libc::kill(-pid, 0) }, -1);
+        assert_eq!(running_in_group(pid), 0);
+    }
+
+    /// Processes of group `pgid` still running. Zombies do not count: where
+    /// nothing reaps orphans (a container without an init), they stay.
+    fn running_in_group(pgid: i32) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
+            .filter(|stat| {
+                // After the command's closing parenthesis: state, ppid, pgrp.
+                let rest = stat.rsplit_once(") ").map_or("", |(_, rest)| rest);
+                let fields: Vec<&str> = rest.split_whitespace().collect();
+                fields.len() > 2 && fields[0] != "Z" && fields[2] == pgid.to_string()
+            })
+            .count()
     }
 }

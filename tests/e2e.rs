@@ -199,7 +199,8 @@ fn typing_in_root_changes_the_list_once_a_key() {
     }
 }
 
-fn copy(session: &Session, args: &[&str], input: &[u8]) {
+/// Copies `input` with wl-copy; false when wl-copy refused the arguments.
+fn copy(session: &Session, args: &[&str], input: &[u8]) -> bool {
     use std::io::Write;
     let mut child = session
         .command("wl-copy")
@@ -211,7 +212,7 @@ fn copy(session: &Session, args: &[&str], input: &[u8]) {
         .expect("clipboard tests need wl-clipboard");
     child.stdin.take().unwrap().write_all(input).unwrap();
     // wl-copy forks to serve the paste and its first process ends.
-    child.wait().unwrap();
+    child.wait().unwrap().success()
 }
 
 #[test]
@@ -227,18 +228,22 @@ fn clipboard_history_records_copies_newest_first() {
     session.rn(&["open", "clipboard"]);
     session.wait_titles("history", |t| t == ["first entry"]);
 
-    copy(&session, &[], b"second entry");
-    copy(&session, &["--sensitive"], b"hunter2");
-    copy(&session, &["--type", "image/png"], &png(30, 20));
-    // Copied again: back on top, not twice.
-    copy(&session, &[], b"first entry");
+    // Each copy waits to be recorded: the watcher reads what the clipboard
+    // holds when it runs, so a copy right after another could replace it.
     // A shown history lists each copy as it is recorded.
-    let titles = session.wait_titles("history", |t| t.len() == 3 && t[0] == "first entry");
-    assert_eq!(
-        titles,
-        ["first entry", "Image 30×20", "second entry"],
-        "no password"
-    );
+    copy(&session, &[], b"second entry");
+    session.wait_titles("second", |t| t == ["second entry", "first entry"]);
+    // wl-copy before 2.3 has no --sensitive; it then copies nothing.
+    if copy(&session, &["--sensitive"], b"hunter2") {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    copy(&session, &["--type", "image/png"], &png(30, 20));
+    session.wait_titles("image", |t| t.len() >= 3 && t[0] == "Image 30×20");
+    // Copied again: back on top, not twice, and no password.
+    copy(&session, &[], b"first entry");
+    session.wait_titles("history", |t| {
+        t == ["first entry", "Image 30×20", "second entry"]
+    });
 
     session.rn(&["open", "clipboard", "second"]);
     session.wait_titles("history for second", |t| t == ["second entry"]);
@@ -776,6 +781,13 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
         return;
     };
     add_script(&session, "zz-tool", "#!/bin/sh\n# @title Zz tool\n");
+    // Apps of its own, so the list fills on a system with few.
+    let apps = session.path("data").join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    for n in 0..12 {
+        let entry = format!("[Desktop Entry]\nType=Application\nName=App {n}\nExec=true\n");
+        std::fs::write(apps.join(format!("rn-test-{n}.desktop")), entry).unwrap();
+    }
     // Compact, the default: the field alone.
     session.rn(&["toggle"]);
     std::thread::sleep(Duration::from_millis(200));
@@ -787,7 +799,7 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
     std::fs::write(config.join("config.toml"), "[window]\ncompact = false\n").unwrap();
     session.rn(&["reload"]);
     let titles = session.wait_titles("not compact", |t| !t.is_empty());
-    // Enough to fill the list; the headless session has the system's apps.
+    // Enough to fill the list.
     assert!(titles.len() > 8, "{titles:?}");
     assert!(
         !titles.contains(&"Zz tool".to_string()),
