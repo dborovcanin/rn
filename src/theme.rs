@@ -130,14 +130,15 @@ impl Theme {
         let family = self.font.family.replace(['"', '\\'], "");
         // Sizes as they were drawn at 12 pt, scaled to the theme's size.
         let pt = |at12: f32| format!("{:.1}pt", at12 * self.font.size.clamp(4.0, 72.0) / 12.0);
-        // The footer's small text in whole pixels: at 13.33 px (10 pt) the
-        // tops of round digits fall between rows and the clock looks cut.
-        let footer_size = format!(
+        // Small text in whole pixels: at 13.33 px (10 pt) the tops of round
+        // digits fall between rows and look cut, in the clock and the
+        // model picker alike.
+        let small = format!(
             "{:.0}px",
             10.0 * self.font.size.clamp(4.0, 72.0) / 12.0 * 96.0 / 72.0
         );
-        let (base, entry, small, value, arrow, preview) =
-            (pt(12.0), pt(15.0), pt(10.0), pt(17.0), pt(13.0), pt(11.0));
+        let (base, entry, value, arrow, preview) =
+            (pt(12.0), pt(15.0), pt(17.0), pt(13.0), pt(11.0));
         let (bw, radius, item) = (w.border_width, w.radius, w.radius_item);
         let hover = accent.alpha(0.10);
         let selected = accent.alpha(0.25);
@@ -201,7 +202,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .details {{ font-size: {small}; }}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;
-  border-top: 1px solid {line}; background: {footer}; font-size: {footer_size};
+  border-top: 1px solid {line}; background: {footer}; font-size: {small};
 }}
 .footer .clock, .footer .weather, .footer .status, .footer .hint-label {{ opacity: 0.6; }}
 .footer .hint-main, .footer .hint-label {{ margin-right: 6px; }}
