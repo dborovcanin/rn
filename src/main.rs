@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | clip [status | pause | resume | toggle] | mem | rows | footer | reload | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | clip [status | pause | resume | toggle] | mem | rows | footer | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let request = match args.as_slice() {
         ["daemon"] => return ipc::exec_daemon(),
         ["index"] => return index(),
+        ["check"] => return check(),
         ["clip-store"] => {
             return match rn::clipboard::store_from_wl_paste() {
                 Ok(true) => {
@@ -97,4 +98,33 @@ fn index() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `rn check`: the views and scripts with their prefixes, and what is wrong
+/// with them; fails when anything is.
+fn check() -> ExitCode {
+    println!("views");
+    for view in views::VIEWS {
+        let prefix = view.typed_prefix().unwrap_or_default();
+        println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
+    }
+    let dir = rn::scripts::dir();
+    let scripts = rn::scripts::Scripts::scan(&dir);
+    println!("scripts in {}", rn::dirs::tilde(&dir.to_string_lossy()));
+    for script in &scripts.list {
+        let prefix = script.typed_prefix().unwrap_or_default();
+        let mode = format!("{:?}", script.mode).to_lowercase();
+        println!(
+            "  {:<12} {prefix:<6} {mode:<7} rn run {}",
+            script.name, script.name
+        );
+    }
+    if scripts.warnings.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    println!("warnings");
+    for warning in &scripts.warnings {
+        println!("  {warning}");
+    }
+    ExitCode::FAILURE
 }

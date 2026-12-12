@@ -12,5 +12,6 @@ pub mod frecency;
 pub mod index;
 pub mod ipc;
 pub mod rank;
+pub mod scripts;
 pub mod theme;
 pub mod views;
