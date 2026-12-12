@@ -86,3 +86,14 @@ id = "rs"
 name = "docs.rs"
 url = "https://docs.rs/releases/search?query={query}"
 prefix = "rs"
+
+[ai]
+# The AI chat: Tab in an empty root search, or "ai: question". The backend
+# that answers, by its name below.
+default = "codex"
+
+# Codex: the installed codex CLI with its own ChatGPT login (codex login).
+# command is the executable; model and effort are optional, else Codex's own
+# defaults from ~/.codex/config.toml. Listing any backend replaces this list.
+[ai.backends.codex]
+type = "codex"

@@ -65,6 +65,32 @@ pub trait Backend: Send {
     fn release(&mut self) {}
 }
 
+/// The backend `[ai]` names as its default, or why there is none.
+pub fn backend(config: &crate::config::Ai) -> Result<Box<dyn Backend>, String> {
+    let named = config
+        .backends
+        .get(&config.default)
+        .ok_or_else(|| format!("[ai] default = {:?} names no backend", config.default))?;
+    match named.kind.as_str() {
+        "codex" => Ok(Box::new(crate::codex::Codex::new(
+            named.command.as_deref().unwrap_or("codex"),
+        ))),
+        other => Err(format!(
+            "[ai.backends.{}] type = {other:?} is not one rn has",
+            config.default
+        )),
+    }
+}
+
+/// What a backend is told when nothing is picked: the config's choice.
+pub fn default_options(config: &crate::config::Ai) -> Options {
+    let named = config.backends.get(&config.default);
+    Options {
+        model: named.and_then(|b| b.model.clone()),
+        effort: named.and_then(|b| b.effort.clone()),
+    }
+}
+
 /// `history` as one text, for a backend that starts over with a conversation
 /// it has not seen: the earlier messages, then the new one.
 pub fn transcript(history: &[Message]) -> String {
@@ -89,6 +115,17 @@ pub fn transcript(history: &[Message]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_backend_comes_from_the_config() {
+        let mut config = crate::config::Ai::default();
+        assert!(backend(&config).is_ok());
+        config.default = "nothing".into();
+        assert!(backend(&config).err().unwrap().contains("names no backend"));
+        config.default = "codex".into();
+        config.backends.get_mut("codex").unwrap().kind = "telepathy".into();
+        assert!(backend(&config).err().unwrap().contains("telepathy"));
+    }
 
     #[test]
     fn a_transcript_carries_the_earlier_messages() {

@@ -13,6 +13,46 @@ pub struct Config {
     pub window: Window,
     pub web: Web,
     pub weather: Weather,
+    pub ai: Ai,
+}
+
+/// The AI chat: which backend answers, and the backends by name.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Ai {
+    pub default: String,
+    pub backends: std::collections::BTreeMap<String, AiBackend>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct AiBackend {
+    /// "codex" or "anthropic".
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// The executable, for "codex".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The model and reasoning effort; the backend's own default without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// A command printing the API key, for HTTP backends: never the key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_command: Option<String>,
+}
+
+impl Default for Ai {
+    fn default() -> Self {
+        let codex = AiBackend {
+            kind: "codex".into(),
+            ..AiBackend::default()
+        };
+        Self {
+            default: "codex".into(),
+            backends: [("codex".to_string(), codex)].into(),
+        }
+    }
 }
 
 /// The forecast from Open-Meteo, fetched in the background for the root
