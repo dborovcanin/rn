@@ -500,3 +500,41 @@ for w in apple apricot banana; do case $w in "$1"*) echo $w;; esac; done
     session.rn(&["press", "Return"]);
     assert_eq!(wait_file(&session, "found"), "apricot\n");
 }
+
+#[test]
+fn a_script_prefix_opens_its_view_from_root() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "cities",
+        "#!/bin/sh\n# @title Cities\n# @mode list\n# @prefix w\n\
+         [ \"$1\" = select ] && exit\nprintf 'Belgrade\\nBerlin\\nParis\\n'\n",
+    );
+    add_script(
+        &session,
+        "note",
+        "#!/bin/sh\n# @title Note\n# @prefix n\necho \"$RN_QUERY\" > \"$HOME/note\"\n",
+    );
+    session.rn(&["toggle"]);
+    session.rn(&["type", ":"]);
+    let rows = session.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "Cities" && r[1].starts_with("w:")),
+        "{rows:?}"
+    );
+
+    session.rn(&["type", "w: be"]);
+    let titles = session.wait_titles("w: be", |t| t.len() == 2);
+    assert_eq!(titles, ["Belgrade", "Berlin"]);
+
+    // A silent script's prefix: one row, run with what was typed.
+    session.rn(&["type", ""]);
+    session.rn(&["press", "BackSpace"]);
+    session.rn(&["type", "n: buy milk"]);
+    assert_eq!(session.wait_titles("n:", |t| t.len() == 1), ["Note"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "note"), "buy milk\n");
+}

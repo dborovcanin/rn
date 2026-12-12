@@ -724,6 +724,22 @@ impl Launcher {
             });
             return;
         }
+        let script = match self.kind() {
+            Kind::Root => self
+                .scripts
+                .borrow()
+                .split_prefix(&text)
+                .map(|(i, rest)| (self.scripts.borrow().list[i].clone(), rest.to_string())),
+            _ => None,
+        };
+        if let Some((script, rest)) = script {
+            let this = self.clone();
+            glib::idle_add_local_once(move || {
+                this.open_script_view(script, &rest);
+                this.entry.set_position(-1);
+            });
+            return;
+        }
         self.refresh();
     }
 
@@ -751,7 +767,7 @@ impl Launcher {
         match kind {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
-                self.rows.set(view_rows(), false);
+                self.rows.set(view_rows(&self.scripts.borrow()), false);
             }
             Kind::Root => {
                 // Calculator; apps, then scripts, whose names match; files;
@@ -1182,6 +1198,12 @@ impl Launcher {
                 self.frecency.borrow_mut().record(&app.key(), now);
                 self.hide();
             }
+            Action::OpenScript(name) => {
+                let script = self.scripts.borrow().get(&name).cloned();
+                if let Some(script) = script {
+                    self.open_script_view(script, "");
+                }
+            }
             Action::OpenView(view) => {
                 self.set_view(view);
                 self.set_query("");
@@ -1438,7 +1460,7 @@ fn hints(action: &Action) -> Vec<Hint> {
     const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
     match action {
         Action::Launch(_) => vec![hint("Open application", RETURN)],
-        Action::OpenView(_) => vec![hint("Open view", RETURN)],
+        Action::OpenView(_) | Action::OpenScript(_) => vec![hint("Open view", RETURN)],
         Action::OpenPath(_) => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
@@ -1484,22 +1506,28 @@ fn script_row(script: &Script, root: bool) -> Row {
     }
 }
 
-/// Every view with a prefix, for `:`.
-fn view_rows() -> Vec<Row> {
-    VIEWS
-        .iter()
-        .enumerate()
-        .filter_map(|(i, view)| {
-            Some(Row {
-                title: view.title.into(),
-                subtitle: format!("{}   rn toggle {}", view.typed_prefix()?, view.name),
-                icon: Icon::Name("view-list-symbolic".into()),
-                accessory: String::new(),
-                action: Action::OpenView(i),
-                card: None,
-            })
+/// Every view and script with a prefix, for `:`.
+fn view_rows(scripts: &Scripts) -> Vec<Row> {
+    let views = VIEWS.iter().enumerate().filter_map(|(i, view)| {
+        Some(Row {
+            title: view.title.into(),
+            subtitle: format!("{}   rn toggle {}", view.typed_prefix()?, view.name),
+            icon: Icon::Name("view-list-symbolic".into()),
+            accessory: String::new(),
+            action: Action::OpenView(i),
+            card: None,
         })
-        .collect()
+    });
+    let scripts = scripts.list.iter().filter_map(|script| {
+        Some(Row {
+            title: script.title.clone(),
+            subtitle: format!("{}   rn run {}", script.typed_prefix()?, script.name),
+            accessory: "Script".into(),
+            action: Action::OpenScript(script.name.clone()),
+            ..script_row(script, false)
+        })
+    });
+    views.chain(scripts).collect()
 }
 
 /// What a run of `script` with `args` and `query` is given: `args`, or
