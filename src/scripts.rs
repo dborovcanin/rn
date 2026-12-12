@@ -52,6 +52,12 @@ pub struct Arg {
     pub default: String,
 }
 
+impl Arg {
+    pub fn is_directory(&self) -> bool {
+        matches!(self.name.as_str(), "dir" | "directory")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Script {
     /// The file name without its extension: `rn run <name>`.

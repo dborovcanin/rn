@@ -771,6 +771,27 @@ printf '%s\t%s\n' "$RN_ARG_who" "$RN_ARG_tone"
 }
 
 #[test]
+fn cancelling_the_directory_picker_keeps_text_search_open() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "text",
+        "#!/bin/sh\n# @title Search text\n# @prefix t\n# @mode live\n# @arg dir \"Directory\" ~\nprintf '%s\\n' \"$RN_ARG_dir\"\n",
+    );
+    session.rn(&["run", "text"]);
+    let home = session.path("home").to_string_lossy().into_owned();
+    session.wait_titles("Text search", |rows| rows == [home.as_str()]);
+    session.rn(&["press", "Tab"]);
+    for _ in 0..2 {
+        session.rn(&["press", "ctrl+o"]);
+        session.rn(&["press", "Escape"]);
+        assert_eq!(session.rows()[0][0], home);
+    }
+}
+
+#[test]
 fn a_script_prefix_opens_its_view_from_root() {
     let Some(session) = Session::try_start() else {
         return;

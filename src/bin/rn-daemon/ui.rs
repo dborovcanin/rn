@@ -13,7 +13,7 @@ use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, glib};
+use gtk4::{self as gtk, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::calc::{self, Answer};
@@ -130,6 +130,7 @@ pub struct Launcher {
     release_wait: RefCell<Option<glib::SourceId>>,
     /// A script view's `@arg` fields, after the search field.
     fields: RefCell<Vec<gtk::Entry>>,
+    directory_picker: RefCell<Option<gio::Cancellable>>,
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
@@ -322,6 +323,7 @@ impl Launcher {
             effort_picked: RefCell::default(),
             release_wait: RefCell::default(),
             fields: RefCell::default(),
+            directory_picker: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
             rows,
@@ -1236,6 +1238,7 @@ impl Launcher {
     /// The window shows `script`'s view, empty, with `query` typed.
     fn enter_script_view(&self, script: &Script, query: &str) {
         self.set_view(0);
+        self.ask.set_visible(false);
         self.set_query(query);
         self.chip.set_text(&script.title);
         self.chip.set_visible(true);
@@ -1258,7 +1261,21 @@ impl Launcher {
             field.add_css_class("arg");
             field.set_placeholder_text(Some(&arg.placeholder));
             field.set_text(&memory.value(script, arg));
-            field.set_width_chars(16);
+            field.set_width_chars(if arg.is_directory() { 24 } else { 16 });
+            if arg.is_directory() {
+                let position = gtk::EntryIconPosition::Secondary;
+                field.set_icon_from_icon_name(position, Some("folder-open-symbolic"));
+                field.set_icon_activatable(position, true);
+                field.set_icon_tooltip_text(position, Some("Select folder (Ctrl+O)"));
+                let me = self.me.clone();
+                field.connect_icon_release(move |entry, icon| {
+                    if icon == position
+                        && let Some(this) = me.upgrade()
+                    {
+                        this.open_directory_picker(entry);
+                    }
+                });
+            }
             let me = self.me.clone();
             field.connect_changed(move |_| {
                 if let Some(this) = me.upgrade() {
@@ -1271,9 +1288,56 @@ impl Launcher {
     }
 
     fn remove_fields(&self) {
+        self.close_directory_picker();
         for field in self.fields.borrow_mut().drain(..) {
             self.bar.remove(&field);
         }
+    }
+
+    fn open_directory_picker(&self, field: &gtk::Entry) {
+        if self.directory_picker.borrow().is_some() {
+            return;
+        }
+        let dialog = gtk::FileDialog::builder().title("Select folder").build();
+        let text = field.text();
+        let folder = rn::dirs::expand(if text.is_empty() { "~" } else { &text });
+        dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+
+        let cancel = gio::Cancellable::new();
+        self.directory_picker.replace(Some(cancel.clone()));
+        // A regular chooser cannot receive input over an exclusive layer
+        // surface. Give it the foreground until it returns.
+        self.window.set_keyboard_mode(KeyboardMode::None);
+        self.window.set_layer(Layer::Bottom);
+        let (me, field, request) = (self.me.clone(), field.clone(), cancel.clone());
+        dialog.select_folder(Some(&self.window), Some(&cancel), move |result| {
+            let Some(this) = me.upgrade() else { return };
+            if this.directory_picker.borrow().as_ref() != Some(&request) {
+                return;
+            }
+            this.directory_picker.take();
+            this.restore_launcher_layer();
+            if let Ok(folder) = result
+                && let Some(path) = folder.path()
+                && let Some(path) = path.to_str()
+            {
+                field.set_text(path);
+            }
+            field.grab_focus();
+            field.set_position(-1);
+        });
+    }
+
+    fn close_directory_picker(&self) {
+        if let Some(cancel) = self.directory_picker.take() {
+            cancel.cancel();
+            self.restore_launcher_layer();
+        }
+    }
+
+    fn restore_launcher_layer(&self) {
+        self.window.set_layer(Layer::Overlay);
+        self.window.set_keyboard_mode(KeyboardMode::Exclusive);
     }
 
     /// A field changed: a list or live script runs again with it.
@@ -1696,6 +1760,7 @@ impl Launcher {
     /// Keeps ordinary views ready for reopening. Menus belong to the
     /// requesting client, so their input and results are dropped on close.
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
+        self.close_directory_picker();
         self.window.set_visible(false);
         if self.answer_dmenu(picked) {
             self.set_view(0);
@@ -2353,6 +2418,10 @@ impl Launcher {
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let clipboard = self.kind() == Kind::Clipboard;
         let at_end = self.entry.position() as usize >= self.entry.text().chars().count();
+        if key == gdk::Key::Escape && self.directory_picker.borrow().is_some() {
+            self.close_directory_picker();
+            return glib::Propagation::Stop;
+        }
         // An open picker's list takes its own keys, Escape closing it.
         let in_popover = gtk::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|f| f.ancestor(gtk::Popover::static_type()).is_some());
@@ -2361,6 +2430,16 @@ impl Launcher {
         }
         if key == gdk::Key::Escape {
             self.hide();
+        } else if ctrl
+            && !shift
+            && (key == gdk::Key::o || key == gdk::Key::O)
+            && let Some(field) = self
+                .focused_field()
+                .checked_sub(1)
+                .and_then(|i| self.fields.borrow().get(i).cloned())
+                .filter(|entry| entry.icon_name(gtk::EntryIconPosition::Secondary).is_some())
+        {
+            self.open_directory_picker(&field);
         } else if ctrl && !shift && (key == gdk::Key::w || key == gdk::Key::W) {
             // In whichever field has the cursor: search, a script's, the chat's.
             if let Some(field) = gtk::prelude::GtkWindowExt::focus(&self.window)

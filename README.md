@@ -256,6 +256,9 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
 | `@timeout 10` | seconds before a `silent` or `output` run is stopped (default 30) |
 | `@every 6h` | also run in the background this often and when the daemon starts (`s`, `m`, `h`, `d`; at least 1 minute) |
 
+- **Directory fields:** An argument named `dir` or `directory` has a folder
+  picker. Click the folder icon, or press Ctrl+O while the field has focus.
+  You can also type the path directly.
 - **Rows** (`list` and `live`) are `label<TAB>subtitle<TAB>icon<TAB>value`;
   only the label is needed, so plain `ls` output works. Picking a row runs
   the script again as `script select <value>`.
