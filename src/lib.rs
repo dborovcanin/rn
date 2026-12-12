@@ -14,6 +14,7 @@ pub mod frecency;
 pub mod index;
 pub mod ipc;
 pub mod jsonrpc;
+pub mod markdown;
 pub mod process;
 pub mod rank;
 pub mod scripts;
