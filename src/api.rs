@@ -251,13 +251,13 @@ fn entry_json(e: &Entry) -> Value {
     entry
 }
 
-/// The order entries are listed in, largest first: pinned, last copied, id.
+/// The order entries are listed in, largest first: pinned, time, copy order.
 fn sort_key(e: &Entry) -> (bool, i64, i64) {
-    (e.pinned, e.used_at, e.id)
+    (e.pinned, e.used_at, e.copy_order)
 }
 
 fn cursor(e: &Entry) -> String {
-    format!("{}:{}:{}", u8::from(e.pinned), e.used_at, e.id)
+    format!("{}:{}:{}", u8::from(e.pinned), e.used_at, e.copy_order)
 }
 
 fn parse_cursor(text: &str) -> Option<(bool, i64, i64)> {

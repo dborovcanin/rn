@@ -9,7 +9,8 @@
 //! twice. Past `max_entries` or `max_total`, the entries copied longest ago
 //! go first; pinned entries never go and count toward neither limit.
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -72,6 +73,7 @@ pub struct Entry {
     pub created_at: i64,
     /// When last copied: the history's order.
     pub used_at: i64,
+    pub(crate) copy_order: i64,
     /// Times copied.
     pub uses: u32,
     pub pinned: bool,
@@ -107,6 +109,7 @@ impl Limits {
 pub struct Store {
     conn: Connection,
     dir: PathBuf,
+    stable_ids: Cell<bool>,
 }
 
 const SCHEMA: &str = "
@@ -126,7 +129,16 @@ CREATE TABLE IF NOT EXISTS entries (
     uses INTEGER NOT NULL DEFAULT 1,
     pinned INTEGER NOT NULL DEFAULT 0
 );
-CREATE INDEX IF NOT EXISTS entries_order ON entries (pinned DESC, used_at DESC, id DESC);
+";
+
+const STABLE_IDS: &str = "
+ALTER TABLE entries ADD COLUMN copy_order INTEGER NOT NULL DEFAULT 0;
+UPDATE entries SET copy_order = id;
+DROP INDEX IF EXISTS entries_order;
+CREATE INDEX entries_order ON entries (pinned DESC, used_at DESC, copy_order DESC);
+CREATE TABLE clipboard_sequence (last_copy INTEGER NOT NULL);
+INSERT INTO clipboard_sequence SELECT COALESCE(MAX(id), 0) FROM entries;
+PRAGMA user_version = 1;
 ";
 
 const COLUMNS: &str = "id, hash, kind, mime, preview, excerpt, size, width, height, created_at, \
@@ -137,14 +149,22 @@ impl Store {
     pub fn open(dir: &Path) -> rusqlite::Result<Self> {
         std::fs::create_dir_all(dir.join("clipboard"))
             .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-        let conn = Connection::open(dir.join("clipboard.db"))?;
+        let mut conn = Connection::open(dir.join("clipboard.db"))?;
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.execute_batch(SCHEMA)?;
+        if !has_stable_ids(&conn)? {
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            if !has_stable_ids(&tx)? {
+                tx.execute_batch(SCHEMA)?;
+                tx.execute_batch(STABLE_IDS)?;
+            }
+            tx.commit()?;
+        }
         Ok(Self {
             conn,
             dir: dir.to_path_buf(),
+            stable_ids: Cell::new(true),
         })
     }
 
@@ -161,9 +181,24 @@ impl Store {
         )
         .ok()?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).ok()?;
+        let stable_ids = has_stable_ids(&conn).ok()?;
         Some(Self {
             conn,
             dir: dir.to_path_buf(),
+            stable_ids: Cell::new(stable_ids),
+        })
+    }
+
+    /// Read legacy histories before the first write. A long-lived reader
+    /// switches to the new order as soon as the writer migrates the database.
+    fn order_column(&self) -> rusqlite::Result<&'static str> {
+        if !self.stable_ids.get() {
+            self.stable_ids.set(has_stable_ids(&self.conn)?);
+        }
+        Ok(if self.stable_ids.get() {
+            "copy_order"
+        } else {
+            "id"
         })
     }
 
@@ -192,40 +227,44 @@ impl Store {
             return Ok(None);
         };
         let hash = hash(mime, bytes);
-        if let Some(id) = self
+        let file = self.file(&hash);
+        let thumb = self.dir.join("clipboard").join(format!("{hash}.thumb.png"));
+        let tx = self
             .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let order: i64 = tx.query_row(
+            "UPDATE clipboard_sequence SET last_copy = last_copy + 1 RETURNING last_copy",
+            [],
+            |row| row.get(0),
+        )?;
+        if let Some(id) = tx
             .query_row("SELECT id FROM entries WHERE hash = ?1", [&hash], |r| {
                 r.get::<_, i64>(0)
             })
             .optional()?
         {
-            // The next id too: within one second, the time alone does not
-            // put it above what was copied since.
-            let new_id: i64 = self
-                .conn
-                .query_row("SELECT MAX(id) + 1 FROM entries", [], |r| r.get(0))?;
-            self.conn.execute(
-                "UPDATE entries SET used_at = ?1, uses = uses + 1, id = ?2 WHERE id = ?3",
-                params![now, new_id, id],
+            tx.execute(
+                "UPDATE entries SET used_at = ?1, uses = uses + 1, copy_order = ?2 WHERE id = ?3",
+                params![now, order, id],
             )?;
-            return Ok(Some(new_id));
+            tx.commit()?;
+            return Ok(Some(id));
         }
         let inline = item.kind != Kind::Image && bytes.len() <= INLINE_MAX;
         if !inline {
-            write_atomic(&self.file(&hash), bytes)
+            write_atomic(&file, bytes)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         }
         if item.kind == Kind::Image {
-            let thumb = self.dir.join("clipboard").join(format!("{hash}.thumb.png"));
             if let Err(error) = write_thumbnail(bytes, &thumb) {
                 eprintln!("rn: no thumbnail for a copied image: {error}");
             }
         }
         let text = inline.then(|| String::from_utf8_lossy(bytes).into_owned());
-        self.conn.execute(
+        tx.execute(
             "INSERT INTO entries (hash, kind, mime, preview, excerpt, text, size, width, height,
-                                  created_at, used_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                                  created_at, used_at, id, copy_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10, ?11, ?11)",
             params![
                 hash,
                 item.kind.as_str(),
@@ -237,26 +276,29 @@ impl Store {
                 item.size.map(|s| s.0),
                 item.size.map(|s| s.1),
                 now,
+                order,
             ],
         )?;
-        let id = self.conn.last_insert_rowid();
+        tx.commit()?;
         self.evict(limits)?;
-        Ok(Some(id))
+        Ok(Some(order))
     }
 
     /// Every entry, newest first, pinned ones leading.
     pub fn list(&self) -> rusqlite::Result<Vec<Entry>> {
+        let order = self.order_column()?;
         let mut statement = self.conn.prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM entries ORDER BY pinned DESC, used_at DESC, id DESC"
+            "SELECT {COLUMNS}, {order} FROM entries ORDER BY pinned DESC, used_at DESC, {order} DESC"
         ))?;
         let rows = statement.query_map([], entry_from_row)?;
         rows.collect()
     }
 
     pub fn get(&self, id: i64) -> rusqlite::Result<Option<Entry>> {
+        let order = self.order_column()?;
         self.conn
             .query_row(
-                &format!("SELECT {COLUMNS} FROM entries WHERE id = ?1"),
+                &format!("SELECT {COLUMNS}, {order} FROM entries WHERE id = ?1"),
                 [id],
                 entry_from_row,
             )
@@ -318,7 +360,7 @@ impl Store {
         let mut doomed: Vec<(i64, String)> = Vec::new();
         {
             let mut statement = self.conn.prepare(
-                "SELECT id, hash, size FROM entries WHERE pinned = 0 ORDER BY used_at ASC, id ASC",
+                "SELECT id, hash, size FROM entries WHERE pinned = 0 ORDER BY used_at ASC, copy_order ASC",
             )?;
             let mut rows = statement.query([])?;
             while over(count, total) {
@@ -340,6 +382,11 @@ impl Store {
     }
 }
 
+fn has_stable_ids(conn: &Connection) -> rusqlite::Result<bool> {
+    conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+        .map(|version| version >= 1)
+}
+
 fn entry_from_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
     Ok(Entry {
         id: row.get(0)?,
@@ -355,6 +402,7 @@ fn entry_from_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
         used_at: row.get(10)?,
         uses: row.get(11)?,
         pinned: row.get(12)?,
+        copy_order: row.get(13)?,
     })
 }
 
@@ -730,18 +778,51 @@ mod tests {
     #[test]
     fn copies_are_listed_newest_first_and_repeats_move_up() {
         let (mut s, dir) = store("order");
-        s.insert("text/plain", b"one", 1, NO_LIMITS).unwrap();
-        s.insert("text/plain", b"two", 2, NO_LIMITS).unwrap();
-        s.insert("UTF8_STRING", b"one", 3, NO_LIMITS).unwrap();
+        let one = s.insert("text/plain", b"one", 1, NO_LIMITS).unwrap();
+        let two = s.insert("text/plain", b"two", 2, NO_LIMITS).unwrap();
+        assert_eq!(s.insert("UTF8_STRING", b"one", 3, NO_LIMITS).unwrap(), one);
         assert_eq!(previews(&s), ["one", "two"]);
         assert_eq!(s.list().unwrap()[0].uses, 2);
         // Within the same second as well.
-        s.insert("text/plain", b"two", 3, NO_LIMITS).unwrap();
+        assert_eq!(s.insert("text/plain", b"two", 3, NO_LIMITS).unwrap(), two);
         assert_eq!(previews(&s), ["two", "one"]);
         assert_eq!(
             s.insert("text/plain", b"  \n ", 4, NO_LIMITS).unwrap(),
             None
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn legacy_entries_keep_their_ids_and_deleted_ids_are_not_reused() {
+        let dir = std::env::temp_dir().join(format!("rn-clip-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Connection::open(dir.join("clipboard.db")).unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute(
+            "INSERT INTO entries (id, hash, kind, mime, preview, excerpt, text, size, created_at,
+                                  used_at)
+             VALUES (42, ?1, 'text', 'text/plain', 'old', 'old', 'old', 3, 10, 10)",
+            [hash("text/plain", b"old")],
+        )
+        .unwrap();
+        drop(db);
+        let reader = Store::open_read_only(&dir).unwrap();
+        assert_eq!(reader.list().unwrap()[0].id, 42);
+
+        let mut writer = Store::open(&dir).unwrap();
+        assert_eq!(
+            writer.insert("text/plain", b"old", 10, NO_LIMITS).unwrap(),
+            Some(42)
+        );
+        assert_eq!(reader.get(42).unwrap().unwrap().copy_order, 43);
+        assert_eq!(reader.content(42).unwrap().unwrap().1, b"old");
+        writer.delete(42).unwrap();
+        assert_eq!(
+            writer.insert("text/plain", b"new", 10, NO_LIMITS).unwrap(),
+            Some(44)
+        );
+        assert!(reader.get(42).unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
