@@ -60,8 +60,12 @@ impl Ranker {
             .into_iter()
             .map(|(score, i)| (score as f64 * (1.0 + boost(i)), i))
             .collect();
-        found.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        found.truncate(limit);
+        let order = |a: &(f64, usize), b: &(f64, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+        if limit < found.len() {
+            found.select_nth_unstable_by(limit, order);
+            found.truncate(limit);
+        }
+        found.sort_unstable_by(order);
         found.into_iter().map(|(_, i)| i).collect()
     }
 
@@ -268,5 +272,14 @@ mod tests {
     #[test]
     fn limit_caps_the_results() {
         assert_eq!(Ranker::default().rank(ITEMS, "f", 1).len(), 1);
+    }
+
+    #[test]
+    fn a_limited_ranking_is_the_same_prefix_even_with_ties() {
+        let entries: Vec<_> = (0..100).map(|_| It("item", "")).collect();
+        let mut ranker = Ranker::default();
+        let boost = |i: usize| (i % 3) as f64;
+        let all = ranker.rank_by(&entries, "item", usize::MAX, boost);
+        assert_eq!(ranker.rank_by(&entries, "item", 9, boost), all[..9]);
     }
 }

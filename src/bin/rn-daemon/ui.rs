@@ -1368,6 +1368,13 @@ impl Launcher {
             return Vec::new();
         };
         let rows = self.script_rows.borrow();
+        if query.trim().is_empty() {
+            return rows
+                .iter()
+                .take(SCRIPT_ROWS)
+                .map(|row| list_row(script, row))
+                .collect();
+        }
         let found = self.ranker.borrow_mut().rank(&rows, query, SCRIPT_ROWS);
         found
             .into_iter()
