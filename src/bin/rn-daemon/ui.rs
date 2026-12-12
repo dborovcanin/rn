@@ -7,7 +7,7 @@ use crate::background::{Background, ClipState};
 use crate::chat::Chat;
 use crate::daemon;
 use crate::footer::{Footer, Hint, hint};
-use crate::loader::{self, Loader};
+use crate::loader::Loader;
 use crate::output::Output;
 use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, Row, RowList};
@@ -32,14 +32,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-const WIDTH: i32 = 960;
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
-/// The rule under the search field, with its margin.
-const RULE_HEIGHT: i32 = 6 + loader::HEIGHT;
-const HEIGHT: i32 = 600 + FOOTER_HEIGHT + RULE_HEIGHT;
-/// The list's share of the height, under the search field.
-const BODY_HEIGHT: i32 = HEIGHT - 76 - FOOTER_HEIGHT - RULE_HEIGHT;
 /// The list's width beside the clipboard preview.
 const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
@@ -147,6 +141,7 @@ pub struct Launcher {
     view: Cell<usize>,
     /// `[window] compact`: root is the field alone until something is typed.
     compact: Cell<bool>,
+    window_size: Cell<(i32, i32)>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
@@ -242,7 +237,6 @@ impl Launcher {
         window.set_anchor(Edge::Top, true);
         // As small as the content: the field alone, or the field and the
         // list. A resizable window keeps the size it was first shown at.
-        window.set_default_size(WIDTH, 1);
         window.set_resizable(false);
 
         let chip = gtk::Label::new(None);
@@ -270,7 +264,7 @@ impl Launcher {
         preview.root.set_visible(false);
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.add_css_class("body");
-        body.set_size_request(-1, BODY_HEIGHT);
+        body.set_vexpand(true);
         body.append(&rows.scroller);
         body.append(&preview.root);
         let output = Output::new();
@@ -282,15 +276,24 @@ impl Launcher {
         let loader = Loader::new();
         // The field and the list, or the chat in their place.
         let search = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        search.set_vexpand(true);
         search.append(&bar);
         search.append(&loader.root);
         search.append(&body);
         frame.append(&search);
         let chat_loader = Loader::new();
-        let chat = Chat::new(HEIGHT - FOOTER_HEIGHT - 20, &chat_loader.root);
+        let chat = Chat::new(&chat_loader.root);
         frame.append(&chat.root);
         let footer = Footer::new();
         let config = apply_config(&footer, &[&loader, &chat_loader]);
+        window.set_default_size(
+            config.window.width,
+            if config.window.compact {
+                1
+            } else {
+                config.window.height
+            },
+        );
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         window.set_child(Some(&frame));
@@ -328,6 +331,7 @@ impl Launcher {
             loader,
             view: Cell::new(0),
             compact: Cell::new(config.window.compact),
+            window_size: Cell::new((config.window.width, config.window.height)),
             quiet: Cell::new(false),
             generation: Cell::new(0),
             calculating: Cell::new(false),
@@ -441,12 +445,36 @@ impl Launcher {
         // the top edge, so the list grows down from a field that stays put.
         WidgetExt::realize(&self.window);
         if let Some(surface) = self.window.surface() {
-            let window = self.window.clone();
+            let this = Rc::downgrade(self);
             surface.connect_enter_monitor(move |_, monitor| {
-                let height = monitor.geometry().height();
-                window.set_margin(Edge::Top, ((height - HEIGHT) / 2).max(0));
+                if let Some(this) = this.upgrade() {
+                    this.center_on(monitor);
+                }
             });
         }
+    }
+
+    fn center_on(&self, monitor: &gdk::Monitor) {
+        let (_, height) = self.window_size.get();
+        let top = (monitor.geometry().height() - height).max(0) / 2;
+        self.window.set_margin(Edge::Top, top);
+    }
+
+    fn apply_window_size(&self) {
+        let (width, height) = self.window_size.get();
+        let height = if self.body.get_visible() { height } else { 1 };
+        self.window.set_default_size(width, height);
+        if let Some(surface) = self.window.surface() {
+            surface.request_layout();
+        }
+    }
+
+    fn apply_clipboard_width(&self, clipboard: bool) {
+        let (width, _) = self.window_size.get();
+        let clip_width = (width.saturating_mul(2) / 5).clamp(1, CLIP_LIST_WIDTH);
+        self.rows
+            .scroller
+            .set_size_request(if clipboard { clip_width } else { -1 }, -1);
     }
 
     /// A copy was recorded: a shown history lists it.
@@ -511,6 +539,19 @@ impl Launcher {
             self.refresh_weather_if_due();
         }
         self.reload_scripts_if_changed();
+        let size = (config.window.width, config.window.height);
+        let resized = self.window_size.replace(size) != size;
+        if resized {
+            self.apply_window_size();
+            self.apply_clipboard_width(self.kind() == Kind::Clipboard);
+        }
+        if resized
+            && let Some(surface) = self.window.surface()
+            && let Some(monitor) =
+                gdk::prelude::SurfaceExt::display(&surface).monitor_at_surface(&surface)
+        {
+            self.center_on(&monitor);
+        }
         if self.compact.replace(config.window.compact) != config.window.compact {
             self.refresh();
         }
@@ -1728,9 +1769,7 @@ impl Launcher {
         let clipboard = VIEWS[view].kind == Kind::Clipboard;
         self.preview.root.set_visible(clipboard);
         self.rows.scroller.set_hexpand(!clipboard);
-        self.rows
-            .scroller
-            .set_size_request(if clipboard { CLIP_LIST_WIDTH } else { -1 }, -1);
+        self.apply_clipboard_width(clipboard);
         if !clipboard {
             self.preview.clear();
         }
@@ -1830,9 +1869,7 @@ impl Launcher {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
             self.loader.root.set_visible(full);
-            if let Some(surface) = self.window.surface() {
-                surface.request_layout();
-            }
+            self.apply_window_size();
         }
         let mut searching = false;
         match kind {

@@ -143,6 +143,9 @@ impl Default for Web {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Window {
+    /// Dimensions in logical pixels. Compact mode uses only the width.
+    pub width: i32,
+    pub height: i32,
     /// Root shows the search field alone until something is typed. Off, it
     /// opens full, listing the apps and scripts used most.
     pub compact: bool,
@@ -154,6 +157,8 @@ pub struct Window {
 impl Default for Window {
     fn default() -> Self {
         Self {
+            width: 960,
+            height: 620,
             compact: true,
             animations: true,
         }
@@ -263,7 +268,11 @@ pub fn load() -> Config {
 }
 
 pub fn parse(text: &str) -> Result<Config, String> {
-    toml::from_str(text).map_err(|e| e.to_string())
+    let config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+    if config.window.width <= 0 || config.window.height <= 0 {
+        return Err("[window] width and height must be positive".into());
+    }
+    Ok(config)
 }
 
 #[cfg(test)]
@@ -288,6 +297,12 @@ mod tests {
         assert_eq!(config.clipboard.max_total_bytes(), 200 << 20);
         assert_eq!(config.footer.time_format, "%H:%M");
         assert!(config.window.animations);
+    }
+
+    #[test]
+    fn window_dimensions_must_be_positive() {
+        assert!(parse("[window]\nwidth = 0\n").is_err());
+        assert!(parse("[window]\nheight = -1\n").is_err());
     }
 
     #[test]

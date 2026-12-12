@@ -291,10 +291,15 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
 | `[clipboard]` | whether it is recorded, and how much is kept |
 | `[footer]` | the clock's format |
-| `[window]` | compact mode, animations |
+| `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[ai]` | the default AI tool, and each one's model and effort |
+
+Set `[window]` `width` and `height` in logical pixels. The defaults are
+960 × 620. Compact search uses the configured width and shows only the
+search field until results appear. GTK may grow the window to fit its
+contents if a dimension is too small.
 
 `rn reload` applies every setting but these, which are read when the
 daemon starts (`rn quit`, then any `rn` command): `[clipboard]`, and

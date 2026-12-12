@@ -106,7 +106,7 @@ fn code_part() -> (bool, gtk::Widget, gtk::Label) {
 
 impl Chat {
     /// `rule` goes under the header: the loading line while a reply waits.
-    pub fn new(height: i32, rule: &impl IsA<gtk::Widget>) -> Self {
+    pub fn new(rule: &impl IsA<gtk::Widget>) -> Self {
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
         back.add_css_class("flat");
         let title = gtk::Label::new(Some("Quick AI"));
@@ -154,7 +154,7 @@ impl Chat {
 
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("chat");
-        root.set_size_request(-1, height);
+        root.set_vexpand(true);
         root.append(&header);
         root.append(rule);
         root.append(&empty);

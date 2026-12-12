@@ -41,6 +41,9 @@ max_total = "200MB"
 time_format = "%H:%M"
 
 [window]
+# Width and full height in logical pixels. The compact search stays one line.
+width = 960
+height = 620
 # Root shows the search field alone until something is typed. false: it opens
 # full, listing the apps and scripts used most, then the other apps.
 compact = true

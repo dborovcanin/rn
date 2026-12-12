@@ -405,6 +405,54 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     );
 }
 
+#[test]
+fn window_dimensions_apply_to_full_and_compact_views() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let dir = session.path("config/rn");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.toml");
+    std::fs::write(&config, "[window]\nwidth = 760\nheight = 440\n").unwrap();
+
+    let wait_size = |matches: &dyn Fn(u32, u32) -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let (mem, _) = session.rn(&["mem"]);
+            if let Some((width, height)) = mem
+                .split_once("surface ")
+                .and_then(|(_, rest)| rest.split_once(','))
+                .and_then(|(size, _)| size.split_once('x'))
+                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+                && matches(width, height)
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "{mem}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    session.rn(&["open", "root", ""]);
+    wait_size(&|w, h| w == 760 && h < 150);
+    session.rn(&["type", "report"]);
+    wait_size(&|w, h| (w, h) == (760, 440));
+    session.rn(&["type", ""]);
+    wait_size(&|w, h| w == 760 && h < 150);
+
+    session.rn(&["open", "clipboard", ""]);
+    wait_size(&|w, h| (w, h) == (760, 440));
+    std::fs::write(&config, "[window]\nwidth = 800\nheight = 480\n").unwrap();
+    session.rn(&["reload"]);
+    wait_size(&|w, h| (w, h) == (800, 480));
+    session.rn(&["open", "ai", ""]);
+    wait_size(&|w, h| (w, h) == (800, 480));
+
+    std::fs::write(&config, "[window]\ncompact = false\n").unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["open", "root", ""]);
+    wait_size(&|w, h| (w, h) == (960, 620));
+}
+
 fn glib_year() -> String {
     let out = std::process::Command::new("date")
         .arg("+%Y")
