@@ -111,7 +111,7 @@ pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
         let Some((key, value)) = line.split_once('=').filter(|_| group) else {
             continue;
         };
-        let value = value.trim().to_string();
+        let value = unescape(value.trim());
         match key.trim() {
             "Type" if value != "Application" => return None,
             "NoDisplay" | "Hidden" if value == "true" => return None,
@@ -143,6 +143,30 @@ pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
         terminal,
         path: path.to_path_buf(),
     })
+}
+
+/// A value's string escapes: `\s`, `\n`, `\t`, `\r` and `\\`. They come
+/// before `Exec`'s own quoting, so `\\"` in the file is `\"` to `split`.
+/// Any other backslash is kept, for `split` and for lists (`\;`).
+fn unescape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => out.extend(['\\', other]),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 fn shown_in(list: &str, desktops: &[String]) -> bool {
@@ -329,6 +353,24 @@ mod tests {
             ["/opt/my app/run", "--a", "b \"c\"", "100%"]
         );
         assert_eq!(app("x %k").argv(), ["x", "/apps/fire.desktop"]);
+    }
+
+    #[test]
+    fn string_escapes_come_before_exec_quoting() {
+        // As written by a launcher script that execs a path through sh.
+        assert_eq!(
+            app(r#"/bin/sh -c "exec \\"\\$1\\"" app "/home/me/.local/bin/app""#).argv(),
+            [
+                "/bin/sh",
+                "-c",
+                "exec \"$1\"",
+                "app",
+                "/home/me/.local/bin/app"
+            ]
+        );
+        // Four backslashes in the file are one in the argument.
+        assert_eq!(app(r#"echo "a\\\\b""#).argv(), ["echo", r"a\b"]);
+        assert_eq!(app(r"echo a\sb").argv(), ["echo", "a", "b"]);
     }
 
     #[test]
