@@ -48,6 +48,8 @@ pub enum Action {
     OpenEngine(usize),
     /// Shows the forecast for the `i`th place found for the query.
     WeatherPlace(usize),
+    /// Shows the forecast for this place, typed into `w:`.
+    ShowPlace(String),
     /// Shown only, as a calculator error.
     Nothing,
 }

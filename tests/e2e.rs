@@ -806,13 +806,19 @@ fn fake_curl(session: &mut Session) {
         "temperature_2m_max":[5.0,2.0],"temperature_2m_min":[-1.0,-3.0]}}"#,
     )
     .unwrap();
+    std::fs::write(
+        home.join("testburg.json"),
+        r#"{"results":[{"name":"Testburg","latitude":46.0,"longitude":21.0,"country":"Testland"}]}"#,
+    )
+    .unwrap();
     let bin = session.path("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let path = bin.join("curl");
     std::fs::write(
         &path,
         "#!/bin/sh\nfor url; do :; done\necho \"$url\" >> \"$HOME/curl.log\"\n\
-         case $url in *geocoding*) cat \"$HOME/places.json\";; *) cat \"$HOME/forecast.json\";; esac\n",
+         case $url in *name=Testburg*) cat \"$HOME/testburg.json\";;\n\
+         *geocoding*) cat \"$HOME/places.json\";; *) cat \"$HOME/forecast.json\";; esac\n",
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -888,4 +894,44 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
             .any(|r| r[0] == "Weather" && r[1].starts_with("Set your place")),
         "{rows:?}"
     );
+}
+
+#[test]
+fn more_weather_places_list_in_w_and_open_from_the_cache() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_curl(&mut session);
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[weather]\nplace = \"Testville\"\nplaces = [\"Testburg\"]\n",
+    )
+    .unwrap();
+    session.rn(&["open", "weather", ""]);
+    let titles = session.wait_titles("overview", |t| t.len() == 2);
+    assert_eq!(titles, ["Testville, Testland", "Testburg, Testland"]);
+    assert_eq!(session.rows()[0][1], "3 °C, overcast, feels 1 °C");
+    assert_eq!(session.rows()[0][2], "*Home");
+    assert!(
+        session
+            .path("cache")
+            .join("rn/weather-places.json")
+            .exists()
+    );
+
+    // Return on a place: its forecast, from the cache, not fetched again.
+    let fetches = || std::fs::read_to_string(session.path("home").join("curl.log")).unwrap();
+    let before = fetches().lines().count();
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.rows().len() != 5 {
+        assert!(std::time::Instant::now() < deadline, "{:?}", session.rows());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(session.rows()[0][2].ends_with("Testburg, Testland"));
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(fetches().lines().count(), before, "{}", fetches());
 }

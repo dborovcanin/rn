@@ -321,18 +321,29 @@ fn cache_path() -> std::path::PathBuf {
     crate::dirs::cache().join("weather.json")
 }
 
+fn places_path() -> std::path::PathBuf {
+    crate::dirs::cache().join("weather-places.json")
+}
+
 /// The home forecast fetched last, however old.
 pub fn cached() -> Option<Forecast> {
     serde_json::from_str(&std::fs::read_to_string(cache_path()).ok()?).ok()
 }
 
-fn save(forecast: &Forecast) -> std::io::Result<()> {
-    let path = cache_path();
+/// The forecasts for `[weather] places` fetched last, however old.
+pub fn cached_places() -> Vec<Forecast> {
+    std::fs::read_to_string(places_path())
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn save(value: &impl Serialize, path: std::path::PathBuf) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_string(forecast)?)?;
+    std::fs::write(&tmp, serde_json::to_string(value)?)?;
     std::fs::rename(tmp, path)
 }
 
@@ -359,12 +370,44 @@ pub fn home(config: &Config, cached: Option<&Forecast>) -> Option<Result<Place, 
     if let Some(forecast) = cached.filter(|f| f.place.query == query) {
         return Some(Ok(forecast.place.clone()));
     }
-    Some(geocode(query, 1).and_then(|found| {
-        found
-            .into_iter()
-            .next()
-            .ok_or_else(|| format!("no place named {query}"))
-    }))
+    Some(lookup(query))
+}
+
+/// The first place named `query`.
+fn lookup(query: &str) -> Result<Place, String> {
+    geocode(query, 1)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| format!("no place named {query}"))
+}
+
+/// Fetches the forecast for each of `[weather] places`, each looked up
+/// once, and caches them; a place that fails keeps the forecast it had.
+/// What failed comes second.
+pub fn refresh_places(config: &Config, now: i64) -> (Vec<Forecast>, Vec<String>) {
+    let cached = cached_places();
+    let imperial = config.units == "imperial";
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    for name in config
+        .places
+        .iter()
+        .map(|n| n.trim())
+        .filter(|n| !n.is_empty())
+    {
+        let old = cached.iter().find(|f| f.place.query == name);
+        let place = old.map_or_else(|| lookup(name), |f| Ok(f.place.clone()));
+        match place.and_then(|place| fetch(&place, imperial, now)) {
+            Ok(forecast) => found.push(forecast),
+            Err(error) => {
+                failed.push(format!("{name}: {error}"));
+                found.extend(old.cloned());
+            }
+        }
+    }
+    if let Err(error) = save(&found, places_path()) {
+        eprintln!("rn: {}: {error}", places_path().display());
+    }
+    (found, failed)
 }
 
 /// Fetches the home forecast and caches it; `None` when the config names
@@ -377,7 +420,7 @@ pub fn refresh_home(config: &Config, now: i64) -> Option<Result<Forecast, String
     };
     let imperial = config.units == "imperial";
     Some(fetch(&place, imperial, now).inspect(|forecast| {
-        if let Err(error) = save(forecast) {
+        if let Err(error) = save(forecast, cache_path()) {
             eprintln!("rn: {}: {error}", cache_path().display());
         }
     }))

@@ -141,6 +141,8 @@ pub struct Launcher {
     /// failed; when a fetch last started, in unix seconds.
     weather: RefCell<rn::config::Weather>,
     forecast: RefCell<Option<Forecast>>,
+    /// `[weather] places`' forecasts, fetched with home's.
+    place_forecasts: RefCell<Vec<Forecast>>,
     weather_error: RefCell<Option<String>>,
     weather_tried: Cell<i64>,
     /// `w: <place>`: the places found and the first one's forecast, or why
@@ -274,6 +276,7 @@ impl Launcher {
             engine_prefixes: RefCell::default(),
             engine: Cell::new(None),
             forecast: RefCell::new(weather::cached()),
+            place_forecasts: RefCell::new(weather::cached_places()),
             weather: RefCell::new(config.weather),
             weather_error: RefCell::default(),
             weather_tried: Cell::new(0),
@@ -489,18 +492,33 @@ impl Launcher {
         let config = self.weather.borrow().clone();
         let now = clipboard::now();
         let age = |t: i64| now - t >= weather::REFRESH.as_secs() as i64;
-        let fresh = self
-            .forecast
-            .borrow()
-            .as_ref()
-            .is_some_and(|f| !age(f.fetched));
-        if !config.enabled || fresh || !age(self.weather_tried.get()) {
+        let home_fresh = !self.weather_home_set()
+            || self
+                .forecast
+                .borrow()
+                .as_ref()
+                .is_some_and(|f| !age(f.fetched));
+        let places = self.place_forecasts.borrow();
+        let places_fresh =
+            places.len() == config.places.len() && places.iter().all(|f| !age(f.fetched));
+        drop(places);
+        if !config.enabled || home_fresh && places_fresh || !age(self.weather_tried.get()) {
             return;
         }
         self.weather_tried.set(now);
         self.in_background(
-            move || weather::refresh_home(&config, now),
-            |this, result| {
+            move || {
+                let places =
+                    (!config.places.is_empty()).then(|| weather::refresh_places(&config, now));
+                (weather::refresh_home(&config, now), places)
+            },
+            |this, (result, places)| {
+                if let Some((places, failed)) = places {
+                    for error in failed {
+                        eprintln!("rn: weather: {error}");
+                    }
+                    this.place_forecasts.replace(places);
+                }
                 match result {
                     Some(Ok(forecast)) => {
                         this.forecast.replace(Some(forecast));
@@ -590,6 +608,34 @@ impl Launcher {
                 }
             };
         }
+        let places = self.place_forecasts.borrow();
+        if self.weather.borrow().enabled && !places.is_empty() {
+            // An overview: each place's reading, home first.
+            let home = self
+                .forecast
+                .borrow()
+                .clone()
+                .filter(|_| self.weather_home_set());
+            let now = clipboard::now();
+            return home
+                .iter()
+                .chain(places.iter())
+                .enumerate()
+                .map(|(i, f)| Row {
+                    title: f.place.name.clone(),
+                    subtitle: f.summary(now),
+                    icon: Icon::Name(weather::icon(f.now.code, f.now.day)),
+                    accessory: if i == 0 && home.is_some() {
+                        "Home".into()
+                    } else {
+                        String::new()
+                    },
+                    action: Action::ShowPlace(f.place.name.clone()),
+                    card: None,
+                })
+                .collect();
+        }
+        drop(places);
         match self.weather_row() {
             None => note("Weather is off", "[weather] enabled = false".into()),
             Some(_) if self.forecast.borrow().is_some() && self.weather_home_set() => {
@@ -599,9 +645,22 @@ impl Launcher {
         }
     }
 
+    /// The forecast fetched in the background for the place named `query`:
+    /// home's or one of `[weather] places`.
+    fn known_forecast(&self, query: &str) -> Option<Forecast> {
+        let query = query.trim();
+        let matches = |f: &&Forecast| {
+            f.place.name.eq_ignore_ascii_case(query) || f.place.query.eq_ignore_ascii_case(query)
+        };
+        let home = self.forecast.borrow();
+        let places = self.place_forecasts.borrow();
+        home.iter().chain(places.iter()).find(matches).cloned()
+    }
+
     /// Looks up the place typed in `w:` once typing pauses, and fetches the
-    /// forecast for it, or for its `pick`th match.
-    fn schedule_place(&self, query: String, pick: usize) {
+    /// forecast for it, or for its `pick`th match; a place fetched in the
+    /// background shows at once. Whether a lookup started.
+    fn schedule_place(&self, query: String, pick: usize) -> bool {
         let generation = self.place_generation.get() + 1;
         self.place_generation.set(generation);
         if let Some(source) = self.place_wait.borrow_mut().take() {
@@ -609,7 +668,12 @@ impl Launcher {
         }
         if query.trim().is_empty() {
             self.places.replace(None);
-            return;
+            return false;
+        }
+        if let Some(forecast) = self.known_forecast(&query).filter(|_| pick == 0) {
+            let place = forecast.place.clone();
+            self.places.replace(Some(Ok((forecast, vec![place]))));
+            return false;
         }
         let imperial = self.weather.borrow().units == "imperial";
         let me = self.me.clone();
@@ -644,6 +708,7 @@ impl Launcher {
             );
         });
         *self.place_wait.borrow_mut() = Some(source);
+        true
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -1273,9 +1338,8 @@ impl Launcher {
             }
             Kind::Weather => {
                 self.files.cancel(generation);
-                self.schedule_place(text.clone(), 0);
+                searching = self.schedule_place(text.clone(), 0);
                 self.rows.set(self.weather_rows(&text), false);
-                searching = !text.trim().is_empty();
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -1848,6 +1912,10 @@ impl Launcher {
                 self.rows.set(Vec::new(), false);
                 self.schedule_place(self.entry.text().into(), i);
             }
+            Action::ShowPlace(name) => {
+                self.entry.set_text(&name);
+                self.entry.set_position(-1);
+            }
             Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
@@ -2080,7 +2148,7 @@ fn hints(action: &Action) -> Vec<Hint> {
             vec![hint("Open view", RETURN)]
         }
         Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
-        Action::WeatherPlace(_) => vec![hint("Show forecast", RETURN)],
+        Action::WeatherPlace(_) | Action::ShowPlace(_) => vec![hint("Show forecast", RETURN)],
         Action::OpenPath(_) => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),

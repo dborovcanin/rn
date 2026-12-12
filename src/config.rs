@@ -28,6 +28,8 @@ pub struct Weather {
     pub lat: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lon: Option<f64>,
+    /// More places by name, fetched with home and shown in `w:`.
+    pub places: Vec<String>,
     /// "metric" (°C, km/h) or "imperial" (°F, mph).
     pub units: String,
 }
@@ -39,6 +41,7 @@ impl Default for Weather {
             place: String::new(),
             lat: None,
             lon: None,
+            places: Vec::new(),
             units: "metric".into(),
         }
     }

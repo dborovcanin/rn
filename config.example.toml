@@ -50,6 +50,9 @@ place = ""
 # ...or coordinates instead, which win over the name:
 # lat = 45.25
 # lon = 19.84
+# More places, fetched with home: w: then lists each one's reading, and
+# Return on one shows its forecast.
+places = []
 # "metric" (°C, km/h) or "imperial" (°F, mph).
 units = "metric"
 
