@@ -96,6 +96,12 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
         Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
+        // Answered when the menu closes.
+        Ok(Request::Dmenu {
+            rows,
+            title,
+            placeholder,
+        }) => return launcher.dmenu(&rows, &title, &placeholder, stream),
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }

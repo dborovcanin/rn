@@ -26,6 +26,14 @@ pub enum Request {
         script: String,
         args: Vec<String>,
     },
+    /// `rn dmenu`: pick one of `rows`, lines as a list script prints them.
+    /// The reply comes once the window closes: the picked row's value as a
+    /// JSON string, or `null` when nothing was picked.
+    Dmenu {
+        rows: Vec<String>,
+        title: String,
+        placeholder: String,
+    },
     /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
     Mem,
     /// The rows shown, as a JSON array of `[title, subtitle, accessory]`,
@@ -97,7 +105,12 @@ pub fn send(request: &Request) -> Result<String, String> {
 }
 
 fn exchange(mut stream: UnixStream, request: &Request) -> Result<String, String> {
-    stream.set_read_timeout(Some(Duration::from_secs(5))).ok();
+    // A menu waits for the user.
+    let wait = match request {
+        Request::Dmenu { .. } => None,
+        _ => Some(Duration::from_secs(5)),
+    };
+    stream.set_read_timeout(wait).ok();
     let mut line = serde_json::to_string(request).map_err(|e| e.to_string())?;
     line.push('\n');
     stream

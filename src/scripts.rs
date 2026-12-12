@@ -150,6 +150,17 @@ impl Script {
         script
     }
 
+    /// The stand-in for `rn dmenu`: a list whose rows come from stdin.
+    pub fn dmenu(title: &str) -> Self {
+        Self {
+            title: title.into(),
+            icon: "view-list-symbolic".into(),
+            mode: Mode::List,
+            root: false,
+            ..Self::parse("dmenu", Path::new(""), "")
+        }
+    }
+
     /// The key its uses are counted under.
     pub fn key(&self) -> String {
         format!("script:{}", self.name)

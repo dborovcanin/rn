@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | run <script> [args] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         ["daemon"] => return ipc::exec_daemon(),
         ["index"] => return index(),
         ["check"] => return check(),
+        ["dmenu", options @ ..] => return dmenu(options),
         ["clip-store"] => {
             return match rn::clipboard::store_from_wl_paste() {
                 Ok(true) => {
@@ -86,6 +87,63 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// `rn dmenu`: rows from stdin, the picked row's value on stdout; exit 1
+/// when the menu closes without a pick. The options are `vicinae dmenu`'s.
+fn dmenu(options: &[&str]) -> ExitCode {
+    use std::io::Read;
+    let (mut title, mut placeholder) = ("Menu".to_string(), String::new());
+    let mut options = options.iter();
+    while let Some(option) = options.next() {
+        let target = match *option {
+            "-p" | "--placeholder" => &mut placeholder,
+            "-n" | "--navigation-title" => &mut title,
+            "--no-quick-look" => continue,
+            _ => {
+                eprintln!("usage: rn dmenu [-p placeholder] [-n title]");
+                return ExitCode::from(2);
+            }
+        };
+        *target = options.next().unwrap_or(&"").to_string();
+    }
+    let mut input = Vec::new();
+    if let Err(error) = std::io::stdin().read_to_end(&mut input) {
+        eprintln!("rn dmenu: {error}");
+        return ExitCode::FAILURE;
+    }
+    let rows = String::from_utf8_lossy(&input)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .take(DMENU_ROWS)
+        .map(String::from)
+        .collect();
+    let request = ipc::Request::Dmenu {
+        rows,
+        title,
+        placeholder,
+    };
+    match ipc::send(&request) {
+        Ok(reply) if reply.starts_with("error: ") => {
+            eprintln!("rn: {}", &reply[7..]);
+            ExitCode::FAILURE
+        }
+        Ok(reply) => match serde_json::from_str::<Option<String>>(&reply) {
+            Ok(Some(value)) => {
+                println!("{value}");
+                ExitCode::SUCCESS
+            }
+            _ => ExitCode::FAILURE,
+        },
+        Err(error) => {
+            eprintln!("rn: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Rows `rn dmenu` takes from stdin; typing finds any of them, and the
+/// best `SCRIPT_ROWS` of the daemon's are shown.
+const DMENU_ROWS: usize = 100_000;
 
 fn clip(op: ipc::ClipOp) -> ipc::Request {
     ipc::Request::Clipboard { op }

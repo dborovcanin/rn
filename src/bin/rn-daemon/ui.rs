@@ -133,6 +133,8 @@ pub struct Launcher {
     rows_fresh: Cell<bool>,
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
+    /// The client of an open `rn dmenu`, waiting for the pick.
+    dmenu: RefCell<Option<std::os::unix::net::UnixStream>>,
     /// When each `@every` script last started, by name.
     every_ran: RefCell<std::collections::HashMap<String, std::time::Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
@@ -246,6 +248,7 @@ impl Launcher {
             script_rows: RefCell::default(),
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
+            dmenu: RefCell::default(),
             every_ran: RefCell::default(),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
@@ -646,6 +649,7 @@ impl Launcher {
         let found = self.ranker.borrow_mut().rank(&rows, query, SCRIPT_ROWS);
         found
             .into_iter()
+            .take(SCRIPT_ROWS)
             .map(|i| list_row(script, &rows[i]))
             .collect()
     }
@@ -677,8 +681,45 @@ impl Launcher {
         *self.live_wait.borrow_mut() = Some(source);
     }
 
-    /// Return on a list or live script's row: `script select <value>`.
+    /// `rn dmenu`: `lines` as a list script's rows, until one is picked or
+    /// the menu closes, which `client` is then told. An older menu closes.
+    pub fn dmenu(
+        self: &Rc<Self>,
+        lines: &[String],
+        title: &str,
+        placeholder: &str,
+        client: std::os::unix::net::UnixStream,
+    ) {
+        self.reload_scripts_if_changed();
+        self.enter_script_view(&Script::dmenu(title), "");
+        if !placeholder.is_empty() {
+            self.entry.set_placeholder_text(Some(placeholder));
+        }
+        *self.script_rows.borrow_mut() = lines.iter().map(|l| ScriptRow::parse(l)).collect();
+        *self.dmenu.borrow_mut() = Some(client);
+        self.refresh();
+        self.show_hints();
+        self.present();
+    }
+
+    /// Tells an open `rn dmenu` what was picked, `None` for nothing.
+    fn answer_dmenu(&self, picked: Option<String>) {
+        use std::io::Write;
+        if let Some(mut client) = self.dmenu.borrow_mut().take() {
+            let reply = serde_json::to_string(&picked).unwrap_or_default();
+            client.set_write_timeout(Some(Duration::from_secs(1))).ok();
+            let _ = client.write_all(format!("{reply}\n").as_bytes());
+        }
+    }
+
+    /// Return on a list or live script's row: `script select <value>`; in
+    /// a menu, the value goes back to `rn dmenu`.
     fn select(self: &Rc<Self>, value: String) {
+        if self.dmenu.borrow().is_some() {
+            self.answer_dmenu(Some(value));
+            self.hide();
+            return;
+        }
         let script = self.script.borrow().clone();
         if let Some(script) = script {
             let mut input = self.input(&script, Vec::new(), &self.entry.text());
@@ -790,6 +831,7 @@ impl Launcher {
     /// costs nothing; pictures and the clipboard store are let go.
     fn hide(self: &Rc<Self>) {
         self.window.set_visible(false);
+        self.answer_dmenu(None);
         self.stop_run();
         self.footer.stop_clock();
         self.loader.stop();
@@ -805,6 +847,7 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        self.answer_dmenu(None);
         self.stop_run();
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
@@ -1291,6 +1334,10 @@ impl Launcher {
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
+            } else if self.dmenu.borrow().is_some() {
+                // Nothing to pick: what was typed, as `vicinae dmenu` does.
+                self.answer_dmenu(Some(self.entry.text().into()));
+                self.hide();
             }
         } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
             self.copy_path();
@@ -1315,6 +1362,7 @@ impl Launcher {
             && self.entry.text().is_empty()
             && self.kind() != Kind::Root
             && self.focused_field() == 0
+            && self.dmenu.borrow().is_none()
         {
             self.set_view(0);
             self.refresh();
@@ -1473,10 +1521,13 @@ impl Launcher {
             Kind::Script if self.output.root.get_visible() => {
                 vec![hint("Copy output", &["↵"])]
             }
-            _ => action.map_or(Vec::new(), |a| hints(&a)),
+            _ => action.as_ref().map_or(Vec::new(), hints),
         };
         if !self.fields.borrow().is_empty() {
             hints.push(hint("Next field", &["Tab"]));
+        }
+        if action.is_none() && self.dmenu.borrow().is_some() {
+            hints.push(hint("Use what was typed", &["↵"]));
         }
         if self.kind() == Kind::Clipboard {
             const KEYS: &[&str] = &["Ctrl", "Shift", "P"];

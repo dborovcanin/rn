@@ -635,3 +635,72 @@ fn currencies_convert_in_root_and_the_calculator_with_the_rates_file() {
     session.rn(&["open", "calc", "235 rsd to eur"]);
     assert_eq!(session.wait_titles("calc", |t| !t.is_empty())[0], "2 EUR");
 }
+
+/// `rn dmenu` with `input` on stdin, running until the menu closes.
+fn dmenu(session: &Session, options: &[&str], input: &str) -> std::process::Child {
+    use std::io::Write;
+    let mut child = session
+        .command(common::RN)
+        .arg("dmenu")
+        .args(options)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    child
+}
+
+/// The exit status and stdout of a finished `rn dmenu`.
+fn picked(child: std::process::Child) -> (bool, String) {
+    let out = child.wait_with_output().unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+#[test]
+fn dmenu_prints_the_pick_or_what_was_typed() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    let menu = dmenu(
+        &session,
+        &["-p", "Fruit", "--no-quick-look"],
+        "apple\nbanana\tyellow\t\tB\ncherry\n",
+    );
+    let titles = session.wait_titles("menu", |t| t.len() == 3);
+    assert_eq!(titles, ["apple", "banana", "cherry"]);
+    session.rn(&["type", "ban"]);
+    session.wait_titles("ban", |t| t == ["banana"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(picked(menu), (true, "B\n".into()));
+    assert!(session.rows().is_empty(), "hidden after the pick");
+
+    // Nothing to pick: Return gives what was typed.
+    let menu = dmenu(&session, &["-n", "Search in"], "");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !session.rn(&["footer"]).0.contains("Use what was typed") {
+        assert!(std::time::Instant::now() < deadline, "no empty menu");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.rn(&["type", "free text"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(picked(menu), (true, "free text\n".into()));
+
+    // Escape, or another menu, closes it with nothing picked.
+    let first = dmenu(&session, &[], "one\n");
+    session.wait_titles("first", |t| t == ["one"]);
+    let second = dmenu(&session, &[], "two\n");
+    assert_eq!(picked(first), (false, String::new()));
+    session.wait_titles("second", |t| t == ["two"]);
+    session.rn(&["press", "Escape"]);
+    assert_eq!(picked(second), (false, String::new()));
+}
