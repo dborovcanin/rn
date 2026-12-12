@@ -1,0 +1,41 @@
+# rn's settings: $XDG_CONFIG_HOME/rn/config.toml (~/.config/rn/config.toml).
+#
+# Every setting rn has, each set to its default. The file is optional and any
+# key can be left out; a file that does not parse is reported on the daemon's
+# stderr and the defaults are used. `rn reload` applies [footer] and
+# [window]; [files] and [clipboard] are read when the daemon starts
+# (`rn quit`, then any `rn` command starts it again).
+#
+# The window's look (font, colours, corners, icon theme) is theme.toml, in
+# the same folder.
+
+[files]
+# Directories to index for file search; ~ is the home directory.
+dirs = ["~"]
+# Names (any file or directory so named) or paths (with a /) to skip, on top
+# of the built-in list (.git, node_modules, target, .cache, .venv and other
+# build output and caches) and .gitignore / .ignore files.
+exclude = []
+# How often the daemon rebuilds the index, in minutes (at least 1).
+rescan_minutes = 30
+
+[clipboard]
+# Whether the daemon records the clipboard history.
+enabled = true
+# Entries kept, pinned ones not counted; the oldest go first. 0: no limit.
+max_entries = 2000
+# Total size kept, pinned entries not counted: "200MB", "1.5GB", "512k" or
+# bytes; units are powers of 1024. "0": no limit.
+max_total = "200MB"
+
+[footer]
+# The clock in the footer, in strftime codes ("%H:%M", "%l:%M %p"); "" hides it.
+time_format = "%H:%M"
+
+[window]
+# Root shows the search field alone until something is typed. false: it opens
+# full, listing up to 8 of the apps and scripts used most.
+compact = true
+# The loading bar under the search field, and GTK's own animations. false: the
+# bar is a still line.
+animations = true

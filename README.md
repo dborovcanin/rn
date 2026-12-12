@@ -107,22 +107,12 @@ Type a prefix in root to switch, Backspace on an empty field to go back.
 
 ### Config
 
-`~/.config/rn/config.toml`, every key optional:
+`~/.config/rn/config.toml`, every key optional.
+[`config.example.toml`](config.example.toml) lists every setting at its
+default, with what each does; copy it and change what you need:
 
-```toml
-[files]
-dirs = ["~"]               # directories to index
-exclude = ["Library"]      # names or paths to skip, besides the built-in list
-rescan_minutes = 30
-
-[clipboard]
-enabled = true
-max_entries = 2000         # oldest unpinned entries go past either limit; 0: none
-max_total = "200MB"
-
-[window]
-compact = true             # false: root lists the apps and scripts used most before typing
-animations = true          # the loading bar, and GTK's own; false: a still line
+```sh
+cp config.example.toml ~/.config/rn/config.toml
 ```
 
 Data lives in `~/.cache/rn/files.idx` (the index), `~/.local/share/rn/`

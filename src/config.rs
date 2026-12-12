@@ -2,9 +2,9 @@
 //! file is optional and holds only what differs. Sections rn does not know
 //! yet are ignored, so the config can run ahead of the binary.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Config {
     pub files: Files,
@@ -13,7 +13,7 @@ pub struct Config {
     pub window: Window,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Window {
     /// Root shows the search field alone until something is typed. Off, it
@@ -33,7 +33,7 @@ impl Default for Window {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Footer {
     /// The clock's format in GLib's `g_date_time_format` codes (strftime's,
@@ -49,7 +49,7 @@ impl Default for Footer {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Files {
     /// Directories to index; `~` is the home directory.
@@ -71,7 +71,7 @@ impl Default for Files {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Clipboard {
     /// Whether the daemon watches the clipboard.
@@ -138,6 +138,15 @@ pub fn parse(text: &str) -> Result<Config, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// config.example.toml holds every setting, each at its default.
+    #[test]
+    fn the_example_config_is_complete_and_at_the_defaults() {
+        let example: toml::Table = toml::from_str(include_str!("../config.example.toml")).unwrap();
+        let defaults: toml::Table =
+            toml::from_str(&toml::to_string(&Config::default()).unwrap()).unwrap();
+        assert_eq!(example, defaults);
+    }
 
     #[test]
     fn missing_settings_take_the_defaults() {
