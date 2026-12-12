@@ -958,12 +958,17 @@ fn tab_in_root_opens_the_chat_with_the_query() {
     session.wait_titles("root", |t| t.first().is_some_and(|t| t == "42"));
 }
 
-/// Points `[ai]` at tests/fake-codex, which logs to `~/codex.log`.
-fn fake_codex(session: &Session) {
-    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex");
+/// Points `[ai]` at tests/fake-codex and tests/fake-claude, which log to
+/// `~/codex.log` and `~/claude.log`; `default` answers first.
+fn fake_ai(session: &Session, default: &str) {
+    let tests = concat!(env!("CARGO_MANIFEST_DIR"), "/tests");
     std::fs::write(
         session.path("config").join("rn/config.toml"),
-        format!("[ai.backends.codex]\ntype = \"codex\"\ncommand = \"{fake}\"\n"),
+        format!(
+            "[ai]\ndefault = \"{default}\"\n\
+             [ai.backends.codex]\ntype = \"codex\"\ncommand = \"{tests}/fake-codex\"\n\
+             [ai.backends.claude]\ntype = \"claude\"\ncommand = \"{tests}/fake-claude\"\n"
+        ),
     )
     .unwrap();
 }
@@ -990,7 +995,7 @@ fn tab_in_root_asks_ai_and_the_reply_streams_in() {
         return;
     };
     std::fs::create_dir_all(session.path("config").join("rn")).unwrap();
-    fake_codex(&session);
+    fake_ai(&session, "codex");
     session.rn(&["toggle"]);
     // Tab with a query: the question, in the chat's input.
     session.rn(&["type", "what is rn"]);
@@ -1043,4 +1048,33 @@ fn tab_in_root_asks_ai_and_the_reply_streams_in() {
     // ai: is the chat too, with what follows in its input.
     assert!(session.rn(&["footer"]).0.contains("Send"));
     assert_eq!(session.rows().len(), 2, "the conversation as left");
+}
+
+#[test]
+fn the_default_backend_answers_and_others_wait_in_the_picker() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    std::fs::create_dir_all(session.path("config").join("rn")).unwrap();
+    fake_ai(&session, "claude");
+    session.rn(&["toggle"]);
+    session.rn(&["type", "ai: hello"]);
+    // The models of both are listed before the question goes.
+    let codex = session.path("home").join("codex.log");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !std::fs::read_to_string(&codex)
+        .unwrap_or_default()
+        .contains("model/list")
+    {
+        assert!(std::time::Instant::now() < deadline, "no model/list");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    session.rn(&["press", "Return"]);
+    wait_chat(&session, |r| r.len() == 2 && r[1][0] == "You said: hello");
+    let claude = std::fs::read_to_string(session.path("home").join("claude.log")).unwrap();
+    assert!(claude.contains(r#""asked": "hello""#), "{claude}");
+    assert!(claude.contains("--model=opus"), "{claude}");
+    let codex = std::fs::read_to_string(&codex).unwrap();
+    assert!(!codex.contains("turn/start"), "{codex}");
 }

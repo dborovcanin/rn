@@ -69,29 +69,54 @@ pub trait Backend: Send {
     fn release(&mut self) {}
 }
 
-/// The backend `[ai]` names as its default, or why there is none.
-pub fn backend(config: &crate::config::Ai) -> Result<Box<dyn Backend>, String> {
-    let named = config
-        .backends
-        .get(&config.default)
-        .ok_or_else(|| format!("[ai] default = {:?} names no backend", config.default))?;
-    match named.kind.as_str() {
-        "codex" => Ok(Box::new(crate::codex::Codex::new(
-            named.command.as_deref().unwrap_or("codex"),
-        ))),
-        "claude" => Ok(Box::new(crate::claude::Claude::new(
-            named.command.as_deref().unwrap_or("claude"),
-        ))),
-        other => Err(format!(
-            "[ai.backends.{}] type = {other:?} is not one rn has",
-            config.default
-        )),
+/// A backend by name.
+pub type Named = (String, Box<dyn Backend>);
+
+/// The backends `[ai]` lists whose command is installed, its default first;
+/// why there are none, when there are none.
+pub fn backends(config: &crate::config::Ai) -> Result<Vec<Named>, String> {
+    let mut names: Vec<&String> = config.backends.keys().collect();
+    names.sort_by_key(|n| **n != config.default);
+    let mut made: Vec<Named> = Vec::new();
+    let mut missing = Vec::new();
+    for name in names {
+        let named = &config.backends[name];
+        let command = named.command.clone().unwrap_or_else(|| named.kind.clone());
+        let backend: Box<dyn Backend> = match named.kind.as_str() {
+            _ if !installed(&command) => {
+                missing.push(format!("{command} is not installed"));
+                continue;
+            }
+            "codex" => Box::new(crate::codex::Codex::new(&command)),
+            "claude" => Box::new(crate::claude::Claude::new(&command)),
+            other => {
+                missing.push(format!(
+                    "[ai.backends.{name}] type = {other:?} is not one rn has"
+                ));
+                continue;
+            }
+        };
+        made.push((name.clone(), backend));
     }
+    if made.is_empty() {
+        missing.push("install the codex or claude command-line tool".into());
+        return Err(missing.join("; "));
+    }
+    Ok(made)
+}
+
+/// `command` runs: a path to a file, or a name found on `PATH`.
+fn installed(command: &str) -> bool {
+    if command.contains('/') {
+        return std::path::Path::new(command).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(command).is_file()))
 }
 
 /// What a backend is told when nothing is picked: the config's choice.
-pub fn default_options(config: &crate::config::Ai) -> Options {
-    let named = config.backends.get(&config.default);
+pub fn default_options(config: &crate::config::Ai, name: &str) -> Options {
+    let named = config.backends.get(name);
     Options {
         model: named.and_then(|b| b.model.clone()),
         effort: named.and_then(|b| b.effort.clone()),
@@ -144,14 +169,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_backend_comes_from_the_config() {
-        let mut config = crate::config::Ai::default();
-        assert!(backend(&config).is_ok());
-        config.default = "nothing".into();
-        assert!(backend(&config).err().unwrap().contains("names no backend"));
-        config.default = "codex".into();
-        config.backends.get_mut("codex").unwrap().kind = "telepathy".into();
-        assert!(backend(&config).err().unwrap().contains("telepathy"));
+    fn installed_backends_come_default_first() {
+        let fake = |kind: &str, file: &str| crate::config::AiBackend {
+            kind: kind.into(),
+            command: Some(format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR"))),
+            ..Default::default()
+        };
+        let mut config = crate::config::Ai {
+            default: "claude".into(),
+            backends: [
+                ("codex".to_string(), fake("codex", "fake-codex")),
+                ("claude".to_string(), fake("claude", "fake-claude")),
+                ("gone".to_string(), fake("codex", "no-such-file")),
+            ]
+            .into(),
+        };
+        let names: Vec<String> = backends(&config)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.0)
+            .collect();
+        assert_eq!(names, ["claude", "codex"]);
+        config.backends.retain(|name, _| name == "gone");
+        let error = backends(&config).err().unwrap();
+        assert!(error.contains("no-such-file is not installed"), "{error}");
     }
 
     #[test]

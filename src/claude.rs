@@ -16,10 +16,10 @@ const INSTRUCTIONS: &str = "You are a concise, helpful assistant answering in a 
 
 /// The CLI's model aliases, each the newest of its line.
 const MODELS: &[(&str, &str)] = &[
-    ("opus", "Opus"),
-    ("fable", "Fable"),
-    ("sonnet", "Sonnet"),
-    ("haiku", "Haiku"),
+    ("opus", "Claude Opus"),
+    ("fable", "Claude Fable"),
+    ("sonnet", "Claude Sonnet"),
+    ("haiku", "Claude Haiku"),
 ];
 const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 

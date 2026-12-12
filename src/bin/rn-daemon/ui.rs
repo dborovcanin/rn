@@ -118,8 +118,10 @@ pub struct Launcher {
     /// The line under the chat's header, sliding while a reply waits.
     chat_loader: Rc<Loader>,
     ai_config: RefCell<rn::config::Ai>,
-    /// The chat's backend, made on the first question.
-    backend: RefCell<Option<Box<dyn rn::ai::Backend>>>,
+    /// The chat's backends, made when the chat first opens, and the one
+    /// the conversation is with.
+    backends: RefCell<Vec<rn::ai::Named>>,
+    active: Cell<usize>,
     /// The conversation, and whether a reply is being written.
     history: RefCell<Vec<rn::ai::Message>>,
     replying: Cell<bool>,
@@ -127,7 +129,7 @@ pub struct Launcher {
     chat_generation: Cell<u64>,
     /// The backend's models, once listed; while they are listed, and while
     /// the pickers are filled in, which is not a pick.
-    models: RefCell<Vec<rn::ai::Model>>,
+    models: RefCell<Vec<(usize, rn::ai::Model)>>,
     models_loading: Cell<bool>,
     filling_picks: Cell<bool>,
     /// The effort last picked, kept for the next model that takes it.
@@ -301,7 +303,8 @@ impl Launcher {
             chat,
             chat_loader,
             ai_config: RefCell::new(config.ai),
-            backend: RefCell::default(),
+            backends: RefCell::default(),
+            active: Cell::new(0),
             history: RefCell::default(),
             replying: Cell::new(false),
             chat_generation: Cell::new(0),
@@ -406,7 +409,7 @@ impl Launcher {
             if let Some(this) = this.upgrade()
                 && !this.filling_picks.get()
             {
-                *this.effort_picked.borrow_mut() = this.picked().effort;
+                *this.effort_picked.borrow_mut() = this.picked().1.effort;
             }
         });
         let this = Rc::downgrade(self);
@@ -478,9 +481,8 @@ impl Launcher {
         let ai = format!("{:?}", config.ai);
         if format!("{:?}", self.ai_config.borrow()) != ai {
             *self.ai_config.borrow_mut() = config.ai;
-            if let Some(mut backend) = self.backend.borrow_mut().take() {
-                backend.release();
-            }
+            self.backends.borrow_mut().clear();
+            self.active.set(0);
             self.models.borrow_mut().clear();
             self.fill_picks();
         }
@@ -873,46 +875,65 @@ impl Launcher {
         glib::Propagation::Stop
     }
 
-    /// Makes the backend `[ai]` names, when there is none yet.
-    fn make_backend(&self) -> Result<(), String> {
-        let mut backend = self.backend.borrow_mut();
-        if backend.is_none() {
-            *backend = Some(rn::ai::backend(&self.ai_config.borrow())?);
+    /// Makes the backends `[ai]` lists, when there are none yet.
+    fn make_backends(&self) -> Result<(), String> {
+        let mut backends = self.backends.borrow_mut();
+        if backends.is_empty() {
+            *backends = rn::ai::backends(&self.ai_config.borrow())?;
         }
         Ok(())
     }
 
-    /// Lists the backend's models for the pickers, once.
+    /// What `[ai]` says for backend `i`, when nothing is picked.
+    fn configured(&self, i: usize) -> rn::ai::Options {
+        let name = self.backends.borrow().get(i).map(|b| b.0.clone());
+        rn::ai::default_options(&self.ai_config.borrow(), name.as_deref().unwrap_or(""))
+    }
+
+    /// Lists every backend's models for the pickers, once.
     fn load_models(&self) {
         if !self.models.borrow().is_empty()
             || self.models_loading.get()
-            || self.make_backend().is_err()
+            || self.make_backends().is_err()
         {
             return;
         }
-        let job = self.backend.borrow().as_ref().expect("made").models();
+        let jobs: Vec<(usize, rn::ai::ModelsJob)> = (self.backends.borrow().iter())
+            .enumerate()
+            .map(|(i, (_, backend))| (i, backend.models()))
+            .collect();
         self.models_loading.set(true);
-        self.in_background(job, |this, listed| {
+        let work = move || {
+            jobs.into_iter()
+                .map(|(i, job)| (i, job()))
+                .collect::<Vec<_>>()
+        };
+        self.in_background(work, |this, listed| {
             this.models_loading.set(false);
-            match listed {
-                Ok(models) => *this.models.borrow_mut() = models,
-                Err(error) => eprintln!("rn: AI models: {error}"),
+            let mut models = this.models.borrow_mut();
+            for (i, found) in listed {
+                match found {
+                    Ok(found) => models.extend(found.into_iter().map(|m| (i, m))),
+                    Err(error) => eprintln!("rn: AI models: {error}"),
+                }
             }
+            drop(models);
             this.fill_picks();
             this.show_hints();
         });
     }
 
-    /// The model picker: `[ai]`'s model, else the backend's default.
+    /// The model picker, every backend's models: the default backend's
+    /// model from `[ai]`, else its own default, shown.
     fn fill_picks(&self) {
         let models = self.models.borrow();
-        let wanted = rn::ai::default_options(&self.ai_config.borrow()).model;
+        let wanted = self.configured(0).model;
         let selected = models
             .iter()
-            .position(|m| wanted.as_ref() == Some(&m.id))
-            .or_else(|| models.iter().position(|m| m.default))
+            .position(|(b, m)| *b == 0 && wanted.as_ref() == Some(&m.id))
+            .or_else(|| models.iter().position(|(b, m)| *b == 0 && m.default))
             .unwrap_or(0);
-        let names: Vec<String> = models.iter().map(|m| m.name.clone()).collect();
+        let names: Vec<String> = models.iter().map(|(_, m)| m.name.clone()).collect();
         self.filling_picks.set(true);
         Chat::set_picks(&self.chat.model_pick, &names, selected);
         self.filling_picks.set(false);
@@ -923,10 +944,11 @@ impl Launcher {
     /// The effort picker for the model picked, keeping the effort when
     /// the model takes it.
     fn fill_efforts(&self) {
-        let before = (self.effort_picked.borrow().clone())
-            .or_else(|| rn::ai::default_options(&self.ai_config.borrow()).effort);
         let models = self.models.borrow();
-        let model = models.get(self.chat.model_pick.selected() as usize);
+        let picked = models.get(self.chat.model_pick.selected() as usize);
+        let before = (self.effort_picked.borrow().clone())
+            .or_else(|| self.configured(picked.map_or(0, |p| p.0)).effort);
+        let model = picked.map(|(_, m)| m);
         let efforts = model.map_or(&[][..], |m| &m.efforts[..]);
         let effort = model.and_then(|m| rn::ai::effort_for(m, before.as_deref()));
         let selected = efforts.iter().position(|e| Some(e) == effort.as_ref());
@@ -936,33 +958,40 @@ impl Launcher {
         self.filling_picks.set(false);
     }
 
-    /// The model and effort picked; `[ai]`'s until the models are listed.
-    fn picked(&self) -> rn::ai::Options {
+    /// The backend, model and effort picked; the default backend with
+    /// `[ai]`'s until the models are listed.
+    fn picked(&self) -> (usize, rn::ai::Options) {
         let models = self.models.borrow();
-        let Some(model) = models.get(self.chat.model_pick.selected() as usize) else {
-            return rn::ai::default_options(&self.ai_config.borrow());
+        let Some((backend, model)) = models.get(self.chat.model_pick.selected() as usize) else {
+            return (0, self.configured(0));
         };
         let effort = model.efforts.get(self.chat.effort_pick.selected() as usize);
-        rn::ai::Options {
+        let options = rn::ai::Options {
             model: Some(model.id.clone()),
             effort: effort
                 .filter(|_| self.chat.effort_pick.is_visible())
                 .cloned(),
-        }
+        };
+        (*backend, options)
     }
 
     /// Sends what is in the chat's input; the reply streams in below it.
     fn ask(&self) {
         let text = self.chat.input.text().trim().to_string();
         self.chat.input.set_text("");
-        if let Err(error) = self.make_backend() {
+        if let Err(error) = self.make_backends() {
             self.chat.add(rn::ai::Role::User, &text);
             self.chat.add(rn::ai::Role::Assistant, "");
             self.chat.fail(&error);
             return;
         }
-        let mut backend = self.backend.borrow_mut();
-        let backend = backend.as_mut().expect("made above");
+        // Another backend's model: the conversation goes over to it.
+        let (picked, options) = self.picked();
+        let mut backends = self.backends.borrow_mut();
+        if self.active.replace(picked) != picked {
+            backends.iter_mut().for_each(|b| b.1.reset());
+        }
+        let backend = &mut backends[picked].1;
         self.history.borrow_mut().push(rn::ai::Message {
             role: rn::ai::Role::User,
             text: text.clone(),
@@ -973,7 +1002,6 @@ impl Launcher {
         let sink: rn::ai::Sink = std::sync::Arc::new(move |event| {
             let _ = send.send_blocking(event);
         });
-        let options = self.picked();
         backend.send(self.history.borrow().clone(), options, sink);
         self.replying.set(true);
         self.chat_loader.set_loading(true);
@@ -1043,17 +1071,18 @@ impl Launcher {
     }
 
     fn stop_reply(&self) {
-        if let Some(backend) = self.backend.borrow_mut().as_mut() {
-            backend.stop();
+        if let Some(backend) = self.backends.borrow_mut().get_mut(self.active.get()) {
+            backend.1.stop();
         }
     }
 
     /// Forgets the conversation: the greeting again.
     fn new_chat(&self) {
         self.chat_generation.set(self.chat_generation.get() + 1);
-        if let Some(backend) = self.backend.borrow_mut().as_mut() {
-            backend.reset();
-        }
+        self.backends
+            .borrow_mut()
+            .iter_mut()
+            .for_each(|b| b.1.reset());
         self.history.borrow_mut().clear();
         self.replying.set(false);
         self.chat_loader.set_loading(false);
@@ -1529,11 +1558,11 @@ impl Launcher {
         let wait = glib::timeout_add_local_once(RELEASE_AFTER, move || {
             let Some(this) = me.upgrade() else { return };
             this.release_wait.borrow_mut().take();
-            if !this.window.is_visible()
-                && !this.replying.get()
-                && let Some(backend) = this.backend.borrow_mut().as_mut()
-            {
-                backend.release();
+            if !this.window.is_visible() && !this.replying.get() {
+                this.backends
+                    .borrow_mut()
+                    .iter_mut()
+                    .for_each(|b| b.1.release());
             }
         });
         if let Some(old) = self.release_wait.borrow_mut().replace(wait) {
