@@ -77,10 +77,12 @@ const PREVIEW_DELAY: Duration = Duration::from_millis(40);
 
 /// Reads `config.toml` for what the window shows: the clock's format and
 /// whether anything moves. The rest is for the caller.
-fn apply_config(footer: &Footer, loader: &Loader) -> rn::config::Config {
+fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
     let config = rn::config::load();
     footer.set_time_format(&config.footer.time_format);
-    loader.set_animate(config.window.animations);
+    for loader in loaders {
+        loader.set_animate(config.window.animations);
+    }
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_enable_animations(config.window.animations);
     }
@@ -113,6 +115,8 @@ pub struct Launcher {
     /// The bar and the list, hidden while the chat shows.
     search: gtk::Box,
     chat: Chat,
+    /// The line under the chat's header, sliding while a reply waits.
+    chat_loader: Rc<Loader>,
     ai_config: RefCell<rn::config::Ai>,
     /// The chat's backend, made on the first question.
     backend: RefCell<Option<Box<dyn rn::ai::Backend>>>,
@@ -276,10 +280,11 @@ impl Launcher {
         search.append(&loader.root);
         search.append(&body);
         frame.append(&search);
-        let chat = Chat::new(HEIGHT - FOOTER_HEIGHT - 20);
+        let chat_loader = Loader::new();
+        let chat = Chat::new(HEIGHT - FOOTER_HEIGHT - 20, &chat_loader.root);
         frame.append(&chat.root);
         let footer = Footer::new();
-        let config = apply_config(&footer, &loader);
+        let config = apply_config(&footer, &[&loader, &chat_loader]);
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         window.set_child(Some(&frame));
@@ -294,6 +299,7 @@ impl Launcher {
             ask,
             search,
             chat,
+            chat_loader,
             ai_config: RefCell::new(config.ai),
             backend: RefCell::default(),
             history: RefCell::default(),
@@ -467,7 +473,7 @@ impl Launcher {
     /// Reads the theme and the footer's time format again: `rn reload`.
     pub fn reload(&self) {
         apply_theme(&self.css);
-        let config = apply_config(&self.footer, &self.loader);
+        let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
         self.set_engines(config.web);
         let ai = format!("{:?}", config.ai);
         if format!("{:?}", self.ai_config.borrow()) != ai {
@@ -970,6 +976,7 @@ impl Launcher {
         let options = self.picked();
         backend.send(self.history.borrow().clone(), options, sink);
         self.replying.set(true);
+        self.chat_loader.set_loading(true);
         self.show_hints();
         let (me, generation) = (self.me.clone(), self.chat_generation.get());
         glib::spawn_future_local(async move {
@@ -1027,6 +1034,7 @@ impl Launcher {
                         text: std::mem::take(&mut reply),
                     });
                     this.replying.set(false);
+                    this.chat_loader.set_loading(false);
                     this.show_hints();
                     return;
                 }
@@ -1048,6 +1056,7 @@ impl Launcher {
         }
         self.history.borrow_mut().clear();
         self.replying.set(false);
+        self.chat_loader.set_loading(false);
         self.chat.clear();
         self.show_hints();
     }

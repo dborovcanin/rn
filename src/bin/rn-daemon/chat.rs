@@ -36,8 +36,9 @@ impl Message {
     /// Draws a reply's Markdown again, keeping the blocks that stay.
     fn render(&mut self) {
         let mut blocks = markdown::blocks(&self.text);
-        if blocks.is_empty() {
-            blocks.push(Block::Text("…".into()));
+        let waiting = blocks.is_empty();
+        if waiting {
+            blocks.push(Block::Text("Thinking…".into()));
         }
         for (i, block) in blocks.iter().enumerate() {
             let code = matches!(block, Block::Code { .. });
@@ -59,6 +60,11 @@ impl Message {
         }
         for (_, widget, _) in self.parts.drain(blocks.len()..) {
             self.root.remove(&widget);
+        }
+        if waiting {
+            self.parts[0].2.add_css_class("pending");
+        } else {
+            self.parts[0].2.remove_css_class("pending");
         }
     }
 
@@ -99,7 +105,8 @@ fn code_part() -> (bool, gtk::Widget, gtk::Label) {
 }
 
 impl Chat {
-    pub fn new(height: i32) -> Self {
+    /// `rule` goes under the header: the loading line while a reply waits.
+    pub fn new(height: i32, rule: &impl IsA<gtk::Widget>) -> Self {
         let back = gtk::Button::from_icon_name("go-previous-symbolic");
         back.add_css_class("flat");
         let title = gtk::Label::new(Some("Quick AI"));
@@ -149,6 +156,7 @@ impl Chat {
         root.add_css_class("chat");
         root.set_size_request(-1, height);
         root.append(&header);
+        root.append(rule);
         root.append(&empty);
         root.append(&scroller);
         root.append(&bottom);

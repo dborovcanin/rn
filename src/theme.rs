@@ -213,13 +213,15 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .ask-ai {{ opacity: 0.6; font-size: {small}; margin-right: 4px; }}
 .ask-ai label {{ margin-left: 6px; }}
 .chat button.flat {{ background: transparent; color: inherit; border: none; box-shadow: none; }}
-.chat-header {{ padding-bottom: 6px; box-shadow: inset 0 -1px {line}; margin: 0 -10px; padding: 0 10px 6px 10px; }}
+.chat-header {{ margin: 0 -10px; padding: 0 10px; }}
 .chat-title {{ font-weight: bold; }}
 .greeting {{ font-size: {value}; font-weight: bold; }}
 .greeting-help {{ opacity: 0.6; }}
 .messages {{ padding: 12px 6px; }}
 .message-user {{ background: {pill}; border-radius: {card_radius}px; padding: 6px 10px; }}
 .message-error {{ color: #f38ba8; }}
+@keyframes pulse {{ from {{ opacity: 0.3; }} to {{ opacity: 0.9; }} }}
+.pending {{ animation: pulse 0.9s ease-in-out infinite alternate; }}
 .code-block {{ background: {card}; border-radius: {item}px; }}
 .code-block label.code {{ font-family: monospace; font-size: {preview}; padding: 8px 10px; }}
 .chat-input {{
