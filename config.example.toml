@@ -2,19 +2,24 @@
 #
 # Every setting rn has, each set to its default. The file is optional and any
 # key can be left out; a file that does not parse is reported on the daemon's
-# stderr and the defaults are used. `rn reload` applies [footer] and
-# [window]; [files] and [clipboard] are read when the daemon starts
-# (`rn quit`, then any `rn` command starts it again).
+# stderr and the defaults are used. `rn reload` applies every setting but
+# [clipboard] and [files] dirs, exclude and rescan_minutes, which are read
+# when the daemon starts (`rn quit`, then any `rn` command starts it again).
 #
 # The window's look (font, colours, corners, icon theme) is theme.toml, in
 # the same folder.
 
 [files]
-# Directories to index for file search; ~ is the home directory.
+# The directories file search indexes, with all they hold; ~ is the home
+# directory. List a few to narrow the index down, e.g.
+#   dirs = ["~/Documents", "~/Projects", "/srv/media"]
 dirs = ["~"]
-# Names (any file or directory so named) or paths (with a /) to skip, on top
-# of the built-in list (.git, node_modules, target, .cache, .venv and other
-# build output and caches) and .gitignore / .ignore files.
+# What to skip inside those directories, even when a listed one holds it,
+# on top of the built-in list (.git, node_modules, target, .cache, .venv and
+# other build output and caches) and .gitignore / .ignore files. A name
+# skips every file or directory so named; a path (with a /, relative to ~
+# unless absolute) skips that one directory and everything in it, e.g.
+#   exclude = ["Music", "go/pkg", "~/Projects/old", "/srv/media/tmp"]
 exclude = []
 # How often the daemon rebuilds the index, in minutes (at least 1).
 rescan_minutes = 30

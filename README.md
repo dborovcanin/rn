@@ -11,45 +11,70 @@ conversions, weather, web search, AI chat and custom scripts) in about
 
 ## Status
 
-Early, but usable for apps, files, clipboard history and calculations:
+Usable day to day:
 
 - **Apps** from desktop entries, with their actions, launched detached.
-- **Files**: `rn index` walks your home at idle priority (honouring
-  `.gitignore` and skipping caches, `node_modules`, `target` and the like)
-  into a flat list of paths; the daemon maps it and searches it on every
-  core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
+- **Files**: `rn index` walks the directories in `[files] dirs` (your home
+  by default) at idle priority, honouring `.gitignore` and skipping caches,
+  `node_modules`, `target`, the names and paths in `[files] exclude` and the
+  like, into a flat list of paths; the daemon maps it and searches it on
+  every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
+  Ctrl+Return opens a file's folder, Shift+Return a terminal there.
 - **Clipboard history**: text, links, file copies and images, kept in
   SQLite with thumbnails for images. Password-manager copies are skipped.
   A split view lists the history beside a preview of the selected entry and
-  its details.
+  its details. Pin entries to keep them.
 - **Calculator and conversions**, offline: arithmetic, units (`5 ft to cm`),
   bases (`0xff to binary`), percentages, data sizes and temperatures (`25c`
-  gives °F and K), with `fend-core`. In root only what looks like a
-  calculation becomes a result; `=` evaluates anything. The answer shows as
-  a card, the expression on the left and the result on the right. Currency, weather,
-  stocks and news come later.
+  gives °F and K), with `fend-core`. Currencies (`100 usd in eur`) convert
+  with the rates a script keeps in `~/.cache/rn/rates` (see Scripts). In
+  root only what looks like a calculation becomes a result; `=` evaluates
+  anything.
+- **Weather** from Open-Meteo, no key needed: the home place in root, and
+  `w:` for the next hours and days, any other place, or the places you list.
+  Fetched every 15 minutes in the background and cached.
+- **Web search**: `web: query` opens DuckDuckGo, and each engine in the
+  config has its own prefix (`gh:`, `aw:`, `rs:` by default).
+- **AI chat** through the AI command-line tools you have installed and
+  signed in to, Codex (`codex login`) and Claude Code (`claude`, then
+  `/login`); no API keys. Tab in root, or `ai:`. Replies stream in as
+  Markdown; pick the model and reasoning effort beside the input, from
+  either tool.
+- **Scripts**: any executable in `~/.config/rn/scripts` becomes a row, a
+  view with its own prefix, a live search or a background job, described by
+  a few comment lines (see Scripts below).
+- **`rn dmenu`**: rows from stdin, the picked one on stdout, for shell menus.
+- **A read-only API** (`rn api`, `rn query`) for other programs: the
+  clipboard history and every view's search, without changing anything.
 - **Ranking** by match, then by how often and how lately you picked
   something here, and for files when they were last edited and created. A
   better match still wins; among close ones, what you use wins.
-- **Debounced search**: file queries wait 80 ms for the next key, and a newer
-  key cancels an older search.
-- **Compact mode**: the field alone until you type.
-- **AI chat** through the AI command-line tools you have installed and
-  signed in to, Codex (`codex login`) and Claude Code (`claude`, then
-  `/login`): Tab in root, or `ai:`. Replies stream in as Markdown; pick the
-  model and reasoning effort beside the input, from either tool.
+- **Compact mode** (the default): the field alone until you type. With
+  `[window] compact = false` the window opens full, with what you use most.
 
 Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
 and hide; showing the window or typing a key takes about 1 ms end to end.
+RSS reads higher (about 90 MB), as it counts the shared GTK libraries and
+fonts in full.
 
-The rest (currency, saved AI conversations, the API) is planned in
-[DESIGN.md](DESIGN.md), with the build order at its end.
+Saved AI conversations and prompt templates are planned; see
+[DESIGN.md](DESIGN.md), which describes the whole design.
 
 ## Building
 
 Needs Rust 1.88 or later, GTK 4.12 or later and `gtk4-layer-shell`, plus
 `wl-clipboard` for the clipboard history and `xdg-open` to open files (on
-Arch: `pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`).
+Arch: `pacman -S gtk4 gtk4-layer-shell wl-clipboard xdg-utils`). Runs on
+any Wayland compositor with the layer-shell protocol; tested on sway.
+
+Used when present, each for one feature:
+
+| Tool | For |
+|---|---|
+| `curl` | weather |
+| `notify-send` | a script's failure |
+| `foot`, or `[files] terminal` | Shift+Return on a file or folder |
+| `codex`, `claude` | the AI chat, signed in with your own account |
 
 ```sh
 make                  # release build: target/release/rn and rn-daemon
@@ -64,34 +89,49 @@ over at once.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, ai
 rn open files notes   # show a view with a query typed
+rn run text           # open or run a script by name, with arguments after it
+rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
+rn clip pause         # stop recording the clipboard; resume, toggle, status
 rn index              # rebuild the file index now
-rn rows               # what the window lists
+rn reload             # read config.toml and theme.toml again
+rn check              # the views, prefixes and scripts, and any conflicts
+rn query files report # search a view from the shell: title, subtitle, value
+rn api                # the read-only API: JSON requests on stdin (below)
 rn mem                # the daemon's memory
 rn quit               # stop the daemon
-rn api                # read-only API: JSON requests on stdin (below)
-rn query files report # the same search for the shell: title, subtitle, value
 ```
 
-`rn api` lets other programs read the clipboard history, without the
-daemon and without changing anything: JSON request lines on stdin, a reply
-line each on stdout. It speaks Slate's clipboard-history protocol
-(`hello`, `list`, `get`, `thumbnail`), so Slate's canvas panel uses it as
-it is; `search` and `views` search any view as the window does (see
-DESIGN.md, Read-only API). `rn query [--json] [--limit N] <view> [text]`
-prints the same results as tab-separated rows or JSON lines. `rn api DIR`
-reads a data directory other than `$XDG_DATA_HOME/rn`:
+The daemon starts on the first `rn` command when it is not running.
 
-```toml
-# ~/.config/slate/config.toml
-[clipboard_history]
-argv = ["rn", "api", "/home/you/.local/share/rn"]
-```
+### API
 
-In sway, starting the daemon with the session, so the first key press is
-instant and the clipboard history is recorded from login (only a running
-daemon records it):
+`rn api` lets other programs read what rn holds, without the daemon and
+without changing anything: JSON request lines on stdin, a reply line each
+on stdout, every request with `"version": 1`.
+
+| Request | Reply |
+|---|---|
+| `{"version":1,"op":"hello"}` | `{"result":"hello","session":true}`: one process answers many requests |
+| `{"version":1,"op":"list","query":"","before":null}` | a page of 50 clipboard entries, newest first, and `next_before` for the next page |
+| `{"version":1,"op":"get","id":42}` | the entry's text, or `{"result":"png","bytes":N}` and the PNG |
+| `{"version":1,"op":"thumbnail","id":42,"max_size":480}` | an image entry scaled to fit `max_size` |
+| `{"version":1,"op":"search","view":"files","query":"report","limit":20}` | the view's best items, each with a `value` to act on: a path, a desktop-entry id, a URL, a result |
+| `{"version":1,"op":"views"}` | the views and web search engines a search can name |
+
+The clipboard operations follow the clipboard-history protocol of the
+Slate notes app, so its clipboard panel reads rn's history with
+`argv = ["rn", "api"]`. `rn api DIR` reads a data
+directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
+<view> [text]` prints a search as tab-separated rows or JSON lines. The
+details are in DESIGN.md, Read-only API.
+
+### Sway
+
+Start the daemon with the session, so the first key press is instant and
+the clipboard history is recorded from login (only a running daemon records
+it):
 
 ```
 exec rn-daemon
@@ -135,6 +175,50 @@ The engines and their prefixes are `[web]` in the config.
 | Return | in the chat: send; with the input empty, stop the reply |
 | Escape | hide |
 
+### Scripts
+
+Any executable in `~/.config/rn/scripts/` is a script; the folder is
+watched, so a new one shows up at once. Comment lines starting with `@`
+among its first 30 lines describe it (any of `#`, `//`, `--`):
+
+```bash
+#!/usr/bin/env bash
+# @title    Search text
+# @subtitle rg in a directory
+# @icon     system-search
+# @mode     live
+# @prefix   t
+# @arg      dir "Directory" ~
+if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
+[ -n "$1" ] && rg --no-heading -n -m 50 -- "$1" "$RN_ARG_dir" |
+    awk -F: '{f = $1; n = $2; sub(/^[^:]*:[^:]*:/, ""); print $0 "\t" f ":" n "\t\t" f}'
+```
+
+| Key | What it does |
+|---|---|
+| `@title`, `@subtitle`, `@icon` | the row; the title defaults to the file name, the icon is a name or a path |
+| `@mode` | `silent` (the default): run and hide, a notification only on failure; `output`: show stdout as text; `list`: run once, each line a row, filtered by typing; `live`: run again on every key with the query as `$1` |
+| `@prefix` | opens the script as a view on `<prefix>:` |
+| `@arg name "Placeholder" default` | an extra field beside the search field, kept between runs; repeatable |
+| `@keywords` | more words to find it by in root |
+| `@root no` | only in `s:`, not in root |
+| `@timeout 10` | seconds before a `silent` or `output` run is stopped (default 30) |
+| `@every 6h` | also run in the background this often and when the daemon starts (`s`, `m`, `h`, `d`; at least 1 minute) |
+
+- **Rows** (`list` and `live`) are `label<TAB>subtitle<TAB>icon<TAB>value`;
+  only the label is needed, so plain `ls` output works. Picking a row runs
+  the script again as `script select <value>`.
+- **Environment:** `RN_QUERY` (what was typed), `RN_PHASE` (`run` or
+  `select`), `RN_CLIPBOARD` (the clipboard's text) and `RN_ARG_<name>` for
+  each field, `~` expanded.
+- **Processes:** every run is its own process group, stopped when a newer
+  key, a hide or the timeout comes.
+
+A currency rates script, for example, is `@every 6h` and writes
+`~/.cache/rn/rates`, one `CODE<TAB>units per base currency` a line, which
+the calculator converts with. `rn check` lists every script and prefix, and
+warns about a prefix taken twice. DESIGN.md, Scripts, has the rest.
+
 ### Config
 
 `~/.config/rn/config.toml`, every key optional.
@@ -145,8 +229,55 @@ default, with what each does; copy it and change what you need:
 cp config.example.toml ~/.config/rn/config.toml
 ```
 
-Data lives in `~/.cache/rn/files.idx` (the index), `~/.local/share/rn/`
-(clipboard history and the use counts behind the ranking).
+| Section | Holds |
+|---|---|
+| `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
+| `[clipboard]` | whether it is recorded, and how much is kept |
+| `[footer]` | the clock's format |
+| `[window]` | compact mode, animations |
+| `[weather]` | on or off, the home place, more places, units |
+| `[web]` | the default engine and each engine's URL and prefix |
+| `[ai]` | the default AI tool, and each one's model and effort |
+
+`rn reload` applies every setting but these, which are read when the
+daemon starts (`rn quit`, then any `rn` command): `[clipboard]`, and
+`[files]` `dirs`, `exclude` and `rescan_minutes`.
+
+### Theme
+
+`~/.config/rn/theme.toml` sets the window's look; every key is optional,
+and `rn reload` applies it. The defaults:
+
+```toml
+[colors]
+background = "#1e1e2e"
+foreground = "#cdd6f4"
+border = "#89b4fa"         # the frame
+accent = "#89b4fa"         # the view's chip and the selected row
+accent_foreground = "#1e1e2e"
+
+[font]
+family = "JetBrainsMonoNL NF"
+size = 12.0                # points, a row's title; the rest is sized from it
+
+[window]
+opacity = 1.0              # the background's; text stays opaque
+border_width = 3           # the frame, pixels
+radius = 16                # the window's corners, pixels
+radius_item = 10           # a row's corners
+icon_theme = "Papirus-Dark"
+```
+
+### Files rn keeps
+
+| Path | Holds |
+|---|---|
+| `~/.cache/rn/files.idx` | the file index |
+| `~/.cache/rn/weather*.json`, `rates` | the forecasts, the currency rates |
+| `~/.local/share/rn/` | the clipboard history and the use counts behind the ranking |
+| `~/.local/state/rn/` | the values last typed into script fields |
+
+Each follows its XDG variable when set.
 
 ## Testing
 
