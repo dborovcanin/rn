@@ -96,6 +96,58 @@ impl Chat {
         self.scroller.set_visible(false);
     }
 
+    /// Adds a message; an empty reply shows an ellipsis until text comes.
+    pub fn add(&self, role: Role, text: &str) {
+        let label = gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .selectable(true)
+            .xalign(0.0)
+            .build();
+        label.add_css_class(match role {
+            Role::User => "message-user",
+            Role::Assistant => "message-assistant",
+        });
+        if role == Role::User {
+            label.set_halign(gtk::Align::End);
+            label.set_max_width_chars(60);
+        }
+        label.set_text(if text.is_empty() { "…" } else { text });
+        self.list.append(&label);
+        self.messages.borrow_mut().push((role, label, text.into()));
+        self.empty.set_visible(false);
+        self.scroller.set_visible(true);
+    }
+
+    /// More text for the last reply.
+    pub fn append(&self, delta: &str) {
+        if let Some((_, label, text)) = self.messages.borrow_mut().last_mut() {
+            text.push_str(delta);
+            label.set_text(text);
+        }
+    }
+
+    /// The last reply failed: says why, below what came of it.
+    pub fn fail(&self, error: &str) {
+        if let Some((_, label, text)) = self.messages.borrow_mut().last_mut() {
+            label.add_css_class("message-error");
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(error);
+            label.set_text(text);
+        }
+    }
+
+    /// The last reply ended with no text at all.
+    pub fn finish_empty(&self) {
+        if let Some((_, label, text)) = self.messages.borrow().last()
+            && text.is_empty()
+        {
+            label.set_text("(no reply)");
+        }
+    }
+
     /// Each message as `[text, role]`, for `rn rows`.
     pub fn texts(&self) -> Vec<[String; 3]> {
         self.messages

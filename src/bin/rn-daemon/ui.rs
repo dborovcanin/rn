@@ -64,6 +64,8 @@ const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 const ROOT_TOP: usize = MAX_APPS;
 /// A place typed in `w:` is looked up this long after the last key.
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
+/// The AI backend's process is let go this long after the window hides.
+const RELEASE_AFTER: Duration = Duration::from_secs(300);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
@@ -111,6 +113,16 @@ pub struct Launcher {
     /// The bar and the list, hidden while the chat shows.
     search: gtk::Box,
     chat: Chat,
+    ai_config: RefCell<rn::config::Ai>,
+    /// The chat's backend, made on the first question.
+    backend: RefCell<Option<Box<dyn rn::ai::Backend>>>,
+    /// The conversation, and whether a reply is being written.
+    history: RefCell<Vec<rn::ai::Message>>,
+    replying: Cell<bool>,
+    /// Counts conversations, so a reply to an old one is dropped.
+    chat_generation: Cell<u64>,
+    /// Lets the backend's process go a while after the window hides.
+    release_wait: RefCell<Option<glib::SourceId>>,
     /// A script view's `@arg` fields, after the search field.
     fields: RefCell<Vec<gtk::Entry>>,
     arg_memory: RefCell<ArgMemory>,
@@ -275,6 +287,12 @@ impl Launcher {
             ask,
             search,
             chat,
+            ai_config: RefCell::new(config.ai),
+            backend: RefCell::default(),
+            history: RefCell::default(),
+            replying: Cell::new(false),
+            chat_generation: Cell::new(0),
+            release_wait: RefCell::default(),
             fields: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
@@ -424,6 +442,13 @@ impl Launcher {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &self.loader);
         self.set_engines(config.web);
+        let ai = format!("{:?}", config.ai);
+        if format!("{:?}", self.ai_config.borrow()) != ai {
+            *self.ai_config.borrow_mut() = config.ai;
+            if let Some(mut backend) = self.backend.borrow_mut().take() {
+                backend.release();
+            }
+        }
         let (old, new) = (
             format!("{:?}", self.weather.borrow()),
             format!("{:?}", config.weather),
@@ -788,13 +813,107 @@ impl Launcher {
     }
 
     /// Keys in the chat; Escape was handled already.
-    fn chat_key(&self, key: gdk::Key) -> glib::Propagation {
-        if key == gdk::Key::BackSpace && self.chat.input.text().is_empty() {
+    fn chat_key(&self, key: gdk::Key, ctrl: bool) -> glib::Propagation {
+        let empty = self.chat.input.text().trim().is_empty();
+        if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
+            if !empty {
+                self.ask();
+            } else if self.replying.get() {
+                self.stop_reply();
+            }
+        } else if ctrl && key == gdk::Key::n {
+            self.new_chat();
+        } else if key == gdk::Key::BackSpace && empty && self.chat.input.text().is_empty() {
             self.leave_chat();
         } else {
             return glib::Propagation::Proceed;
         }
         glib::Propagation::Stop
+    }
+
+    /// Sends what is in the chat's input; the reply streams in below it.
+    fn ask(&self) {
+        let text = self.chat.input.text().trim().to_string();
+        self.chat.input.set_text("");
+        let mut backend = self.backend.borrow_mut();
+        if backend.is_none() {
+            match rn::ai::backend(&self.ai_config.borrow()) {
+                Ok(made) => *backend = Some(made),
+                Err(error) => {
+                    self.chat.add(rn::ai::Role::User, &text);
+                    self.chat.add(rn::ai::Role::Assistant, "");
+                    self.chat.fail(&error);
+                    return;
+                }
+            }
+        }
+        let backend = backend.as_mut().expect("made above");
+        self.history.borrow_mut().push(rn::ai::Message {
+            role: rn::ai::Role::User,
+            text: text.clone(),
+        });
+        self.chat.add(rn::ai::Role::User, &text);
+        self.chat.add(rn::ai::Role::Assistant, "");
+        let (send, receive) = async_channel::unbounded();
+        let sink: rn::ai::Sink = std::sync::Arc::new(move |event| {
+            let _ = send.send_blocking(event);
+        });
+        let options = rn::ai::default_options(&self.ai_config.borrow());
+        backend.send(self.history.borrow().clone(), options, sink);
+        self.replying.set(true);
+        self.show_hints();
+        let (me, generation) = (self.me.clone(), self.chat_generation.get());
+        glib::spawn_future_local(async move {
+            let mut reply = String::new();
+            while let Ok(event) = receive.recv().await {
+                let Some(this) = me.upgrade() else { return };
+                if this.chat_generation.get() != generation {
+                    return;
+                }
+                let ended = match event {
+                    rn::ai::Event::Delta(delta) => {
+                        this.chat.append(&delta);
+                        reply.push_str(&delta);
+                        continue;
+                    }
+                    rn::ai::Event::Done => {
+                        this.chat.finish_empty();
+                        true
+                    }
+                    rn::ai::Event::Failed(error) => {
+                        this.chat.fail(&error);
+                        true
+                    }
+                };
+                if ended {
+                    this.history.borrow_mut().push(rn::ai::Message {
+                        role: rn::ai::Role::Assistant,
+                        text: std::mem::take(&mut reply),
+                    });
+                    this.replying.set(false);
+                    this.show_hints();
+                    return;
+                }
+            }
+        });
+    }
+
+    fn stop_reply(&self) {
+        if let Some(backend) = self.backend.borrow_mut().as_mut() {
+            backend.stop();
+        }
+    }
+
+    /// Forgets the conversation: the greeting again.
+    fn new_chat(&self) {
+        self.chat_generation.set(self.chat_generation.get() + 1);
+        if let Some(backend) = self.backend.borrow_mut().as_mut() {
+            backend.reset();
+        }
+        self.history.borrow_mut().clear();
+        self.replying.set(false);
+        self.chat.clear();
+        self.show_hints();
     }
 
     fn kind(&self) -> Kind {
@@ -1260,6 +1379,21 @@ impl Launcher {
         self.files.release();
         self.preview.clear();
         self.clip.borrow_mut().take();
+        // The backend's process, while no reply is being written.
+        let me = self.me.clone();
+        let wait = glib::timeout_add_local_once(RELEASE_AFTER, move || {
+            let Some(this) = me.upgrade() else { return };
+            this.release_wait.borrow_mut().take();
+            if !this.window.is_visible()
+                && !this.replying.get()
+                && let Some(backend) = this.backend.borrow_mut().as_mut()
+            {
+                backend.release();
+            }
+        });
+        if let Some(old) = self.release_wait.borrow_mut().replace(wait) {
+            old.remove();
+        }
         // glibc keeps what was freed unless asked to hand it back.
         glib::timeout_add_local_once(Duration::from_millis(300), || unsafe {
             libc::malloc_trim(0);
@@ -1848,7 +1982,7 @@ impl Launcher {
         if key == gdk::Key::Escape {
             self.hide();
         } else if self.kind() == Kind::Ai {
-            return self.chat_key(key);
+            return self.chat_key(key, ctrl);
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && self.kind() == Kind::Root
             && self.dmenu.borrow().is_none()
@@ -2074,8 +2208,17 @@ impl Launcher {
             Kind::Script if self.output.root.get_visible() => {
                 vec![hint("Copy output", &["↵"])]
             }
-            Kind::Ai if self.chat.input.text().is_empty() => vec![hint("Back", &["⌫"])],
-            Kind::Ai => Vec::new(),
+            Kind::Ai => {
+                let mut hints = vec![match () {
+                    _ if !self.chat.input.text().trim().is_empty() => hint("Send", &["↵"]),
+                    _ if self.replying.get() => hint("Stop", &["↵"]),
+                    _ => hint("Back", &["⌫"]),
+                }];
+                if !self.history.borrow().is_empty() {
+                    hints.push(hint("New chat", &["Ctrl", "N"]));
+                }
+                hints
+            }
             _ => action.as_ref().map_or(Vec::new(), hints),
         };
         if !self.fields.borrow().is_empty() {

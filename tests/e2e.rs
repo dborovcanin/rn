@@ -957,3 +957,75 @@ fn tab_in_root_opens_the_chat_with_the_query() {
     session.rn(&["type", "6*7"]);
     session.wait_titles("root", |t| t.first().is_some_and(|t| t == "42"));
 }
+
+/// Points `[ai]` at tests/fake-codex, which logs to `~/codex.log`.
+fn fake_codex(session: &Session) {
+    let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake-codex");
+    std::fs::write(
+        session.path("config").join("rn/config.toml"),
+        format!("[ai.backends.codex]\ntype = \"codex\"\ncommand = \"{fake}\"\n"),
+    )
+    .unwrap();
+}
+
+/// The chat's messages, from `rn rows`, once `done` holds.
+fn wait_chat(session: &Session, done: impl Fn(&[[String; 3]]) -> bool) -> Vec<[String; 3]> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let rows = session.rows();
+        if done(&rows) {
+            return rows;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "chat stuck at {rows:?}"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn tab_in_root_asks_ai_and_the_reply_streams_in() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    std::fs::create_dir_all(session.path("config").join("rn")).unwrap();
+    fake_codex(&session);
+    session.rn(&["toggle"]);
+    // Tab with a query: the question, in the chat's input.
+    session.rn(&["type", "what is rn"]);
+    session.rn(&["press", "Tab"]);
+    assert!(session.rows().is_empty(), "the greeting, no messages");
+    assert!(session.rn(&["footer"]).0.contains("Send"));
+    session.rn(&["press", "Return"]);
+    let rows = wait_chat(&session, |r| {
+        r.len() == 2 && r[1][0] == "You said: what is rn"
+    });
+    assert_eq!(rows[0][..2], ["what is rn".to_string(), "user".into()]);
+    assert_eq!(rows[1][1], "assistant");
+
+    // The same thread for the next question; a failure says why.
+    session.rn(&["type", "fail now"]);
+    session.rn(&["press", "Return"]);
+    wait_chat(&session, |r| {
+        r.len() == 4 && r[3][0].contains("the model refused")
+    });
+    let log = std::fs::read_to_string(session.path("home").join("codex.log")).unwrap();
+    assert_eq!(log.matches("thread/start").count(), 1, "{log}");
+
+    // Ctrl+N: a new conversation, in a new thread; BackSpace in the empty
+    // input goes back to root.
+    assert!(session.rn(&["footer"]).0.contains("New chat"));
+    session.rn(&["press", "ctrl+n"]);
+    assert!(session.rows().is_empty());
+    session.rn(&["type", "again"]);
+    session.rn(&["press", "Return"]);
+    wait_chat(&session, |r| r.len() == 2 && r[1][0] == "You said: again");
+    let log = std::fs::read_to_string(session.path("home").join("codex.log")).unwrap();
+    assert_eq!(log.matches("thread/start").count(), 2, "{log}");
+    session.rn(&["press", "BackSpace"]);
+    session.rn(&["type", "ai: hello"]);
+    // ai: is the chat too, with what follows in its input.
+    assert!(session.rn(&["footer"]).0.contains("Send"));
+    assert_eq!(session.rows().len(), 2, "the conversation as left");
+}
