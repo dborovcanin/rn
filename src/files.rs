@@ -14,6 +14,9 @@ use std::collections::BinaryHeap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Keep extra text matches for reranking with file times and history.
+pub const CANDIDATES_PER_RESULT: usize = 4;
+
 /// One path a query found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Hit {
@@ -259,6 +262,25 @@ pub fn rank(
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
     scored.truncate(limit);
     scored.into_iter().map(|(_, _, _, c)| c).collect()
+}
+
+/// Include previously opened paths even when the index left them outside
+/// the text-match limit, then apply the same ranking to both sets.
+pub fn rank_with_history(
+    mut candidates: Vec<Candidate>,
+    query: &str,
+    history: &crate::frecency::Frecency,
+    now: i64,
+    limit: usize,
+) -> Vec<Candidate> {
+    let picked = history.keys_with("file:").map(|(key, _)| &key[5..]);
+    candidates.extend(with_times(match_paths(query, picked)));
+    rank(
+        candidates,
+        |path| history.signals(&format!("file:{path}")),
+        now,
+        limit,
+    )
 }
 
 /// Which of `paths` match `query`, by the same rules as the index: for the

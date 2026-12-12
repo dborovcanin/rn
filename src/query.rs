@@ -156,15 +156,17 @@ impl Search<'_> {
             return;
         }
         let index = FileIndex::open(&crate::index::path());
-        let mut hits = index
-            .search(self.query, self.limit * 4, &|| false)
+        let hits = index
+            .search(
+                self.query,
+                self.limit.saturating_mul(files::CANDIDATES_PER_RESULT),
+                &|| false,
+            )
             .unwrap_or_default();
-        let picked = self.frecency.keys_with("file:").map(|(key, _)| &key[5..]);
-        hits.extend(files::match_paths(self.query, picked));
-        let frecency = &self.frecency;
-        let ranked = files::rank(
+        let ranked = files::rank_with_history(
             files::with_times(hits),
-            |path| frecency.signals(&format!("file:{path}")),
+            self.query,
+            &self.frecency,
             clipboard::now(),
             self.limit,
         );

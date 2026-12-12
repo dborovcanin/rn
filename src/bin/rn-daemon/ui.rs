@@ -19,6 +19,7 @@ use rn::apps::{self, App};
 use rn::calc::{self, Answer};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::config::Engine;
+use rn::files::{self, CANDIDATES_PER_RESULT};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
@@ -50,9 +51,6 @@ const ROOT_SCRIPTS: usize = 10;
 /// Root searches files from this many characters.
 const ROOT_FILES_FROM: usize = 2;
 const FILES_LIMIT: usize = 100;
-/// The search keeps this many times the shown files by match, then ranks
-/// them again by use and time.
-const FILE_CANDIDATES: usize = 4;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
 /// How often `@every` scripts are checked for being due.
@@ -1820,7 +1818,7 @@ impl Launcher {
                 if files {
                     self.root_files_pending.set(true);
                     self.files
-                        .request(generation, text, ROOT_FILES * FILE_CANDIDATES);
+                        .request(generation, text, ROOT_FILES * CANDIDATES_PER_RESULT);
                     searching = true;
                 } else {
                     self.files.cancel(generation);
@@ -1837,7 +1835,7 @@ impl Launcher {
             // The rows of the last query stay until this one's arrive.
             Kind::Files => {
                 self.files
-                    .request(generation, text, FILES_LIMIT * FILE_CANDIDATES);
+                    .request(generation, text, FILES_LIMIT * CANDIDATES_PER_RESULT);
                 searching = true;
             }
             Kind::Clipboard => {
@@ -2116,20 +2114,13 @@ impl Launcher {
             FILES_LIMIT
         };
         let now = clipboard::now();
-        let frecency = self.frecency.borrow();
-        let picked = rn::files::match_paths(
+        let ranked = files::rank_with_history(
+            found.candidates,
             &found.query,
-            frecency.keys_with("file:").map(|(key, _)| &key[5..]),
-        );
-        let mut candidates = found.candidates;
-        candidates.extend(rn::files::with_times(picked));
-        let ranked = rn::files::rank(
-            candidates,
-            |path| frecency.signals(&format!("file:{path}")),
+            &self.frecency.borrow(),
             now,
             limit,
         );
-        drop(frecency);
         let files: Vec<Row> = ranked
             .into_iter()
             .map(|c| {
