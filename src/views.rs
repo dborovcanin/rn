@@ -13,6 +13,7 @@ pub enum Kind {
     Clipboard,
     /// The calculator and conversions alone.
     Calc,
+    Scripts,
 }
 
 pub struct View {
@@ -63,6 +64,13 @@ pub const VIEWS: &[View] = &[
         prefix: Some("="),
         lists_when_empty: false,
         kind: Kind::Calc,
+    },
+    View {
+        name: "scripts",
+        title: "Scripts",
+        prefix: Some("s"),
+        lists_when_empty: true,
+        kind: Kind::Scripts,
     },
 ];
 

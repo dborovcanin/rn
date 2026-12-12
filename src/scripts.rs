@@ -202,6 +202,31 @@ fn yes(value: &str) -> bool {
     matches!(value, "yes" | "true" | "1" | "on")
 }
 
+/// Changes when a script in `dir` is added, removed, renamed or written:
+/// the daemon compares it before showing the window, which is cheaper than
+/// watching the folder for the few files it holds.
+pub fn stamp(dir: &Path) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name(), e.metadata().ok()?)))
+        .map(|(name, meta)| {
+            (
+                name,
+                meta.len(),
+                meta.modified().ok(),
+                meta.permissions().mode(),
+            )
+        })
+        .collect();
+    entries.sort();
+    entries.hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A prefix can be typed as `<prefix>:` and read back.
 fn valid_prefix(prefix: &str) -> bool {
     !prefix.is_empty() && !prefix.contains(|c: char| c == ':' || c == '=' || c.is_whitespace())

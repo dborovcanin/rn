@@ -293,3 +293,64 @@ fn a_paused_clipboard_records_nothing_until_resumed() {
     assert_eq!(titles, ["after", "before"]);
     assert_eq!(session.wait_titles("history", |_| true), ["after", "before"]);
 }
+
+/// Writes an executable script into the session's scripts folder.
+fn add_script(session: &Session, file: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = session.path("config").join("rn/scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "mark.sh",
+        "#!/bin/sh\n# @title Mark the day\n# @arg what \"What\" done\n\
+         echo \"$1 $RN_ARG_what $RN_PHASE\" >> \"$HOME/marks\"\n",
+    );
+    // From a key binding: runs, shows nothing.
+    assert_eq!(session.rn(&["run", "mark", "by key"]).0, "");
+    let marks = session.path("home").join("marks");
+    for _ in 0..100 {
+        if marks.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(std::fs::read_to_string(&marks).unwrap(), "by key by key run\n");
+    assert!(session.rn(&["rows"]).0.is_empty(), "the window stays hidden");
+
+    // Added while the daemon runs: read at the next show.
+    add_script(
+        &session,
+        "quiet",
+        "#!/bin/sh\n# @title Quiet hours\n# @root no\n# @subtitle Mute everything\n",
+    );
+    let (out, _) = session.rn(&["run", "nothing"]);
+    assert!(out.contains("no script nothing"), "{out}");
+    assert!(out.contains("mark, quiet"), "{out}");
+
+    session.rn(&["open", "root", "mark"]);
+    let rows = session.rows();
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "Mark the day" && r[1] == "rn run mark" && r[2].ends_with("Script")),
+        "{rows:?}"
+    );
+    session.rn(&["open", "root", "quiet"]);
+    assert!(!session.rows().iter().any(|r| r[0] == "Quiet hours"));
+
+    // The view lists every script, the one used first.
+    session.rn(&["open", "scripts", ""]);
+    let titles = session.wait_titles("scripts", |t| t.len() == 2);
+    assert_eq!(titles, ["Mark the day", "Quiet hours"]);
+    session.rn(&["open", "scripts", "mute"]);
+    assert_eq!(session.wait_titles("mute", |t| t.len() == 1), ["Quiet hours"]);
+}

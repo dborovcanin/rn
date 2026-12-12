@@ -95,6 +95,7 @@ fn serve(launcher: &Rc<ui::Launcher>, mut stream: UnixStream, main_loop: &glib::
     let reply = match serde_json::from_str::<Request>(&line) {
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
+        Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }

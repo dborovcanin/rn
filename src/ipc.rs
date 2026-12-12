@@ -20,6 +20,12 @@ pub enum Request {
         view: String,
         query: String,
     },
+    /// Run the script `script` (its name, as `rn check` lists it) with
+    /// `args`.
+    Run {
+        script: String,
+        args: Vec<String>,
+    },
     /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
     Mem,
     /// The rows shown, as a JSON array of `[title, subtitle, accessory]`,

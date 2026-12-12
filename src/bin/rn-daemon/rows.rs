@@ -36,6 +36,8 @@ pub enum Action {
     Clip(i64),
     /// Copies `main`, or `alt` with Ctrl.
     Copy { main: String, alt: String },
+    /// Runs the script of this name.
+    Script(String),
     /// Shown only, as a calculator error.
     Nothing,
 }

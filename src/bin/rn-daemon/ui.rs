@@ -17,7 +17,9 @@ use rn::apps::{self, App};
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
+use rn::process::{self, Input};
 use rn::rank::{self, Ranker, Weights};
+use rn::scripts::{Script, Scripts};
 use rn::views::{self, Kind, VIEWS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -39,6 +41,7 @@ const MAX_APPS: usize = 50;
 /// then the other apps.
 const ROOT_APPS_FIRST: usize = 6;
 const ROOT_FILES: usize = 10;
+const ROOT_SCRIPTS: usize = 10;
 /// Root searches files from this many characters.
 const ROOT_FILES_FROM: usize = 2;
 const FILES_LIMIT: usize = 100;
@@ -101,6 +104,9 @@ pub struct Launcher {
     ranker: RefCell<Ranker>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
+    scripts: RefCell<Scripts>,
+    /// The scripts folder as it was read (`scripts::stamp`).
+    scripts_stamp: Cell<u64>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
@@ -197,6 +203,8 @@ impl Launcher {
             ranker: RefCell::default(),
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
             files,
+            scripts: RefCell::default(),
+            scripts_stamp: Cell::new(0),
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
@@ -208,6 +216,7 @@ impl Launcher {
             background: RefCell::default(),
         });
         launcher.connect();
+        launcher.reload_scripts_if_changed();
         let this = launcher.clone();
         glib::spawn_future_local(async move {
             while let Ok(found) = found.recv().await {
@@ -288,6 +297,82 @@ impl Launcher {
     pub fn reload(&self) {
         apply_theme(&self.css);
         apply_config(&self.footer, &self.loader);
+        self.reload_scripts_if_changed();
+    }
+
+    /// Reads the scripts folder again when anything in it changed.
+    fn reload_scripts_if_changed(&self) {
+        let dir = rn::scripts::dir();
+        let stamp = rn::scripts::stamp(&dir);
+        if stamp != self.scripts_stamp.get() {
+            self.scripts_stamp.set(stamp);
+            let scripts = Scripts::scan(&dir);
+            for warning in &scripts.warnings {
+                eprintln!("rn: {warning}");
+            }
+            *self.scripts.borrow_mut() = scripts;
+        }
+    }
+
+    /// `rn run <script> [args]`: runs it without showing the window.
+    pub fn run_script(&self, name: &str, args: Vec<String>) -> String {
+        self.reload_scripts_if_changed();
+        let script = self.scripts.borrow().get(name).cloned();
+        let Some(script) = script else {
+            let scripts = self.scripts.borrow();
+            let names: Vec<&str> = scripts.list.iter().map(|s| s.name.as_str()).collect();
+            return format!(
+                "error: no script {name} in {}; the scripts are {}",
+                rn::dirs::tilde(&rn::scripts::dir().to_string_lossy()),
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        self.start_script(&script, args);
+        String::new()
+    }
+
+    /// Starts `script` with `args`, or the defaults of its `@arg` fields
+    /// when none are given, and counts the use.
+    fn start_script(&self, script: &Script, args: Vec<String>) {
+        let named: Vec<(String, String)> = script
+            .args
+            .iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                let value = args.get(i).cloned().unwrap_or_else(|| {
+                    rn::dirs::expand(&arg.default)
+                        .to_string_lossy()
+                        .into_owned()
+                });
+                (arg.name.clone(), value)
+            })
+            .collect();
+        let args = if args.is_empty() {
+            named.iter().map(|(_, value)| value.clone()).collect()
+        } else {
+            args
+        };
+        let input = Input {
+            args,
+            named,
+            query: String::new(),
+            // The renderer chosen for this window is not the script's.
+            unset: if daemon::renderer_was_chosen() {
+                vec!["GSK_RENDERER"]
+            } else {
+                Vec::new()
+            },
+        };
+        // Output, list and live views come later; until then every script
+        // runs as silent ones do.
+        drop(process::run_silent(script.clone(), input));
+        self.frecency
+            .borrow_mut()
+            .record(&script.key(), clipboard::now());
     }
 
     /// Called when the index was rebuilt.
@@ -309,6 +394,7 @@ impl Launcher {
         let shown = self.window.is_visible();
         if !shown {
             self.files.reload_if_changed();
+            self.reload_scripts_if_changed();
         }
         // The clipboard changes while hidden; everything else is as left.
         let stale = !shown && VIEWS[view].kind == Kind::Clipboard;
@@ -421,11 +507,18 @@ impl Launcher {
                 self.rows.set(view_rows(), false);
             }
             Kind::Root => {
+                // Calculator; apps, then scripts, whose names match; files;
+                // the rest.
                 let mut rows = calc_rows(&text, false);
                 let (apps, by_name) = self.root_app_rows(&text);
-                self.root_split
-                    .set(rows.len() + by_name.min(ROOT_APPS_FIRST));
+                let (scripts, scripts_by_name) = self.root_script_rows(&text);
+                let mut apps = apps.into_iter();
+                let mut scripts = scripts.into_iter();
+                rows.extend(apps.by_ref().take(by_name.min(ROOT_APPS_FIRST)));
+                rows.extend(scripts.by_ref().take(scripts_by_name));
+                self.root_split.set(rows.len());
                 rows.extend(apps);
+                rows.extend(scripts);
                 *self.root_apps.borrow_mut() = rows;
                 // Typing in a shown list: one change a key, apps and files
                 // together, instead of the files dropping out and back in.
@@ -469,6 +562,16 @@ impl Launcher {
             Kind::Calc => {
                 self.files.cancel(generation);
                 self.rows.set(calc_rows(&text, true), false);
+            }
+            Kind::Scripts => {
+                self.files.cancel(generation);
+                let scripts = self.scripts.borrow();
+                let found = self.rank_scripts(&scripts.list, &text, usize::MAX);
+                let rows = found
+                    .into_iter()
+                    .map(|i| script_row(&scripts.list[i], false))
+                    .collect();
+                self.rows.set(rows, false);
             }
         }
         self.loader.set_loading(searching);
@@ -539,6 +642,43 @@ impl Launcher {
             .borrow_mut()
             .rank_by(&self.apps, query, limit, |i| {
                 rank::boost(&frecency.signals(&self.apps[i].key()), Weights::APPS, now)
+            })
+    }
+
+    /// Root's scripts: those whose name matches first; and how many those
+    /// are.
+    fn root_script_rows(&self, query: &str) -> (Vec<Row>, usize) {
+        if query.is_empty() {
+            return (Vec::new(), 0);
+        }
+        let scripts = self.scripts.borrow();
+        let mut found = self.rank_scripts(&scripts.list, query, usize::MAX);
+        found.retain(|&i| scripts.list[i].root);
+        found.truncate(ROOT_SCRIPTS);
+        let names = self
+            .ranker
+            .borrow_mut()
+            .name_matches(&scripts.list, query, &found);
+        let (mut first, rest): (Vec<_>, Vec<_>) = found
+            .into_iter()
+            .zip(names)
+            .partition(|(_, by_name)| *by_name);
+        let count = first.len();
+        first.extend(rest);
+        let rows = first
+            .into_iter()
+            .map(|(i, _)| script_row(&scripts.list[i], true))
+            .collect();
+        (rows, count)
+    }
+
+    fn rank_scripts(&self, scripts: &[Script], query: &str, limit: usize) -> Vec<usize> {
+        let now = clipboard::now();
+        let frecency = self.frecency.borrow();
+        self.ranker
+            .borrow_mut()
+            .rank_by(scripts, query, limit, |i| {
+                rank::boost(&frecency.signals(&scripts[i].key()), Weights::APPS, now)
             })
     }
 
@@ -802,6 +942,13 @@ impl Launcher {
                 }
                 self.hide();
             }
+            Action::Script(name) => {
+                let script = self.scripts.borrow().get(&name).cloned();
+                if let Some(script) = script {
+                    self.start_script(&script, Vec::new());
+                }
+                self.hide();
+            }
             Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
@@ -991,7 +1138,32 @@ fn hints(action: &Action) -> Vec<Hint> {
             hint("Pin", &["Ctrl", "P"]),
             hint("Delete", &["Del"]),
         ],
+        Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Nothing => Vec::new(),
+    }
+}
+
+/// A script's row; in root, marked as a script.
+fn script_row(script: &Script, root: bool) -> Row {
+    Row {
+        title: script.title.clone(),
+        subtitle: if script.subtitle.is_empty() {
+            format!("rn run {}", script.name)
+        } else {
+            script.subtitle.clone()
+        },
+        icon: if script.icon.starts_with('/') {
+            Icon::Path(script.icon.clone())
+        } else {
+            Icon::Name(script.icon.clone())
+        },
+        accessory: if root {
+            "Script".into()
+        } else {
+            script.typed_prefix().unwrap_or_default()
+        },
+        action: Action::Script(script.name.clone()),
+        card: None,
     }
 }
 

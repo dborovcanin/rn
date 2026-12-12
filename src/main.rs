@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | clip [status | pause | resume | toggle] | mem | rows | footer | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | open <view> [query] | run <script> [args] | clip [status | pause | resume | toggle] | mem | rows | footer | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,6 +39,10 @@ fn main() -> ExitCode {
         ["open", view, query @ ..] => ipc::Request::Open {
             view: (*view).into(),
             query: query.join(" "),
+        },
+        ["run", script, args @ ..] => ipc::Request::Run {
+            script: (*script).into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
         },
         ["clip"] | ["clip", "status"] => clip(ipc::ClipOp::Status),
         ["clip", "pause"] => clip(ipc::ClipOp::Pause),
