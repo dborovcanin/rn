@@ -1,10 +1,14 @@
 PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
+ICONDIR ?= $(PREFIX)/share/icons/hicolor
+APPDIR ?= $(PREFIX)/share/applications
 CARGO ?= cargo
 # Seconds per fuzz target for `make fuzz`.
 FUZZ_TIME ?= 30
 
 BINS := rn rn-daemon
+# The logo at each size, from assets/icon.svg: hicolor/<size>/apps/rn.png.
+ICONS := $(patsubst assets/icons/hicolor/%,%,$(wildcard assets/icons/hicolor/*/apps/rn.*))
 FUZZ_TARGETS := $(basename $(notdir $(wildcard fuzz/fuzz_targets/*.rs)))
 PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard --test perf_calc
 
@@ -40,10 +44,13 @@ lint:
 fmt:
 	$(CARGO) fmt
 
-# Installs into BINDIR (on PATH as ~/.local/bin). A daemon already running is
+# Installs into BINDIR (on PATH as ~/.local/bin), the logo into ICONDIR as
+# the icon `rn` and a desktop entry into APPDIR. A daemon already running is
 # restarted from the new binary, unless installing into a DESTDIR.
 install: build
 	for bin in $(BINS); do install -Dm755 target/release/$$bin $(DESTDIR)$(BINDIR)/$$bin; done
+	for icon in $(ICONS); do install -Dm644 assets/icons/hicolor/$$icon $(DESTDIR)$(ICONDIR)/$$icon; done
+	install -Dm644 assets/rn.desktop $(DESTDIR)$(APPDIR)/rn.desktop
 	@if [ -z "$(DESTDIR)" ] && pgrep -u "$$(id -u)" -x rn-daemon >/dev/null; then \
 		$(BINDIR)/rn quit; \
 		for _ in $$(seq 30); do pgrep -u "$$(id -u)" -x rn-daemon >/dev/null || break; sleep 0.1; done; \
@@ -54,6 +61,8 @@ install: build
 
 uninstall:
 	for bin in $(BINS); do rm -f $(DESTDIR)$(BINDIR)/$$bin; done
+	for icon in $(ICONS); do rm -f $(DESTDIR)$(ICONDIR)/$$icon; done
+	rm -f $(DESTDIR)$(APPDIR)/rn.desktop
 
 clean:
 	$(CARGO) clean

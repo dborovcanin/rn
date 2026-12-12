@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=rn
+GenericName=Launcher
+Comment=Search apps, files, the clipboard history and more
+Exec=rn toggle
+Icon=rn
+Terminal=false
+Categories=Utility;
+Keywords=search;run;clipboard;calculator;
+StartupNotify=false

@@ -338,7 +338,7 @@ fn notify_failure(script: &Script, outcome: &Outcome) {
     };
     eprintln!("rn: {summary}: {body}");
     let _ = Command::new("notify-send")
-        .args(["--app-name=rn", "--", &summary, &body])
+        .args(["--app-name=rn", "--icon=rn", "--", &summary, &body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

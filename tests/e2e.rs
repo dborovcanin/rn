@@ -788,6 +788,9 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
         let entry = format!("[Desktop Entry]\nType=Application\nName=App {n}\nExec=true\n");
         std::fs::write(apps.join(format!("rn-test-{n}.desktop")), entry).unwrap();
     }
+    // rn's own entry is for other menus, not its own list.
+    let own = "[Desktop Entry]\nType=Application\nName=App 99\nExec=rn toggle\n";
+    std::fs::write(apps.join("rn.desktop"), own).unwrap();
     // Compact, the default: the field alone.
     session.rn(&["toggle"]);
     std::thread::sleep(Duration::from_millis(200));
@@ -804,6 +807,11 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
     assert!(
         !titles.contains(&"Zz tool".to_string()),
         "unused: {titles:?}"
+    );
+    assert!(titles.contains(&"App 9".to_string()), "{titles:?}");
+    assert!(
+        !titles.contains(&"App 99".to_string()),
+        "own entry: {titles:?}"
     );
     assert!(session.rn(&["mem"]).0.contains("list shown true"));
 

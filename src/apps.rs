@@ -31,6 +31,9 @@ impl crate::rank::Item for App {
     }
 }
 
+/// rn's own desktop entry, for other menus: rn itself is already open.
+const OWN_ENTRY: &str = "rn.desktop";
+
 /// Every entry to show, from the data directories in priority order; an
 /// entry id found again in a later directory is the same app and skipped.
 pub fn load() -> Vec<App> {
@@ -51,7 +54,7 @@ pub fn load() -> Vec<App> {
                 continue;
             };
             let id = relative.to_string_lossy().replace('/', "-");
-            if !seen.insert(id) {
+            if id == OWN_ENTRY || !seen.insert(id) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&file) else {
