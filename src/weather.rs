@@ -347,30 +347,42 @@ fn save(value: &impl Serialize, path: std::path::PathBuf) -> std::io::Result<()>
     std::fs::rename(tmp, path)
 }
 
-/// Where the config puts home: its coordinates, or its place name looked
-/// up (once: the cached forecast keeps the answer); `None` with neither.
+/// Home: the first of `[weather] places`; `None` when there are none.
 pub fn home(config: &Config, cached: Option<&Forecast>) -> Option<Result<Place, String>> {
-    if let (Some(lat), Some(lon)) = (config.lat, config.lon) {
-        let name = if config.place.trim().is_empty() {
-            format!("{lat:.2}, {lon:.2}")
-        } else {
-            config.place.trim().to_string()
-        };
-        return Some(Ok(Place {
-            name,
+    let spec = config.places.first()?.trim();
+    Some(resolve(spec, cached.filter(|f| f.place.query == spec)))
+}
+
+/// `"43.94, 18.79"` as latitude and longitude; `None` for a name.
+pub fn coordinates(spec: &str) -> Option<(f64, f64)> {
+    let (lat, lon) = spec.split_once(',')?;
+    let (lat, lon) = (
+        lat.trim().parse::<f64>().ok()?,
+        lon.trim().parse::<f64>().ok()?,
+    );
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
+}
+
+/// Where the place `spec` of `[weather] places` is: its coordinates, or its
+/// name looked up, once: `cached`, the forecast fetched for it before,
+/// keeps the answer.
+fn resolve(spec: &str, cached: Option<&Forecast>) -> Result<Place, String> {
+    let spec = spec.trim();
+    if let Some((lat, lon)) = coordinates(spec) {
+        return Ok(Place {
+            name: format!("{lat:.2}, {lon:.2}"),
             lat,
             lon,
-            query: String::new(),
-        }));
+            query: spec.into(),
+        });
     }
-    let query = config.place.trim();
-    if query.is_empty() {
-        return None;
+    if spec.is_empty() {
+        return Err("a place with no name".into());
     }
-    if let Some(forecast) = cached.filter(|f| f.place.query == query) {
-        return Some(Ok(forecast.place.clone()));
+    match cached {
+        Some(f) => Ok(f.place.clone()),
+        None => lookup(spec),
     }
-    Some(lookup(query))
 }
 
 /// The first place named `query`.
@@ -381,25 +393,19 @@ fn lookup(query: &str) -> Result<Place, String> {
         .ok_or_else(|| format!("no place named {query}"))
 }
 
-/// Fetches the forecast for each of `[weather] places`, each looked up
-/// once, and caches them; a place that fails keeps the forecast it had.
-/// What failed comes second.
+/// Fetches the forecast for each of `[weather] places` after home, each
+/// looked up once, and caches them; a place that fails keeps the forecast
+/// it had. What failed comes second.
 pub fn refresh_places(config: &Config, now: i64) -> (Vec<Forecast>, Vec<String>) {
     let cached = cached_places();
     let imperial = config.units == "imperial";
     let (mut found, mut failed) = (Vec::new(), Vec::new());
-    for name in config
-        .places
-        .iter()
-        .map(|n| n.trim())
-        .filter(|n| !n.is_empty())
-    {
-        let old = cached.iter().find(|f| f.place.query == name);
-        let place = old.map_or_else(|| lookup(name), |f| Ok(f.place.clone()));
-        match place.and_then(|place| fetch(&place, imperial, now)) {
+    for spec in config.places.iter().skip(1).map(|s| s.trim()) {
+        let old = cached.iter().find(|f| f.place.query == spec);
+        match resolve(spec, old).and_then(|place| fetch(&place, imperial, now)) {
             Ok(forecast) => found.push(forecast),
             Err(error) => {
-                failed.push(format!("{name}: {error}"));
+                failed.push(format!("{spec}: {error}"));
                 found.extend(old.cloned());
             }
         }
@@ -493,17 +499,21 @@ mod tests {
     }
 
     #[test]
-    fn home_comes_from_coordinates_or_the_cached_lookup() {
+    fn home_is_the_first_place_by_coordinates_or_the_cached_lookup() {
         let mut config = Config::default();
         assert!(home(&config, None).is_none(), "no place set");
-        config.lat = Some(45.0);
-        config.lon = Some(20.0);
-        assert_eq!(home(&config, None).unwrap().unwrap().name, "45.00, 20.00");
-        config = Config {
-            place: "Berlin".into(),
-            ..Config::default()
-        };
+        config.places = vec!["45, 20.5".into(), "x".into()];
+        let home_place = home(&config, None).unwrap().unwrap();
+        assert_eq!(
+            (home_place.name.as_str(), home_place.lon),
+            ("45.00, 20.50", 20.5)
+        );
+        assert_eq!(coordinates("-33.87,151.21"), Some((-33.87, 151.21)));
+        assert_eq!(coordinates("Paris, France"), None);
+        assert_eq!(coordinates("95, 10"), None, "no latitude past the pole");
+        config.places = vec![" Berlin ".into()];
         let cached = parse_forecast(FORECAST, place(), false, 0).unwrap();
+        assert_eq!(cached.place.query, "Berlin", "looked up as Berlin");
         assert_eq!(home(&config, Some(&cached)).unwrap().unwrap(), place());
     }
 }

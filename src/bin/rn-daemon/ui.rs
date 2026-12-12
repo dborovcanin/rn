@@ -592,8 +592,8 @@ impl Launcher {
                 .as_ref()
                 .is_some_and(|f| !age(f.fetched));
         let places = self.place_forecasts.borrow();
-        let places_fresh =
-            places.len() == config.places.len() && places.iter().all(|f| !age(f.fetched));
+        let places_fresh = places.len() == config.places.len().saturating_sub(1)
+            && places.iter().all(|f| !age(f.fetched));
         drop(places);
         if !config.enabled || home_fresh && places_fresh || !age(self.weather_tried.get()) {
             return;
@@ -602,7 +602,7 @@ impl Launcher {
         self.in_background(
             move || {
                 let places =
-                    (!config.places.is_empty()).then(|| weather::refresh_places(&config, now));
+                    (config.places.len() > 1).then(|| weather::refresh_places(&config, now));
                 (weather::refresh_home(&config, now), places)
             },
             |this, (result, places)| {
@@ -638,8 +638,7 @@ impl Launcher {
 
     /// Whether the config names a place for the forecast.
     fn weather_home_set(&self) -> bool {
-        let config = self.weather.borrow();
-        !config.place.trim().is_empty() || config.lat.is_some() && config.lon.is_some()
+        !self.weather.borrow().places.is_empty()
     }
 
     /// Root's Weather row: the home reading, or what keeps it from showing.
@@ -651,7 +650,7 @@ impl Launcher {
         let forecast = forecast.as_ref().filter(|_| self.weather_home_set());
         let subtitle = match (forecast, self.weather_error.borrow().as_ref()) {
             _ if !self.weather_home_set() => {
-                "Set your place: [weather] place in ~/.config/rn/config.toml".into()
+                "Set your place: [weather] places in ~/.config/rn/config.toml".into()
             }
             (Some(f), _) => f.summary(clipboard::now()),
             (None, Some(error)) => format!("Could not fetch the weather: {error}"),

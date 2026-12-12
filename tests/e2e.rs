@@ -901,7 +901,7 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "[weather]\nplace = \"Testville\"\n",
+        "[weather]\nplaces = [\"Testville\"]\n",
     )
     .unwrap();
 
@@ -950,7 +950,7 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
     }
 
     // No place set: the row says how to set one.
-    std::fs::write(config.join("config.toml"), "[weather]\nplace = \"\"\n").unwrap();
+    std::fs::write(config.join("config.toml"), "[weather]\nplaces = []\n").unwrap();
     session.rn(&["reload"]);
     session.rn(&["open", "root", "weather"]);
     let rows = session.rows();
@@ -971,12 +971,13 @@ fn more_weather_places_list_in_w_and_open_from_the_cache() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "[weather]\nplace = \"Testville\"\nplaces = [\"Testburg\"]\n",
+        "[weather]\nplaces = [\"Testville\", \"46, 21\"]\n",
     )
     .unwrap();
     session.rn(&["open", "weather", ""]);
     let titles = session.wait_titles("overview", |t| t.len() == 2);
-    assert_eq!(titles, ["Testville, Testland", "Testburg, Testland"]);
+    // A name is looked up; coordinates are their own name.
+    assert_eq!(titles, ["Testville, Testland", "46.00, 21.00"]);
     assert_eq!(session.rows()[0][1], "3 °C, overcast, feels 1 °C");
     assert_eq!(session.rows()[0][2], "*Home");
     assert!(
@@ -988,6 +989,12 @@ fn more_weather_places_list_in_w_and_open_from_the_cache() {
 
     // Return on a place: its forecast, from the cache, not fetched again.
     let fetches = || std::fs::read_to_string(session.path("home").join("curl.log")).unwrap();
+    assert_eq!(
+        fetches().matches("geocoding").count(),
+        1,
+        "coordinates are not looked up: {}",
+        fetches()
+    );
     let before = fetches().lines().count();
     session.rn(&["press", "Down"]);
     session.rn(&["press", "Return"]);
@@ -996,7 +1003,7 @@ fn more_weather_places_list_in_w_and_open_from_the_cache() {
         assert!(std::time::Instant::now() < deadline, "{:?}", session.rows());
         std::thread::sleep(Duration::from_millis(50));
     }
-    assert!(session.rows()[0][2].ends_with("Testburg, Testland"));
+    assert!(session.rows()[0][2].ends_with("46.00, 21.00"));
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(fetches().lines().count(), before, "{}", fetches());
 }

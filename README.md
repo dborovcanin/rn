@@ -30,8 +30,9 @@ Usable day to day:
   with the rates a script keeps in `~/.cache/rn/rates` (see Scripts). In
   root only what looks like a calculation becomes a result; `=` evaluates
   anything.
-- **Weather** from Open-Meteo, no key needed: the home place in root, and
-  `w:` for the next hours and days, any other place, or the places you list.
+- **Weather** from Open-Meteo, no key needed, for the places you list by
+  name or coordinates: the first, home, in root, and `w:` for the next
+  hours and days, every listed place, or any other.
   Fetched every 15 minutes in the background and cached.
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the
   config has its own prefix (`gh:`, `aw:`, `rs:` by default).
@@ -151,7 +152,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
-| `w:` | Weather | now, the next 12 hours and 3 days at `[weather] place`; with `places` set, each place's reading first; `w: Paris` for another place |
+| `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
@@ -236,7 +237,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[clipboard]` | whether it is recorded, and how much is kept |
 | `[footer]` | the clock's format |
 | `[window]` | compact mode, animations |
-| `[weather]` | on or off, the home place, more places, units |
+| `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[ai]` | the default AI tool, and each one's model and effort |
 

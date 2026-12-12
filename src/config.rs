@@ -62,14 +62,9 @@ impl Default for Ai {
 #[serde(default)]
 pub struct Weather {
     pub enabled: bool,
-    /// A place name, looked up once with Open-Meteo's geocoding.
-    pub place: String,
-    /// Coordinates, instead of a place name.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lat: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lon: Option<f64>,
-    /// More places by name, fetched with home and shown in `w:`.
+    /// The places to fetch, the first one home: the root row's, and the
+    /// rest listed with it in `w:`. Each a name, looked up once with
+    /// Open-Meteo's geocoding, or coordinates: `"43.94, 18.79"`.
     pub places: Vec<String>,
     /// "metric" (°C, km/h) or "imperial" (°F, mph).
     pub units: String,
@@ -79,9 +74,6 @@ impl Default for Weather {
     fn default() -> Self {
         Self {
             enabled: true,
-            place: String::new(),
-            lat: None,
-            lon: None,
             places: Vec::new(),
             units: "metric".into(),
         }

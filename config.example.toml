@@ -50,16 +50,13 @@ animations = true
 
 [weather]
 # The forecast from Open-Meteo (no key), fetched every 15 minutes in the
-# background for the Weather row in root and the w: view. Nothing is
-# fetched until a place is set.
+# background for the Weather row in root and the w: view.
 enabled = true
-# A place name, looked up once ("Novi Sad", "Paris, France")...
-place = ""
-# ...or coordinates instead, which win over the name:
-# lat = 45.25
-# lon = 19.84
-# More places, fetched with home: w: then lists each one's reading, and
-# Return on one shows its forecast.
+# The places to fetch, each a name looked up once ("Novi Sad",
+# "Paris, France") or coordinates ("43.94, 18.79"). The first is home: the
+# Weather row in root. With more than one, w: lists each one's reading, and
+# Return on one shows its forecast. Nothing is fetched while the list is empty.
+#   places = ["Novi Sad", "43.94, 18.79", "Paris, France"]
 places = []
 # "metric" (°C, km/h) or "imperial" (°F, mph).
 units = "metric"
