@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,6 +17,7 @@ fn main() -> ExitCode {
         ["index"] => return index(),
         ["check"] => return check(),
         ["dmenu", options @ ..] => return dmenu(options),
+        ["query", rest @ ..] => return query(rest),
         ["api"] => return api(rn::dirs::data()),
         ["api", data] => return api((*data).into()),
         ["clip-store"] => {
@@ -88,6 +89,53 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `rn query [--json] [--limit N] <view> <text>`: `rn api`'s search for
+/// the shell, as `title<TAB>subtitle<TAB>value` rows or JSON lines.
+fn query(args: &[&str]) -> ExitCode {
+    const USAGE: &str = "usage: rn query [--json] [--limit N] <view> [text]";
+    let (mut json, mut limit, mut words) = (false, 20, Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match *arg {
+            "--json" => json = true,
+            "--limit" => match args.next().and_then(|n| n.parse().ok()) {
+                Some(n) => limit = n,
+                None => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            },
+            word => words.push(word),
+        }
+    }
+    let Some((view, text)) = words.split_first() else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
+    };
+    let config = rn::config::load();
+    let items = match rn::query::search(&config, &rn::dirs::data(), view, &text.join(" "), limit) {
+        Ok(items) => items,
+        Err(error) => {
+            eprintln!("rn query: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    for item in items {
+        if json {
+            println!("{}", serde_json::to_string(&item).unwrap_or_default());
+        } else {
+            let clean = |s: &str| s.replace(['\t', '\n'], " ");
+            println!(
+                "{}\t{}\t{}",
+                clean(&item.title),
+                clean(&item.subtitle),
+                clean(&item.value)
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 /// `rn api [data-dir]`: answers requests on stdin until it closes. The

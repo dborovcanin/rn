@@ -71,14 +71,17 @@ rn rows               # what the window lists
 rn mem                # the daemon's memory
 rn quit               # stop the daemon
 rn api                # read-only API: JSON requests on stdin (below)
+rn query files report # the same search for the shell: title, subtitle, value
 ```
 
 `rn api` lets other programs read the clipboard history, without the
 daemon and without changing anything: JSON request lines on stdin, a reply
 line each on stdout. It speaks Slate's clipboard-history protocol
 (`hello`, `list`, `get`, `thumbnail`), so Slate's canvas panel uses it as
-it is; `rn api DIR` reads a data directory other than
-`$XDG_DATA_HOME/rn`:
+it is; `search` and `views` search any view as the window does (see
+DESIGN.md, Read-only API). `rn query [--json] [--limit N] <view> [text]`
+prints the same results as tab-separated rows or JSON lines. `rn api DIR`
+reads a data directory other than `$XDG_DATA_HOME/rn`:
 
 ```toml
 # ~/.config/slate/config.toml
