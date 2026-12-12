@@ -860,6 +860,24 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
     );
     assert_eq!(session.rows()[4][2], "Sun 13");
 
+    // Another place: its first match, the others to pick from.
+    session.rn(&["type", "Test"]);
+    let titles = session.wait_titles("w: Test", |t| t.len() == 6);
+    assert_eq!(titles[5], "Testburg, Testland");
+    for _ in 0..5 {
+        session.rn(&["press", "Down"]);
+    }
+    session.rn(&["press", "Return"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !session
+        .rows()
+        .first()
+        .is_some_and(|r| r[2].ends_with("Testburg, Testland"))
+    {
+        assert!(std::time::Instant::now() < deadline, "{:?}", session.rows());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     // No place set: the row says how to set one.
     std::fs::write(config.join("config.toml"), "[weather]\nplace = \"\"\n").unwrap();
     session.rn(&["reload"]);

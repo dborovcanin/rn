@@ -46,6 +46,8 @@ pub enum Action {
     OpenUrl(String),
     /// Shows the view of web search engine `i`.
     OpenEngine(usize),
+    /// Shows the forecast for the `i`th place found for the query.
+    WeatherPlace(usize),
     /// Shown only, as a calculator error.
     Nothing,
 }

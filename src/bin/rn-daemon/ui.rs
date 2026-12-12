@@ -23,7 +23,7 @@ use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, VIEWS};
-use rn::weather::{self, Forecast};
+use rn::weather::{self, Forecast, Place};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -61,6 +61,8 @@ const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 /// used most, then apps by name, this many: more than the list shows at any
 /// font size, so it is never left half empty; the rest scrolls.
 const ROOT_TOP: usize = MAX_APPS;
+/// A place typed in `w:` is looked up this long after the last key.
+const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
@@ -141,6 +143,11 @@ pub struct Launcher {
     forecast: RefCell<Option<Forecast>>,
     weather_error: RefCell<Option<String>>,
     weather_tried: Cell<i64>,
+    /// `w: <place>`: the places found and the first one's forecast, or why
+    /// not; counted, so an older lookup is dropped.
+    places: RefCell<Option<PlaceLookup>>,
+    place_generation: Cell<u64>,
+    place_wait: RefCell<Option<glib::SourceId>>,
     running: RefCell<Option<Running>>,
     /// Counts runs; events of an older one are dropped.
     run_generation: Cell<u64>,
@@ -270,6 +277,9 @@ impl Launcher {
             weather: RefCell::new(config.weather),
             weather_error: RefCell::default(),
             weather_tried: Cell::new(0),
+            places: RefCell::default(),
+            place_generation: Cell::new(0),
+            place_wait: RefCell::default(),
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: Cell::new(false),
@@ -502,8 +512,14 @@ impl Launcher {
                     }
                     None => {}
                 }
-                if this.window.is_visible() && matches!(this.kind(), Kind::Root | Kind::Weather) {
-                    this.refresh();
+                // Not `refresh`, which would look up a place typed in w: again.
+                match this.kind() {
+                    _ if !this.window.is_visible() => {}
+                    Kind::Root => this.refresh(),
+                    Kind::Weather if this.entry.text().trim().is_empty() => {
+                        this.rows.set(this.weather_rows(""), false);
+                    }
+                    _ => {}
                 }
             },
         );
@@ -542,8 +558,8 @@ impl Launcher {
         })
     }
 
-    /// The `w:` view: the home forecast.
-    fn weather_rows(&self) -> Vec<Row> {
+    /// The `w:` view: the home forecast, or the one for the place typed.
+    fn weather_rows(&self, query: &str) -> Vec<Row> {
         let note = |title: &str, subtitle: String| {
             vec![Row {
                 title: title.into(),
@@ -554,6 +570,26 @@ impl Launcher {
                 card: None,
             }]
         };
+        if !query.trim().is_empty() {
+            return match self.places.borrow().as_ref() {
+                None => Vec::new(),
+                Some(Err(error)) => note("Could not fetch the weather", error.clone()),
+                Some(Ok((forecast, places))) => {
+                    let mut rows = forecast_rows(forecast);
+                    let others = places.iter().enumerate();
+                    let others = others.filter(|(_, p)| **p != forecast.place);
+                    rows.extend(others.map(|(i, place)| Row {
+                        title: place.name.clone(),
+                        subtitle: format!("{:.2}, {:.2}", place.lat, place.lon),
+                        icon: Icon::Name("mark-location".into()),
+                        accessory: "Another place".into(),
+                        action: Action::WeatherPlace(i),
+                        card: None,
+                    }));
+                    rows
+                }
+            };
+        }
         match self.weather_row() {
             None => note("Weather is off", "[weather] enabled = false".into()),
             Some(_) if self.forecast.borrow().is_some() && self.weather_home_set() => {
@@ -561,6 +597,53 @@ impl Launcher {
             }
             Some(row) => vec![row],
         }
+    }
+
+    /// Looks up the place typed in `w:` once typing pauses, and fetches the
+    /// forecast for it, or for its `pick`th match.
+    fn schedule_place(&self, query: String, pick: usize) {
+        let generation = self.place_generation.get() + 1;
+        self.place_generation.set(generation);
+        if let Some(source) = self.place_wait.borrow_mut().take() {
+            source.remove();
+        }
+        if query.trim().is_empty() {
+            self.places.replace(None);
+            return;
+        }
+        let imperial = self.weather.borrow().units == "imperial";
+        let me = self.me.clone();
+        let delay = if pick == 0 {
+            PLACE_DEBOUNCE
+        } else {
+            Duration::ZERO
+        };
+        let source = glib::timeout_add_local_once(delay, move || {
+            let Some(this) = me.upgrade() else { return };
+            this.place_wait.borrow_mut().take();
+            this.loader.set_loading(true);
+            this.in_background(
+                move || {
+                    let places = weather::geocode(&query, 5)?;
+                    let place = places
+                        .get(pick)
+                        .ok_or_else(|| format!("no place named {}", query.trim()))?;
+                    let forecast = weather::fetch(place, imperial, clipboard::now())?;
+                    Ok((forecast, places))
+                },
+                move |this, result| {
+                    if this.place_generation.get() != generation {
+                        return;
+                    }
+                    this.places.replace(Some(result));
+                    this.loader.set_loading(false);
+                    if this.kind() == Kind::Weather {
+                        this.rows.set(this.weather_rows(&this.entry.text()), false);
+                    }
+                },
+            );
+        });
+        *self.place_wait.borrow_mut() = Some(source);
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -1190,7 +1273,9 @@ impl Launcher {
             }
             Kind::Weather => {
                 self.files.cancel(generation);
-                self.rows.set(self.weather_rows(), false);
+                self.schedule_place(text.clone(), 0);
+                self.rows.set(self.weather_rows(&text), false);
+                searching = !text.trim().is_empty();
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -1758,6 +1843,11 @@ impl Launcher {
                 self.hide();
             }
             Action::OpenEngine(i) => self.open_engine_view(i, ""),
+            Action::WeatherPlace(i) => {
+                self.places.replace(None);
+                self.rows.set(Vec::new(), false);
+                self.schedule_place(self.entry.text().into(), i);
+            }
             Action::Nothing => {}
             Action::Clip(id) => {
                 let content = self
@@ -1990,6 +2080,7 @@ fn hints(action: &Action) -> Vec<Hint> {
             vec![hint("Open view", RETURN)]
         }
         Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
+        Action::WeatherPlace(_) => vec![hint("Show forecast", RETURN)],
         Action::OpenPath(_) => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
@@ -2118,6 +2209,9 @@ fn failure(outcome: Outcome) -> Option<String> {
         Outcome::NotStarted(error) => Some(format!("Did not start: {error}")),
     }
 }
+
+/// What `w: <place>` found: the first match's forecast and every match.
+type PlaceLookup = Result<(Forecast, Vec<Place>), String>;
 
 /// Root's Weather row, for matching the query against.
 struct Weather;
