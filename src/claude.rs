@@ -29,6 +29,7 @@ struct State {
     child: Option<Child>,
     /// Counts processes, so a killed one's last lines are dropped.
     process: u64,
+    generation: u64,
     /// What the process was started with, and how many messages it has.
     options: Options,
     seen: usize,
@@ -60,7 +61,12 @@ fn kill(s: &mut State) {
 }
 
 /// Starts a process for `options`; its replies go to whichever sink waits.
-fn start(command: &str, state: &Arc<Mutex<State>>, options: &Options) -> Result<(), String> {
+fn start(
+    command: &str,
+    state: &Arc<Mutex<State>>,
+    options: &Options,
+    generation: u64,
+) -> Result<(), String> {
     let mut args: Vec<String> = [
         "-p",
         "--input-format=stream-json",
@@ -84,6 +90,10 @@ fn start(command: &str, state: &Arc<Mutex<State>>, options: &Options) -> Result<
     // Away from any project, whose CLAUDE.md it would read.
     let dir = crate::dirs::state();
     let _ = std::fs::create_dir_all(&dir);
+    let mut s = state.lock().unwrap();
+    if s.generation != generation {
+        return Ok(());
+    }
     let mut child = Command::new(command)
         .args(&args)
         .current_dir(&dir)
@@ -93,15 +103,13 @@ fn start(command: &str, state: &Arc<Mutex<State>>, options: &Options) -> Result<
         .spawn()
         .map_err(|e| format!("cannot start {command}: {e}"))?;
     let stdout = child.stdout.take().expect("piped");
-    let process = {
-        let mut s = state.lock().unwrap();
-        kill(&mut s);
-        s.stdin = child.stdin.take();
-        s.child = Some(child);
-        s.options = options.clone();
-        s.seen = 0;
-        s.process
-    };
+    kill(&mut s);
+    s.stdin = child.stdin.take();
+    s.child = Some(child);
+    s.options = options.clone();
+    s.seen = 0;
+    let process = s.process;
+    drop(s);
     let state = state.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
@@ -162,13 +170,14 @@ fn ask(
     state: &Arc<Mutex<State>>,
     history: &[Message],
     options: &Options,
+    generation: u64,
 ) -> Result<(), String> {
     let fresh = {
         let s = state.lock().unwrap();
         s.stdin.is_none() || s.options != *options || s.seen + 1 != history.len()
     };
     if fresh {
-        start(command, state, options)?;
+        start(command, state, options, generation)?;
     }
     let text = match fresh {
         true => transcript(history),
@@ -176,6 +185,9 @@ fn ask(
     };
     let line = json!({"type": "user", "message": {"role": "user", "content": text}});
     let mut s = state.lock().unwrap();
+    if s.generation != generation {
+        return Ok(());
+    }
     if fresh {
         s.seen = history.len().saturating_sub(1);
     }
@@ -189,12 +201,17 @@ fn ask(
 impl Backend for Claude {
     fn send(&mut self, history: Vec<Message>, options: Options, sink: Sink) {
         self.stop();
-        self.state.lock().unwrap().sink = Some(sink.clone());
+        let generation = {
+            let mut s = self.state.lock().unwrap();
+            s.sink = Some(sink.clone());
+            s.generation
+        };
         let (command, state) = (self.command.clone(), self.state.clone());
         std::thread::spawn(move || {
-            if let Err(error) = ask(&command, &state, &history, &options) {
-                let taken = state.lock().unwrap().sink.take();
-                if taken.is_some() {
+            if let Err(error) = ask(&command, &state, &history, &options, generation) {
+                let mut s = state.lock().unwrap();
+                if s.generation == generation && s.sink.take().is_some() {
+                    drop(s);
                     sink(Event::Failed(error));
                 }
             }
@@ -205,6 +222,7 @@ impl Backend for Claude {
     /// the next question starts another with the conversation so far.
     fn stop(&mut self) {
         let mut s = self.state.lock().unwrap();
+        s.generation += 1;
         if let Some(sink) = s.sink.take() {
             kill(&mut s);
             drop(s);

@@ -231,6 +231,14 @@ impl Chat {
         }
     }
 
+    pub fn last_text(&self) -> String {
+        self.messages
+            .borrow()
+            .last()
+            .map(|message| message.text.clone())
+            .unwrap_or_default()
+    }
+
     /// The last reply failed: says why, below what came of it.
     pub fn fail(&self, error: &str) {
         self.render_last();

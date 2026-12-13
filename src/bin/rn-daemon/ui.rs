@@ -53,8 +53,6 @@ const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 const ROOT_TOP: usize = MAX_APPS;
 /// A place typed in `w:` is looked up this long after the last key.
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
-/// The AI backend's process is let go this long after the window hides.
-const RELEASE_AFTER: Duration = Duration::from_secs(300);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
@@ -123,11 +121,10 @@ pub struct Launcher {
     /// the pickers are filled in, which is not a pick.
     models: RefCell<Vec<(usize, rn::ai::Model)>>,
     models_loading: Cell<bool>,
+    models_generation: Cell<u64>,
     filling_picks: Cell<bool>,
     /// The effort last picked, kept for the next model that takes it.
     effort_picked: RefCell<Option<String>>,
-    /// Lets the backend's process go a while after the window hides.
-    release_wait: RefCell<Option<glib::SourceId>>,
     /// A script view's `@arg` fields, after the search field.
     fields: RefCell<Vec<gtk::Entry>>,
     /// The argument index and path fixed by a folder result.
@@ -330,9 +327,9 @@ impl Launcher {
             chat_generation: Cell::new(0),
             models: RefCell::default(),
             models_loading: Cell::new(false),
+            models_generation: Cell::new(0),
             filling_picks: Cell::new(false),
             effort_picked: RefCell::default(),
-            release_wait: RefCell::default(),
             fields: RefCell::default(),
             folder_scope: RefCell::default(),
             folder_pill,
@@ -537,11 +534,15 @@ impl Launcher {
         *self.terminal.borrow_mut() = config.files.terminal;
         let ai = format!("{:?}", config.ai);
         if format!("{:?}", self.ai_config.borrow()) != ai {
+            self.release_chat();
             *self.ai_config.borrow_mut() = config.ai;
             self.backends.borrow_mut().clear();
             self.active.set(0);
             self.models.borrow_mut().clear();
             self.fill_picks();
+            if self.window.is_visible() && self.kind() == Kind::Ai {
+                self.load_models();
+            }
         }
         let (old, new) = (
             format!("{:?}", self.weather.borrow()),
@@ -924,7 +925,6 @@ impl Launcher {
     /// What the window lists now: a script's own view, or `view`'s kind.
     /// Opens the chat with `text` in its input.
     fn open_chat(&self, text: &str) {
-        self.load_models();
         self.set_view(views::index("ai").expect("an ai view"));
         self.set_query(text);
         self.refresh();
@@ -991,12 +991,16 @@ impl Launcher {
             .map(|(i, (_, backend))| (i, backend.models()))
             .collect();
         self.models_loading.set(true);
+        let generation = self.models_generation.get();
         let work = move || {
             jobs.into_iter()
                 .map(|(i, job)| (i, job()))
                 .collect::<Vec<_>>()
         };
-        self.in_background(work, |this, listed| {
+        self.in_background(work, move |this, listed| {
+            if this.models_generation.get() != generation {
+                return;
+            }
             this.models_loading.set(false);
             let mut models = this.models.borrow_mut();
             for (i, found) in listed {
@@ -1145,17 +1149,35 @@ impl Launcher {
                     }
                 };
                 if ended {
-                    this.history.borrow_mut().push(rn::ai::Message {
-                        role: rn::ai::Role::Assistant,
-                        text: std::mem::take(&mut reply),
-                    });
-                    this.replying.set(false);
-                    this.chat_loader.set_loading(false);
-                    this.show_hints();
+                    this.finish_reply(reply);
                     return;
                 }
             }
         });
+    }
+
+    fn finish_reply(&self, text: String) {
+        self.history.borrow_mut().push(rn::ai::Message {
+            role: rn::ai::Role::Assistant,
+            text,
+        });
+        self.replying.set(false);
+        self.chat_loader.set_loading(false);
+        self.show_hints();
+    }
+
+    pub(super) fn release_chat(&self) {
+        self.models_generation.set(self.models_generation.get() + 1);
+        self.models_loading.set(false);
+        self.chat_generation.set(self.chat_generation.get() + 1);
+        self.backends
+            .borrow_mut()
+            .iter_mut()
+            .for_each(|b| b.1.release());
+        if self.replying.get() {
+            self.chat.finish();
+            self.finish_reply(self.chat.last_text());
+        }
     }
 
     fn stop_reply(&self) {
@@ -1795,6 +1817,9 @@ impl Launcher {
     /// Shows the window, when hidden, with the field focused.
     fn present(&self) {
         if !self.window.is_visible() {
+            if self.kind() == Kind::Ai {
+                self.load_models();
+            }
             self.footer.start_clock();
             self.window.set_visible(true);
             self.window.present();
@@ -1816,6 +1841,9 @@ impl Launcher {
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.close_directory_picker();
         self.window.set_visible(false);
+        if self.kind() == Kind::Ai {
+            self.release_chat();
+        }
         if self.answer_dmenu(picked) {
             self.set_view(0);
             self.set_query("");
@@ -1830,21 +1858,6 @@ impl Launcher {
         self.calc_pending.borrow_mut().take();
         self.preview.clear();
         self.clip.borrow_mut().take();
-        // The backend's process, while no reply is being written.
-        let me = self.me.clone();
-        let wait = glib::timeout_add_local_once(RELEASE_AFTER, move || {
-            let Some(this) = me.upgrade() else { return };
-            this.release_wait.borrow_mut().take();
-            if !this.window.is_visible() && !this.replying.get() {
-                this.backends
-                    .borrow_mut()
-                    .iter_mut()
-                    .for_each(|b| b.1.release());
-            }
-        });
-        if let Some(old) = self.release_wait.borrow_mut().replace(wait) {
-            old.remove();
-        }
         // glibc keeps what was freed unless asked to hand it back.
         let me = self.me.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
@@ -1859,6 +1872,10 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        let chat = VIEWS[view].kind == Kind::Ai;
+        if VIEWS[self.view.get()].kind == Kind::Ai && !chat {
+            self.release_chat();
+        }
         self.answer_dmenu(None);
         self.stop_run();
         self.engine.set(None);
@@ -1870,7 +1887,6 @@ impl Launcher {
             self.rows.scroller.set_visible(true);
         }
         self.view.set(view);
-        let chat = VIEWS[view].kind == Kind::Ai;
         if chat {
             self.load_models();
         }

@@ -1338,6 +1338,75 @@ fn wait_chat(session: &Session, done: impl Fn(&[[String; 3]]) -> bool) -> Vec<[S
     }
 }
 
+fn wait_codex_pid(session: &Session, method: &str, previous: u64) -> u64 {
+    let log = session.path("home").join("codex.log");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        for line in std::fs::read_to_string(&log).unwrap_or_default().lines() {
+            let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if message["method"] == method
+                && let Some(pid) = message["pid"].as_u64()
+                && pid != previous
+            {
+                return pid;
+            }
+        }
+        assert!(std::time::Instant::now() < deadline, "no new {method}");
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn wait_codex_exit(pid: u64) {
+    let process = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while process.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Codex {pid} stayed running"
+        );
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn closing_ai_reaps_codex_during_startup_and_streaming() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    session.set_env("FAKE_CODEX_INIT_DELAY", "1");
+    std::fs::create_dir_all(session.path("config").join("rn")).unwrap();
+    fake_ai(&session, "codex");
+
+    session.rn(&["toggle"]);
+    session.rn(&["press", "Tab"]);
+    let starting = wait_codex_pid(&session, "initialize", 0);
+    session.rn(&["press", "BackSpace"]);
+    wait_codex_exit(starting);
+
+    session.rn(&["press", "Tab"]);
+    let ready = wait_codex_pid(&session, "model/list", starting);
+    session.rn(&["type", "slow question"]);
+    session.rn(&["press", "Return"]);
+    wait_chat(&session, |rows| {
+        rows.len() == 2 && rows[1][0] == "You said: "
+    });
+    session.rn(&["toggle", "ai"]);
+    assert!(session.rows().is_empty(), "the window is hidden");
+    wait_codex_exit(ready);
+
+    session.rn(&["toggle", "ai"]);
+    assert_eq!(session.rows()[1][0], "You said: ");
+    session.rn(&["press", "ctrl+n"]);
+    session.rn(&["type", "again"]);
+    session.rn(&["press", "Return"]);
+    wait_chat(&session, |r| r.len() == 2 && r[1][0] == "You said: again");
+    let restarted = wait_codex_pid(&session, "turn/start", ready);
+    session.rn(&["press", "BackSpace"]);
+    wait_codex_exit(restarted);
+}
+
 #[test]
 fn tab_in_root_asks_ai_and_the_reply_streams_in() {
     let Some(session) = Session::try_start() else {

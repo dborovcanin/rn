@@ -173,7 +173,10 @@ async fn serve(
         Ok(Request::Footer) => launcher.footer().join("\t"),
         Ok(Request::Press { key }) => launcher.press(&key),
         Ok(Request::Type { text }) => launcher.type_text(&text),
-        Ok(Request::Quit) => String::new(),
+        Ok(Request::Quit) => {
+            launcher.release_chat();
+            String::new()
+        }
         Err(error) => format!("error: {error}"),
     };
     let output = connection.output_stream();

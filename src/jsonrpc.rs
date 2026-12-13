@@ -89,11 +89,11 @@ impl Client {
 
     /// Ends the child; requests still waiting fail.
     pub fn kill(&self) {
-        self.stdin.lock().unwrap().take();
         if let Some(mut child) = self.child.lock().unwrap().take() {
             let _ = child.kill();
             std::thread::spawn(move || child.wait());
         }
+        self.stdin.lock().unwrap().take();
     }
 
     fn read(&self, stdout: impl BufRead, notification: impl Fn(&str, &Value)) {

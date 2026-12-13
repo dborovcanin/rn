@@ -46,11 +46,13 @@ def turn(thread, turn_id, text):
 for line in sys.stdin:
     message = json.loads(line)
     with open(LOG, "a") as log:
-        log.write(json.dumps({"method": message.get("method"), "params": message.get("params")}) + "\n")
+        log.write(json.dumps({"pid": os.getpid(), "method": message.get("method"),
+                              "params": message.get("params")}) + "\n")
     method, id_ = message.get("method"), message.get("id")
     if id_ is None:
         continue
     if method == "initialize":
+        time.sleep(float(os.environ.get("FAKE_CODEX_INIT_DELAY", "0")))
         send({"id": id_, "result": {"userAgent": "fake"}})
     elif method == "model/list":
         send({"id": id_, "result": {"data": [

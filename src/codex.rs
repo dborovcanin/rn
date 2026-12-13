@@ -16,6 +16,10 @@ const INSTRUCTIONS: &str = "You are a concise, helpful assistant answering in a 
 #[derive(Default)]
 struct State {
     client: Option<Arc<Client>>,
+    /// Fences notifications from an older process.
+    process: u64,
+    /// Invalidates work queued before release, including model lookups.
+    session: u64,
     /// The conversation's thread, and how many of its messages it has.
     thread: Option<String>,
     seen: usize,
@@ -31,6 +35,8 @@ struct State {
 pub struct Codex {
     command: String,
     state: Arc<Mutex<State>>,
+    /// Serializes handshakes while allowing release to kill the client.
+    startup: Arc<Mutex<()>>,
 }
 
 impl Codex {
@@ -39,37 +45,64 @@ impl Codex {
         Self {
             command: command.into(),
             state: Arc::default(),
+            startup: Arc::default(),
         }
     }
 }
 
 /// The app server, started and greeted when it is not running.
-fn client(command: &str, state: &Arc<Mutex<State>>) -> Result<Arc<Client>, String> {
-    if let Some(client) = state.lock().unwrap().client.clone().filter(|c| c.alive()) {
+fn client(
+    command: &str,
+    state: &Arc<Mutex<State>>,
+    startup: &Mutex<()>,
+    session: u64,
+) -> Result<Arc<Client>, String> {
+    let _startup = startup.lock().unwrap();
+    let mut s = state.lock().unwrap();
+    if s.session != session {
+        return Err("AI chat closed".into());
+    }
+    if let Some(client) = s.client.clone().filter(|c| c.alive()) {
         return Ok(client);
     }
+    s.process += 1;
+    s.thread = None;
+    let process = s.process;
     let (on_note, on_exit) = (state.clone(), state.clone());
     let client = Client::spawn(
         command,
         &["app-server"],
-        move |method, params| notification(method, params, &on_note),
+        move |method, params| {
+            let mut s = on_note.lock().unwrap();
+            if s.process == process {
+                notification(method, params, &mut s);
+            }
+        },
         move || {
             let mut s = on_exit.lock().unwrap();
-            s.thread = None;
-            if let Some(sink) = s.sink.take() {
-                sink(Event::Failed("codex app-server exited".into()));
+            if s.process == process {
+                s.thread = None;
+                if let Some(sink) = s.sink.take() {
+                    sink(Event::Failed("codex app-server exited".into()));
+                }
             }
         },
     )?;
+    s.client = Some(client.clone());
+    drop(s);
+
     let info = json!({"clientInfo": {"name": "rn", "version": env!("CARGO_PKG_VERSION")}});
-    client.request("initialize", info)?;
-    client.notify("initialized")?;
-    state.lock().unwrap().client = Some(client.clone());
+    if let Err(error) = client
+        .request("initialize", info)
+        .and_then(|_| client.notify("initialized"))
+    {
+        client.kill();
+        return Err(error);
+    }
     Ok(client)
 }
 
-fn notification(method: &str, params: &Value, state: &Arc<Mutex<State>>) {
-    let mut s = state.lock().unwrap();
+fn notification(method: &str, params: &Value, s: &mut State) {
     let turn = params["turnId"].as_str().or(params["turn"]["id"].as_str());
     // Before its id comes back, any turn on the thread is the one waited on.
     let ours = match (&s.turn, turn) {
@@ -117,15 +150,17 @@ fn notification(method: &str, params: &Value, state: &Arc<Mutex<State>>) {
 /// One send: a thread when there is none, then a turn with what the thread
 /// has not seen.
 fn start_turn(
-    command: &str,
+    client: &Client,
     state: &Arc<Mutex<State>>,
     history: &[Message],
     options: &Options,
     generation: u64,
 ) -> Result<(), String> {
-    let client = client(command, state)?;
     let known = {
         let s = state.lock().unwrap();
+        if s.generation != generation {
+            return Ok(());
+        }
         s.thread.clone().filter(|_| s.seen + 1 == history.len())
     };
     let (thread, text) = match known {
@@ -143,6 +178,9 @@ fn start_turn(
                 .ok_or("no thread id")?
                 .to_string();
             let mut s = state.lock().unwrap();
+            if s.generation != generation {
+                return Ok(());
+            }
             s.thread = Some(thread.clone());
             s.seen = history.len().saturating_sub(1);
             (thread, transcript(history))
@@ -162,7 +200,9 @@ fn start_turn(
         .to_string();
     let mut s = state.lock().unwrap();
     if s.generation == generation {
-        s.turn = Some(turn);
+        if s.sink.is_some() {
+            s.turn = Some(turn);
+        }
         s.seen += 1;
     }
     Ok(())
@@ -171,15 +211,18 @@ fn start_turn(
 impl Backend for Codex {
     fn send(&mut self, history: Vec<Message>, options: Options, sink: Sink) {
         self.stop();
-        let generation = {
+        let (session, generation) = {
             let mut s = self.state.lock().unwrap();
             s.generation += 1;
             s.sink = Some(sink.clone());
-            s.generation
+            (s.session, s.generation)
         };
         let (command, state) = (self.command.clone(), self.state.clone());
+        let startup = self.startup.clone();
         std::thread::spawn(move || {
-            if let Err(error) = start_turn(&command, &state, &history, &options, generation) {
+            let sent = client(&command, &state, &startup, session)
+                .and_then(|client| start_turn(&client, &state, &history, &options, generation));
+            if let Err(error) = sent {
                 let mut s = state.lock().unwrap();
                 if s.generation == generation && s.sink.take().is_some() {
                     drop(s);
@@ -223,21 +266,32 @@ impl Backend for Codex {
 
     fn models(&self) -> ModelsJob {
         let (command, state) = (self.command.clone(), self.state.clone());
+        let startup = self.startup.clone();
+        let session = state.lock().unwrap().session;
         Box::new(move || {
-            let answer = client(&command, &state)?.request("model/list", json!({}))?;
+            let answer =
+                client(&command, &state, &startup, session)?.request("model/list", json!({}))?;
             Ok(parse_models(&answer, &own_defaults()))
         })
     }
 
     fn release(&mut self) {
-        self.stop();
-        let client = {
+        let (client, sink) = {
             let mut s = self.state.lock().unwrap();
+            s.session += 1;
+            s.process += 1;
+            s.generation += 1;
             s.thread = None;
-            s.client.take()
+            s.turn = None;
+            s.stopped = None;
+            s.seen = 0;
+            (s.client.take(), s.sink.take())
         };
         if let Some(client) = client {
             client.kill();
+        }
+        if let Some(sink) = sink {
+            sink(Event::Done);
         }
     }
 }
