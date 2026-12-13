@@ -2562,8 +2562,22 @@ impl Launcher {
                 // Nothing to pick: what was typed, as `vicinae dmenu` does.
                 self.hide_with_pick(Some(self.entry.text().into()));
             }
-        } else if ctrl && shift && (key == gdk::Key::C || key == gdk::Key::c) {
-            self.copy_path();
+        } else if ctrl
+            && !shift
+            && (key == gdk::Key::c || key == gdk::Key::C)
+            && let Some(Action::OpenPath { path, .. }) =
+                self.rows.selected().and_then(|i| self.rows.action(i))
+        {
+            if gtk::prelude::GtkWindowExt::focus(&self.window)
+                .and_then(|f| f.downcast::<gtk::Editable>().ok())
+                .is_some_and(|f| f.selection_bounds().is_some())
+            {
+                return glib::Propagation::Proceed;
+            }
+            if let Err(error) = clipboard::copy("text/plain;charset=utf-8", path.as_bytes()) {
+                eprintln!("rn: {error}");
+            }
+            self.hide();
         } else if clipboard && ctrl && shift && (key == gdk::Key::P || key == gdk::Key::p) {
             let reply = self.clip(ClipOp::Toggle);
             if let Some(error) = reply.strip_prefix("error: ") {
@@ -2750,18 +2764,6 @@ impl Launcher {
             eprintln!("rn: {error}");
         }
         self.hide();
-    }
-
-    /// Ctrl+Shift+C on a file: copies its path.
-    fn copy_path(self: &Rc<Self>) {
-        if let Some(Action::OpenPath { path, .. }) =
-            self.rows.selected().and_then(|i| self.rows.action(i))
-        {
-            if let Err(error) = clipboard::copy("text/plain;charset=utf-8", path.as_bytes()) {
-                eprintln!("rn: {error}");
-            }
-            self.hide();
-        }
     }
 
     /// Changes the selected clipboard entry through a writable store, then
@@ -3031,7 +3033,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
             }
             hints.extend([
                 hint("Terminal", SHIFT_RETURN),
-                hint("Copy path", &["Ctrl", "Shift", "C"]),
+                hint("Copy path", &["Ctrl", "C"]),
             ]);
             hints
         }
@@ -3039,7 +3041,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
             hint("Terminal", SHIFT_RETURN),
-            hint("Copy path", &["Ctrl", "Shift", "C"]),
+            hint("Copy path", &["Ctrl", "C"]),
         ],
         Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],
         Action::Copy { .. } => vec![

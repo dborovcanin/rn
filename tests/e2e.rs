@@ -175,6 +175,41 @@ fn shift_return_opens_a_terminal_in_the_folder() {
 }
 
 #[test]
+fn ctrl_c_copies_the_selected_file_or_folder_path() {
+    let Some(session) = session_with_files(&["copyfolder/copynote.md"]) else {
+        return;
+    };
+    session.rn(&["open", "root", "copyfolder"]);
+    wait_for_index(&session);
+    for (view, query, title, path) in [
+        ("root", "copyfolder", "copyfolder", "home/copyfolder"),
+        (
+            "files",
+            "copynote",
+            "copynote.md",
+            "home/copyfolder/copynote.md",
+        ),
+    ] {
+        session.rn(&["open", view, query]);
+        session.wait_titles(title, |t| t.first().is_some_and(|t| t == title));
+        let footer = session.rn(&["footer"]).0;
+        assert!(footer.trim_end().ends_with("Copy path Ctrl+C"), "{footer}");
+        assert!(session.rn(&["press", "ctrl+c"]).0.is_empty());
+
+        let output = session
+            .command("wl-paste")
+            .arg("--no-newline")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{:?}", output.stderr);
+        assert_eq!(
+            output.stdout,
+            session.path(path).as_os_str().as_encoded_bytes()
+        );
+    }
+}
+
+#[test]
 fn ctrl_w_deletes_the_word_before_the_cursor() {
     let Some(session) = Session::try_start() else {
         return;

@@ -217,7 +217,7 @@ The engines and their prefixes are `[web]` in the config.
 | Return | launch, open, copy back the clipboard entry, or copy a result |
 | Ctrl+Return | search text in a selected folder (with the `text` script below); open a file's folder; copy `query = result` (a temperature: the bare number) |
 | Shift+Return | a terminal (`[files] terminal`) in a folder, or in a file's folder |
-| Ctrl+Shift+C | copy a file's path |
+| Ctrl+C | copy the selected file or folder's path, or copy selected text in the input field |
 | Ctrl+W | delete the word before the cursor, in any field |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
 | Delete | remove a clipboard entry (with the cursor at the end of the field) |
