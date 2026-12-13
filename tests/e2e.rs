@@ -340,6 +340,27 @@ fn calculator_answers_in_root_and_in_its_own_view() {
 }
 
 #[test]
+fn root_clears_the_previous_calculation_while_searching_for_files() {
+    let Some(session) = session_with_files(&["inventory.txt"]) else {
+        return;
+    };
+    session.rn(&["open", "root", "25c"]);
+    wait_for_index(&session);
+    session.wait_titles("temperature conversion", |t| {
+        t.starts_with(&["77 °F".into(), "298.15 K".into()])
+    });
+
+    session.rn(&["open", "root", "inventory"]);
+    let rows = session.rows();
+    assert!(
+        rows.iter()
+            .all(|[title, ..]| title != "77 °F" && title != "298.15 K"),
+        "previous calculation still visible: {rows:?}"
+    );
+    session.wait_titles("file search", |t| t.iter().any(|t| t == "inventory.txt"));
+}
+
+#[test]
 fn the_newest_calculation_replaces_pending_work() {
     let Some(session) = Session::try_start() else {
         return;

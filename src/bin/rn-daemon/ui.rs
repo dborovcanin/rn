@@ -2072,11 +2072,16 @@ impl Launcher {
                 *self.root_apps.borrow_mut() = rows;
                 // Typing in a shown list: one change a key, apps and files
                 // together, instead of the files dropping out and back in.
+                // A calculator answer or error belongs to the previous query.
                 let files = text.trim().chars().count() >= ROOT_FILES_FROM;
                 let hold = files
                     && self.window.is_visible()
                     && self.listed.get() == Kind::Root
-                    && self.body.get_visible();
+                    && self.body.get_visible()
+                    && !matches!(
+                        self.rows.action(0),
+                        Some(Action::Copy { .. } | Action::Nothing)
+                    );
                 if hold {
                     self.hold_root(generation);
                 } else {

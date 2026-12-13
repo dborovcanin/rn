@@ -380,7 +380,7 @@ impl Slot {
     fn show_card(&self, card: Option<&Card>) {
         let mut slot = self.card.borrow_mut();
         let Some(card) = card else {
-            if let Some(slot) = slot.as_ref().filter(|s| s.root.is_visible()) {
+            if let Some(slot) = slot.as_ref().filter(|s| s.root.get_visible()) {
                 slot.root.set_visible(false);
                 self.line.set_visible(true);
                 self.row.remove_css_class("card");
@@ -508,5 +508,44 @@ mod tests {
         assert_eq!(expression_markup("5 ft to cm"), "5 ft to cm");
         assert_eq!(expression_markup("1<2 & 3>2"), "1&lt;2 &amp; 3&gt;2");
         assert!(pango::parse_markup(&expression_markup("<b>&(x"), '\0').is_ok());
+    }
+
+    #[test]
+    fn reusing_a_hidden_calculator_slot_restores_the_line() {
+        if gtk::init().is_err() {
+            eprintln!("skipped: GTK row test needs a display");
+            return;
+        }
+        let list = RowList::new();
+        list.scroller.set_visible(false);
+        let line = Row {
+            title: "Clipboard entry".into(),
+            subtitle: String::new(),
+            icon: Icon::Name("edit-paste".into()),
+            accessory: String::new(),
+            action: Action::Clip(1),
+            card: None,
+        };
+        let mut calculation = line.clone();
+        calculation.action = Action::Copy {
+            main: "42".into(),
+            alt: "6*7 = 42".into(),
+        };
+        calculation.card = Some(Card {
+            heading: "Calculator".into(),
+            from: "6*7".into(),
+            from_label: "Expression".into(),
+            to: "42".into(),
+            to_label: "Result".into(),
+        });
+        list.set(vec![calculation], false);
+        list.set(vec![line], false);
+        list.scroller.set_visible(true);
+
+        let slots = list.slots.borrow();
+        let slot = &slots[0];
+        assert!(slot.line.get_visible());
+        assert!(!slot.card.borrow().as_ref().unwrap().root.get_visible());
+        assert!(!slot.row.has_css_class("card"));
     }
 }
