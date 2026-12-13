@@ -215,7 +215,7 @@ The engines and their prefixes are `[web]` in the config.
 |---|---|
 | Up, Down, Ctrl+J, Ctrl+K | move |
 | Return | launch, open, copy back the clipboard entry, or copy a result |
-| Ctrl+Return | open a file's folder; copy `query = result` (a temperature: the bare number) |
+| Ctrl+Return | search text in a selected folder (with the `text` script below); open a file's folder; copy `query = result` (a temperature: the bare number) |
 | Shift+Return | a terminal (`[files] terminal`) in a folder, or in a file's folder |
 | Ctrl+Shift+C | copy a file's path |
 | Ctrl+W | delete the word before the cursor, in any field |
@@ -230,7 +230,10 @@ The engines and their prefixes are `[web]` in the config.
 
 Any executable in `~/.config/rn/scripts/` is a script; the folder is
 watched, so a new one shows up at once. Comment lines starting with `@`
-among its first 30 lines describe it (any of `#`, `//`, `--`):
+among its first 30 lines describe it (any of `#`, `//`, `--`).
+Save this example as an executable named `text` to use Ctrl+Return on a
+folder result. The selected folder appears as a path pill and scopes the search
+for that view.
 
 ```bash
 #!/usr/bin/env bash
@@ -258,7 +261,9 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
 
 - **Directory fields:** An argument named `dir` or `directory` has a folder
   picker. Click the folder icon, or press Ctrl+O while the field has focus.
-  You can also type the path directly.
+  In Search text, use the picker to change the folder. Hover over the path
+  in either Search text view to see the full path. Other scripts also accept
+  paths typed directly.
 - **Rows** (`list` and `live`) are `label<TAB>subtitle<TAB>icon<TAB>value`;
   only the label is needed, so plain `ls` output works. Picking a row runs
   the script again as `script select <value>`.

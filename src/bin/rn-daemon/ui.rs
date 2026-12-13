@@ -130,6 +130,9 @@ pub struct Launcher {
     release_wait: RefCell<Option<glib::SourceId>>,
     /// A script view's `@arg` fields, after the search field.
     fields: RefCell<Vec<gtk::Entry>>,
+    /// The argument index and path fixed by a folder result.
+    folder_scope: RefCell<Option<(usize, String)>>,
+    folder_pill: gtk::Label,
     directory_picker: RefCell<Option<gio::Cancellable>>,
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
@@ -259,6 +262,14 @@ impl Launcher {
         tab.add_css_class("keycap");
         ask.append(&tab);
         bar.append(&ask);
+        let folder_pill = gtk::Label::new(None);
+        folder_pill.add_css_class("folder-pill");
+        folder_pill.set_valign(gtk::Align::Center);
+        folder_pill.set_single_line_mode(true);
+        folder_pill.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+        folder_pill.set_max_width_chars(32);
+        folder_pill.set_visible(false);
+        bar.append(&folder_pill);
 
         let rows = RowList::new();
         let preview = Preview::new();
@@ -323,6 +334,8 @@ impl Launcher {
             effort_picked: RefCell::default(),
             release_wait: RefCell::default(),
             fields: RefCell::default(),
+            folder_scope: RefCell::default(),
+            folder_pill,
             directory_picker: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
@@ -1212,7 +1225,7 @@ impl Launcher {
         let input = self.input(script, args, query);
         match script.mode {
             Mode::Output => self.show_output(script.clone(), input),
-            Mode::List | Mode::Live => self.open_script_view(script.clone(), query),
+            Mode::List | Mode::Live => self.open_script_view(script.clone(), query, None),
             Mode::Silent => {
                 drop(process::run_silent(script.clone(), Phase::Run, input));
                 if self.window.is_visible() {
@@ -1224,8 +1237,13 @@ impl Launcher {
 
     /// Shows `script`'s own view with `query` typed: the rows of a list or
     /// live script, or a row to run any other.
-    fn open_script_view(self: &Rc<Self>, script: Script, query: &str) {
-        self.enter_script_view(&script, query);
+    fn open_script_view(
+        self: &Rc<Self>,
+        script: Script,
+        query: &str,
+        folder_scope: Option<(usize, String)>,
+    ) {
+        self.enter_script_view(&script, query, folder_scope);
         if script.mode == Mode::List {
             let input = self.input(&script, Vec::new(), "");
             self.stream_script(script, Phase::Run, input, None, Self::row_events);
@@ -1236,7 +1254,12 @@ impl Launcher {
     }
 
     /// The window shows `script`'s view, empty, with `query` typed.
-    fn enter_script_view(&self, script: &Script, query: &str) {
+    fn enter_script_view(
+        &self,
+        script: &Script,
+        query: &str,
+        folder_scope: Option<(usize, String)>,
+    ) {
         self.set_view(0);
         self.ask.set_visible(false);
         self.set_query(query);
@@ -1248,15 +1271,27 @@ impl Launcher {
         };
         self.entry.set_placeholder_text(placeholder);
         *self.script.borrow_mut() = Some(script.clone());
-        self.add_fields(script);
+        if let Some((_, path)) = &folder_scope {
+            self.folder_pill.set_text(path);
+            self.folder_pill.set_tooltip_text(Some(path));
+            self.folder_pill.set_visible(true);
+            self.rows.set(Vec::new(), false);
+        }
+        let fixed_arg = folder_scope.as_ref().map(|(i, _)| *i);
+        self.folder_scope.replace(folder_scope);
+        self.add_fields(script, fixed_arg);
     }
 
     /// One field per `@arg` of `script`, after the search field, holding
     /// the value it ran with last.
-    fn add_fields(&self, script: &Script) {
+    fn add_fields(&self, script: &Script, fixed_arg: Option<usize>) {
         let memory = self.arg_memory.borrow();
         let mut fields = self.fields.borrow_mut();
-        for arg in &script.args {
+        let search_directory = text_search_directory(script);
+        for (i, arg) in script.args.iter().enumerate() {
+            if fixed_arg == Some(i) {
+                continue;
+            }
             let field = gtk::Entry::new();
             field.add_css_class("arg");
             field.set_placeholder_text(Some(&arg.placeholder));
@@ -1267,6 +1302,16 @@ impl Launcher {
                 field.set_icon_from_icon_name(position, Some("folder-open-symbolic"));
                 field.set_icon_activatable(position, true);
                 field.set_icon_tooltip_text(position, Some("Select folder (Ctrl+O)"));
+                if search_directory == Some(i) {
+                    field.set_editable(false);
+                    field.set_has_tooltip(true);
+                    field.connect_query_tooltip(|field, _, _, _, tooltip| {
+                        let path = rn::dirs::expand(&field.text());
+                        let path = std::path::absolute(&path).unwrap_or(path);
+                        tooltip.set_text(Some(&path.to_string_lossy()));
+                        true
+                    });
+                }
                 let me = self.me.clone();
                 field.connect_icon_release(move |entry, icon| {
                     if icon == position
@@ -1289,6 +1334,10 @@ impl Launcher {
 
     fn remove_fields(&self) {
         self.close_directory_picker();
+        self.folder_scope.take();
+        self.folder_pill.set_visible(false);
+        self.folder_pill.set_text("");
+        self.folder_pill.set_tooltip_text(None);
         for field in self.fields.borrow_mut().drain(..) {
             self.bar.remove(&field);
         }
@@ -1361,9 +1410,13 @@ impl Launcher {
             .as_ref()
             .is_some_and(|s| s.name == script.name);
         let fields = self.fields.borrow();
-        let values: Vec<String> = if shown && !fields.is_empty() {
-            let values: Vec<String> = fields.iter().map(|f| f.text().into()).collect();
-            self.arg_memory.borrow_mut().remember(script, &values);
+        let values: Vec<String> = if shown {
+            let mut values: Vec<String> = fields.iter().map(|f| f.text().into()).collect();
+            if let Some((i, path)) = self.folder_scope.borrow().as_ref() {
+                values.insert(*i, path.clone());
+            } else if !values.is_empty() {
+                self.arg_memory.borrow_mut().remember(script, &values);
+            }
             values
         } else {
             let memory = self.arg_memory.borrow();
@@ -1599,7 +1652,7 @@ impl Launcher {
         client: async_channel::Sender<Option<String>>,
     ) {
         self.reload_scripts_if_changed();
-        self.enter_script_view(&Script::dmenu(title), "");
+        self.enter_script_view(&Script::dmenu(title), "", None);
         if !placeholder.is_empty() {
             self.entry.set_placeholder_text(Some(placeholder));
         }
@@ -1638,7 +1691,7 @@ impl Launcher {
 
     /// Shows `script`'s view and streams its stdout into it.
     fn show_output(self: &Rc<Self>, script: Script, input: Input) {
-        self.enter_script_view(&script, "");
+        self.enter_script_view(&script, "", None);
         self.rows.scroller.set_visible(false);
         self.output.root.set_visible(true);
         self.output.clear();
@@ -1902,7 +1955,7 @@ impl Launcher {
         if let Some((script, rest)) = script {
             let this = self.clone();
             glib::idle_add_local_once(move || {
-                this.open_script_view(script, &rest);
+                this.open_script_view(script, &rest, None);
                 this.entry.set_position(-1);
             });
             return;
@@ -2327,7 +2380,10 @@ impl Launcher {
                             .map(|t| clipboard::age_short(now - t))
                             .unwrap_or_default(),
                     },
-                    action: Action::OpenPath(path),
+                    action: Action::OpenPath {
+                        path,
+                        is_dir: c.hit.is_dir,
+                    },
                     card: None,
                 }
             })
@@ -2445,6 +2501,7 @@ impl Launcher {
             // In whichever field has the cursor: search, a script's, the chat's.
             if let Some(field) = gtk::prelude::GtkWindowExt::focus(&self.window)
                 .and_then(|f| f.downcast::<gtk::Editable>().ok())
+                .filter(|f| f.is_editable())
             {
                 delete_word_back(&field);
             }
@@ -2471,7 +2528,7 @@ impl Launcher {
             self.copy_output();
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
             && shift
-            && let Some(Action::OpenPath(path)) =
+            && let Some(Action::OpenPath { path, .. }) =
                 self.rows.selected().and_then(|i| self.rows.action(i))
         {
             self.open_terminal(&path);
@@ -2543,7 +2600,7 @@ impl Launcher {
         self.hide();
     }
 
-    /// Return, or Ctrl+Return (`second`): files open their folder instead.
+    /// Return or Ctrl+Return (`second`) on the selected row.
     fn activate(self: &Rc<Self>, i: usize, second: bool) {
         if self.menu_searching.get() {
             return;
@@ -2569,7 +2626,7 @@ impl Launcher {
             Action::OpenScript(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
                 if let Some(script) = script {
-                    self.open_script_view(script, "");
+                    self.open_script_view(script, "", None);
                 }
             }
             Action::OpenView(view) => {
@@ -2582,7 +2639,14 @@ impl Launcher {
                 self.set_query("");
                 self.refresh();
             }
-            Action::OpenPath(path) => {
+            Action::OpenPath { path, is_dir } => {
+                if second
+                    && is_dir
+                    && let Some((script, arg)) = self.folder_search()
+                {
+                    self.open_script_view(script, "", Some((arg, path)));
+                    return;
+                }
                 let target = if second {
                     path.rsplit_once('/')
                         .map_or("/", |(dir, _)| if dir.is_empty() { "/" } else { dir })
@@ -2617,7 +2681,7 @@ impl Launcher {
                             && !script.args.is_empty()
                             && matches!(script.mode, Mode::Silent | Mode::Output) =>
                     {
-                        self.open_script_view(script, "");
+                        self.open_script_view(script, "", None);
                     }
                     Some(script) => self.start_script(&script, Vec::new(), &query),
                     None => {}
@@ -2669,7 +2733,8 @@ impl Launcher {
 
     /// Ctrl+Shift+C on a file: copies its path.
     fn copy_path(self: &Rc<Self>) {
-        if let Some(Action::OpenPath(path)) = self.rows.selected().and_then(|i| self.rows.action(i))
+        if let Some(Action::OpenPath { path, .. }) =
+            self.rows.selected().and_then(|i| self.rows.action(i))
         {
             if let Err(error) = clipboard::copy("text/plain;charset=utf-8", path.as_bytes()) {
                 eprintln!("rn: {error}");
@@ -2709,6 +2774,13 @@ impl Launcher {
         self.show_clip_status();
     }
 
+    fn folder_search(&self) -> Option<(Script, usize)> {
+        let scripts = self.scripts.borrow();
+        let script = scripts.get("text")?;
+        let arg = text_search_directory(script)?;
+        Some((script.clone(), arg))
+    }
+
     /// The keys for the selected row, in the footer.
     fn show_hints(&self) {
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
@@ -2730,7 +2802,11 @@ impl Launcher {
                 }
                 hints
             }
-            _ => action.as_ref().map_or(Vec::new(), hints),
+            _ => action.as_ref().map_or_else(Vec::new, |action| {
+                let folder_search = matches!(action, Action::OpenPath { is_dir: true, .. })
+                    && self.folder_search().is_some();
+                hints(action, folder_search)
+            }),
         };
         if !self.fields.borrow().is_empty() {
             hints.push(hint("Next field", &["Tab"]));
@@ -2827,6 +2903,9 @@ impl Launcher {
             0 => self.entry.clone(),
             i => self.fields.borrow()[i - 1].clone(),
         };
+        if !field.is_editable() {
+            return "error: the focused field is read-only".into();
+        }
         field.set_text(text);
         field.set_position(-1);
         String::new()
@@ -2846,6 +2925,14 @@ impl Launcher {
             self.body.get_visible(),
             self.rows.len()
         )
+    }
+}
+
+fn text_search_directory(script: &Script) -> Option<usize> {
+    if script.name == "text" && script.mode == Mode::Live {
+        script.args.iter().position(|arg| arg.is_directory())
+    } else {
+        None
     }
 }
 
@@ -2905,7 +2992,7 @@ fn delete_word_back(field: &gtk::Editable) {
 }
 
 /// What the keys do to a row with `action`: Return first.
-fn hints(action: &Action) -> Vec<Hint> {
+fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
     const RETURN: &[&str] = &["↵"];
     const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
     const SHIFT_RETURN: &[&str] = &["Shift", "↵"];
@@ -2916,13 +3003,18 @@ fn hints(action: &Action) -> Vec<Hint> {
         }
         Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
         Action::WeatherPlace(_) | Action::ShowPlace(_) => vec![hint("Show forecast", RETURN)],
-        // A folder's own folder is no use: the terminal opens in it instead.
-        Action::OpenPath(path) if std::path::Path::new(path).is_dir() => vec![
-            hint("Open", RETURN),
-            hint("Terminal", SHIFT_RETURN),
-            hint("Copy path", &["Ctrl", "Shift", "C"]),
-        ],
-        Action::OpenPath(_) => vec![
+        Action::OpenPath { is_dir: true, .. } => {
+            let mut hints = vec![hint("Open", RETURN)];
+            if folder_search {
+                hints.push(hint("Search text", CTRL_RETURN));
+            }
+            hints.extend([
+                hint("Terminal", SHIFT_RETURN),
+                hint("Copy path", &["Ctrl", "Shift", "C"]),
+            ]);
+            hints
+        }
+        Action::OpenPath { .. } => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
             hint("Terminal", SHIFT_RETURN),

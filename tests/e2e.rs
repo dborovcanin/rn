@@ -771,23 +771,89 @@ printf '%s\t%s\n' "$RN_ARG_who" "$RN_ARG_tone"
 }
 
 #[test]
-fn cancelling_the_directory_picker_keeps_text_search_open() {
+fn ctrl_return_searches_text_in_the_selected_folder() {
+    let Some(session) =
+        session_with_files(&["first zqxscope/note.txt", "second zqxscope/note.txt"])
+    else {
+        return;
+    };
+    add_script(
+        &session,
+        "text",
+        r#"#!/bin/sh
+# @title Search text
+# @mode live
+# @prefix t
+# @arg dir "Directory" ~
+if [ "$RN_PHASE" = select ]; then
+    printf '%s\n' "$RN_ARG_dir" > "$HOME/scoped"
+elif [ -n "$RN_QUERY" ]; then
+    printf '%s\n' "$RN_ARG_dir"
+fi
+"#,
+    );
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+
+    let home = session.path("home");
+    for (view, name) in [("root", "first zqxscope"), ("files", "second zqxscope")] {
+        let path = home.join(name);
+        let path = path.to_str().unwrap();
+        session.rn(&["open", view, name]);
+        session.wait_titles("selected folder", |rows| {
+            rows.first().is_some_and(|row| row == name)
+        });
+        let footer = session.rn(&["footer"]).0;
+        assert!(footer.contains("Search text Ctrl+↵"), "{footer:?}");
+        session.rn(&["press", "ctrl+Return"]);
+        assert!(session.rows().is_empty());
+        assert!(!session.rn(&["footer"]).0.contains("Next field"));
+        session.rn(&["type", "needle"]);
+        session.wait_titles("scoped search", |rows| rows == [path]);
+        session.rn(&["press", "Return"]);
+        assert_eq!(wait_file(&session, "scoped"), format!("{path}\n"));
+        std::fs::remove_file(home.join("scoped")).unwrap();
+    }
+
+    session.rn(&["run", "text"]);
+    assert!(session.rn(&["footer"]).0.contains("Next field Tab"));
+    session.rn(&["type", "needle"]);
+    session.wait_titles("standalone search", |rows| rows == [home.to_str().unwrap()]);
+}
+
+#[test]
+fn text_search_directory_requires_the_picker() {
     let Some(session) = Session::try_start() else {
         return;
     };
     add_script(
         &session,
         "text",
-        "#!/bin/sh\n# @title Search text\n# @prefix t\n# @mode live\n# @arg dir \"Directory\" ~\nprintf '%s\\n' \"$RN_ARG_dir\"\n",
+        "#!/bin/sh\n# @title Search text\n# @prefix t\n# @mode live\n# @arg dir \"Directory\" ~\nprintf '%s\\t%s\\n' \"$RN_ARG_dir\" \"$RN_QUERY\"\n",
     );
     session.rn(&["run", "text"]);
     let home = session.path("home").to_string_lossy().into_owned();
     session.wait_titles("Text search", |rows| rows == [home.as_str()]);
     session.rn(&["press", "Tab"]);
+    assert!(session.rn(&["type", "/tmp"]).0.contains("read-only"));
+    session.rn(&["press", "ctrl+w"]);
     for _ in 0..2 {
         session.rn(&["press", "ctrl+o"]);
         session.rn(&["press", "Escape"]);
         assert_eq!(session.rows()[0][0], home);
+    }
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "needle"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(row) = session.rows().first()
+            && row[1] == "needle"
+        {
+            assert_eq!(row[0], home);
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "search did not rerun");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

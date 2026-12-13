@@ -34,7 +34,7 @@ pub enum Action {
     /// Switches to `VIEWS[i]`.
     OpenView(usize),
     /// Opens a file or directory.
-    OpenPath(String),
+    OpenPath { path: String, is_dir: bool },
     /// Copies clipboard entry `id` back.
     Clip(i64),
     /// Copies `main`, or `alt` with Ctrl.

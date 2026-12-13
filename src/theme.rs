@@ -161,6 +161,10 @@ window.rn {{ background: transparent; }}
   background: {pill}; border-radius: {item}px;
   font-size: {base}; min-height: 28px; margin: 4px 0;
 }}
+.bar .folder-pill {{
+  background: {pill}; border-radius: 999px;
+  font-size: {base}; padding: 6px 12px;
+}}
 .chip {{
   background: {accent_hex}; color: {on_accent}; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
