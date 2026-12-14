@@ -14,6 +14,7 @@ pub mod config;
 pub mod dirs;
 pub mod files;
 pub mod frecency;
+pub mod icons;
 pub mod index;
 pub mod ipc;
 pub mod jsonrpc;
