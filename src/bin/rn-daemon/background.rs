@@ -111,6 +111,7 @@ impl Background {
         let mut command = Command::new("wl-paste");
         if let Err(error) = Recording::configure(&mut command) {
             eprintln!("rn: cannot read clipboard session: {error}");
+            self.watch_later();
             return;
         }
         command
@@ -151,18 +152,22 @@ impl Background {
             if this.stopping.get() || this.clip_paused.get() {
                 return;
             }
-            // Started again after a pause, so a watcher that cannot run
-            // does not spin.
-            let weak = Rc::downgrade(&this);
-            glib::timeout_add_local_once(Duration::from_secs(10), move || {
-                if let Some(this) = weak.upgrade()
-                    && !this.stopping.get()
-                    && this.clip_state() == ClipState::Recording
-                    && this.watcher.borrow().is_none()
-                {
-                    this.watch();
-                }
-            });
+            this.watch_later();
+        });
+    }
+
+    /// Starts the watcher again after a delay, so one that cannot run does
+    /// not spin.
+    fn watch_later(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(10), move || {
+            if let Some(this) = weak.upgrade()
+                && !this.stopping.get()
+                && this.clip_state() == ClipState::Recording
+                && this.watcher.borrow().is_none()
+            {
+                this.watch();
+            }
         });
     }
 
@@ -190,16 +195,24 @@ impl Background {
         if pause == self.clip_paused.get() {
             return Ok(state);
         }
-        Recording::set_paused(pause)
-            .map_err(|error| format!("cannot change clipboard recording: {error}"))?;
-        self.clip_paused.set(pause);
         if pause {
+            // Stop recording before saving the pause, which can wait on a
+            // copy being stored or fail; the pause holds either way.
+            self.clip_paused.set(true);
             if let Some(mut child) = self.watcher.borrow_mut().take() {
                 // Reaped by its child watch.
                 let _ = child.kill();
             }
-        } else if self.watcher.borrow().is_none() {
-            self.watch();
+            Recording::set_paused(true).map_err(|error| {
+                format!("paused, but the pause will not outlast the daemon: {error}")
+            })?;
+        } else {
+            Recording::set_paused(false)
+                .map_err(|error| format!("cannot resume clipboard recording: {error}"))?;
+            self.clip_paused.set(false);
+            if self.watcher.borrow().is_none() {
+                self.watch();
+            }
         }
         Ok(self.clip_state())
     }

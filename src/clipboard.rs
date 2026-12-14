@@ -248,6 +248,8 @@ impl Store {
         let hash = hash(mime, bytes);
         let file = self.file(&hash);
         let thumb = self.dir.join("clipboard").join(format!("{hash}.thumb.png"));
+        // Rendered before taking the writer lock, which pausing waits on.
+        let thumbnail = (item.kind == Kind::Image).then(|| render_thumbnail(bytes));
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -282,8 +284,8 @@ impl Store {
             write_atomic(&file, bytes)
                 .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         }
-        if item.kind == Kind::Image
-            && let Err(error) = write_thumbnail(bytes, &thumb)
+        if let Some(Err(error)) = thumbnail
+            .map(|png| png.and_then(|png| write_atomic(&thumb, &png).map_err(|e| e.to_string())))
         {
             eprintln!("rn: no thumbnail for a copied image: {error}");
         }
@@ -745,7 +747,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-fn write_thumbnail(bytes: &[u8], path: &Path) -> Result<(), String> {
+fn render_thumbnail(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let image = if image.width().max(image.height()) > THUMB_SIZE {
         image.thumbnail(THUMB_SIZE, THUMB_SIZE)
@@ -756,7 +758,7 @@ fn write_thumbnail(bytes: &[u8], path: &Path) -> Result<(), String> {
     image
         .write_to(&mut out, image::ImageFormat::Png)
         .map_err(|e| e.to_string())?;
-    write_atomic(path, out.get_ref()).map_err(|e| e.to_string())
+    Ok(out.into_inner())
 }
 
 pub fn now() -> i64 {
@@ -770,9 +772,9 @@ pub fn now() -> i64 {
 /// is chosen from the offer and fetched again. True when something was
 /// recorded.
 pub fn store_from_wl_paste() -> Result<bool, String> {
-    let recording = Recording::callback().map_err(|e| e.to_string())?;
+    // Drained first on every path: wl-paste must not hit a closed pipe.
     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-    let Some(recording) = recording else {
+    let Some(recording) = Recording::callback().map_err(|e| e.to_string())? else {
         return Ok(false);
     };
     match std::env::var("CLIPBOARD_STATE").as_deref() {

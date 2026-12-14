@@ -5,8 +5,11 @@ use rusqlite::TransactionBehavior;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const SESSION: &str = "RN_CLIP_SESSION";
+/// A resumed watcher reports the clipboard as it starts, within this.
+const SKIP_FRESH: Duration = Duration::from_secs(5);
 
 pub struct Recording {
     state: PathBuf,
@@ -55,8 +58,15 @@ impl Recording {
                 .query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))
                 .map_err(io::Error::other)?;
             super::write_atomic(&state.join("clipboard-session"), generation.as_bytes())?;
-            fs::write(state.join("clipboard-skip"), "")?;
-            fs::remove_file(marker)?;
+            let skip = state.join("clipboard-skip");
+            super::write_atomic(&skip, generation.as_bytes())?;
+            if let Err(error) = fs::remove_file(marker)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                // Still paused: no watcher of this generation will run.
+                let _ = fs::remove_file(skip);
+                return Err(error);
+            }
         }
         // The transaction only holds the writer lock, it changes no rows.
         Ok(())
@@ -85,6 +95,8 @@ impl Recording {
     }
 
     // Only the resumed watcher can consume its initial clipboard report.
+    // The marker names that watcher's generation and expires quickly, so a
+    // report that never came cannot drop a later copy.
     fn skip_initial(&self, store: &mut Store) -> io::Result<bool> {
         let _tx = store
             .conn
@@ -93,11 +105,14 @@ impl Recording {
         if !self.current()? {
             return Ok(true);
         }
-        match fs::remove_file(self.state.join("clipboard-skip")) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
+        let path = self.state.join("clipboard-skip");
+        let (owner, age) = match fs::read_to_string(&path) {
+            Ok(owner) => (owner, fs::metadata(&path)?.modified()?.elapsed()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        fs::remove_file(&path)?;
+        Ok(owner == self.generation && age.is_ok_and(|age| age < SKIP_FRESH))
     }
 }
 
@@ -125,6 +140,40 @@ mod tests {
         assert!(!new.skip_initial(&mut db).unwrap());
         assert!(insert(&mut db, &new).is_some());
         assert!(Recording::transition(&mut db, &dir.join("clipboard.db"), true).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stale_or_foreign_skip_marker_keeps_the_copy() {
+        let (mut db, dir) = store("recording-skip");
+        let state = dir.join("state");
+        Recording::transition(&mut db, &state, false).unwrap();
+        let session = Recording::read(state.clone()).unwrap();
+        let skip = state.join("clipboard-skip");
+        fs::write(&skip, "another generation").unwrap();
+        assert!(!session.skip_initial(&mut db).unwrap());
+        assert!(!skip.exists());
+        fs::write(&skip, &session.generation).unwrap();
+        let old = std::time::SystemTime::now() - SKIP_FRESH * 2;
+        fs::File::options()
+            .write(true)
+            .open(&skip)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        assert!(!session.skip_initial(&mut db).unwrap());
+        assert!(!skip.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_resume_leaves_no_skip_marker() {
+        let (mut db, dir) = store("recording-fail");
+        let state = dir.join("state");
+        // A directory as the marker: removing it as a file fails.
+        fs::create_dir_all(state.join("clipboard-paused")).unwrap();
+        assert!(Recording::transition(&mut db, &state, false).is_err());
+        assert!(!state.join("clipboard-skip").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 }
