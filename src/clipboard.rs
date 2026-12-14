@@ -978,6 +978,9 @@ mod tests {
         assert!(matches!(content.body, preview::Body::Text(text) if text == "one\nŽiveli"));
         assert!(content.details.contains(&("Lines", "2".into())));
 
+        assert!(content.details.contains(&("Times copied", "1".into())));
+        assert!(content.details.contains(&("First copied", "N/A".into())));
+
         assert!(history.edit(old, Edit::TogglePin).unwrap());
         let history = History::open(&dir);
         assert_eq!(

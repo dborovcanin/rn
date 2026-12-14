@@ -29,9 +29,11 @@ pub fn read(data: &Path, entry: &Entry) -> Option<Content> {
                 "Type",
                 format!("Image ({})", entry.mime.trim_start_matches("image/")),
             ));
-            if let (Some(w), Some(h)) = (entry.width, entry.height) {
-                details.push(("Dimensions", format!("{w} × {h}")));
-            }
+            let dimensions = match (entry.width, entry.height) {
+                (Some(w), Some(h)) => format!("{w} × {h}"),
+                _ => "N/A".into(),
+            };
+            details.push(("Dimensions", dimensions));
             Body::Image(image)
         }
         kind => {
@@ -61,14 +63,15 @@ pub fn read(data: &Path, entry: &Entry) -> Option<Content> {
     let now = clipboard::now();
     details.push(("Size", clipboard::human_size(entry.size)));
     details.push(("Copied", clipboard::age_long(now - entry.used_at)));
-    if entry.uses > 1 {
-        details.push(("Times copied", entry.uses.to_string()));
-    }
-    if entry.created_at != entry.used_at {
-        details.push(("First copied", clipboard::age_long(now - entry.created_at)));
-    }
+    details.push(("Times copied", entry.uses.to_string()));
+    let first = if entry.created_at != entry.used_at {
+        clipboard::age_long(now - entry.created_at)
+    } else {
+        "N/A".into()
+    };
+    details.push(("First copied", first));
     if entry.pinned {
-        details.push(("Pinned", "yes".into()));
+        details[0].1.push_str(" · Pinned");
     }
     Some(Content { body, details })
 }

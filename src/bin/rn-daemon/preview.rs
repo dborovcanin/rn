@@ -19,7 +19,7 @@ pub struct Preview {
     match_tag: gtk::TextTag,
     ranker: Rc<RefCell<Ranker>>,
     picture: gtk::Picture,
-    details: gtk::Grid,
+    details: gtk::Box,
     generation: Cell<u64>,
     pending: RefCell<Option<(u64, Entry, String)>>,
     loading: Cell<bool>,
@@ -52,10 +52,8 @@ impl Preview {
         stack.add_named(&text_scroll, Some("text"));
         stack.add_named(&picture, Some("image"));
         stack.add_named(&empty, Some("empty"));
-        let details = gtk::Grid::builder()
-            .column_spacing(16)
-            .row_spacing(4)
-            .build();
+        let details = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+        details.set_homogeneous(true);
         details.add_css_class("details");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
         root.add_css_class("preview");
@@ -153,15 +151,24 @@ impl Preview {
                 self.stack.set_visible_child_name("text");
             }
         }
-        for (row, (key, value)) in details.into_iter().enumerate() {
-            let key = gtk::Label::new(Some(key));
-            key.set_xalign(0.0);
-            key.add_css_class("subtitle");
-            let value = gtk::Label::new(Some(&value));
-            value.set_xalign(0.0);
-            value.set_ellipsize(pango::EllipsizeMode::End);
-            self.details.attach(&key, 0, row as i32, 1, 1);
-            self.details.attach(&value, 1, row as i32, 1, 1);
+        for column in details.chunks(details.len().div_ceil(2).max(1)) {
+            let grid = gtk::Grid::builder()
+                .column_spacing(12)
+                .row_spacing(4)
+                .build();
+            for (row, (key, value)) in column.iter().enumerate() {
+                let key = gtk::Label::new(Some(key));
+                key.set_xalign(0.0);
+                key.add_css_class("subtitle");
+                let label = gtk::Label::new(Some(value));
+                label.set_xalign(0.0);
+                label.set_hexpand(true);
+                label.set_ellipsize(pango::EllipsizeMode::End);
+                label.set_tooltip_text(Some(value));
+                grid.attach(&key, 0, row as i32, 1, 1);
+                grid.attach(&label, 1, row as i32, 1, 1);
+            }
+            self.details.append(&grid);
         }
     }
 
