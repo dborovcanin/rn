@@ -205,6 +205,24 @@ list.rows > row.card.selected .calc {{ background: {selected}; }}
 textview, textview text {{ background: transparent; color: inherit; }}
 .preview-text {{ font-size: {preview}; }}
 .details {{ font-size: {small}; }}
+.calendar-panel {{ padding: 2px 10px; }}
+.calendar-panel button {{
+  background: transparent; color: inherit; box-shadow: none;
+  border: 1px solid transparent; border-radius: {item}px; padding: 0;
+}}
+.calendar-panel button:hover {{ background: {hover}; }}
+.calendar-header button {{ min-width: 1.7em; min-height: 1.8em; }}
+.calendar-header button:not(.calendar-heading) {{ opacity: 0.7; }}
+.calendar-header .calendar-heading {{ font-weight: 600; }}
+.calendar-weekday {{ opacity: 0.6; font-size: {small}; }}
+.calendar-panel .calendar-day {{ min-width: 2.1em; min-height: 2.1em; }}
+.calendar-compact .calendar-header button:not(.calendar-heading) {{ min-width: 1.5em; }}
+.calendar-compact .calendar-panel .calendar-day {{ min-height: 1.6em; }}
+.calendar-day.other-month {{ opacity: 0.38; }}
+.calendar-panel .calendar-day.today {{ border-color: {accent_hex}; }}
+.calendar-panel .calendar-day.selected {{
+  background: {accent_hex}; color: {on_accent}; font-weight: 600;
+}}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;
   border-top: 1px solid {line}; background: {footer}; font-size: {small};

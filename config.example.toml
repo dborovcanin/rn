@@ -39,6 +39,8 @@ max_total = "200MB"
 [footer]
 # The clock in the footer, in strftime codes ("%H:%M", "%l:%M %p"); "" hides it.
 time_format = "%H:%M"
+# The selected date in the calendar footer; "" hides it.
+date_format = "%a, %b %-d, %Y"
 
 [window]
 # Width and full height in logical pixels. The compact search stays one line.

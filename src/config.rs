@@ -171,12 +171,15 @@ pub struct Footer {
     /// The clock's format in GLib's `g_date_time_format` codes (strftime's,
     /// such as "%H:%M" or "%l:%M %p"); "" hides the clock.
     pub time_format: String,
+    /// The selected date in the calendar footer, in the same codes.
+    pub date_format: String,
 }
 
 impl Default for Footer {
     fn default() -> Self {
         Self {
             time_format: "%H:%M".into(),
+            date_format: "%a, %b %-d, %Y".into(),
         }
     }
 }

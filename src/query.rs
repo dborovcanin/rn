@@ -9,7 +9,7 @@ use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
 use crate::rank::{self, Ranker, Weights};
 use crate::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
-use crate::{apps, calc, weather, web};
+use crate::{apps, calc, calendar, weather, web};
 use serde::Serialize;
 use std::path::Path;
 
@@ -20,7 +20,7 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub icon: String,
-    /// `app`, `file`, `calc`, `weather`, `web` or `clipboard`.
+    /// `app`, `file`, `calc`, `weather`, `calendar`, `web` or `clipboard`.
     pub kind: &'static str,
     /// What to act on: a desktop-entry id, an absolute path, a result, a
     /// reading, a URL, or a clipboard entry's id.
@@ -108,6 +108,7 @@ pub fn search(
         Some(Kind::Clipboard) => search.clipboard(),
         Some(Kind::Calc) => search.calc(true),
         Some(Kind::Weather) => search.weather(),
+        Some(Kind::Calendar) => search.calendar(),
         _ => return Err(format!("no view {view:?} to search")),
     }
     search.items.truncate(limit);
@@ -252,6 +253,18 @@ impl Search<'_> {
             let icon = weather::icon(f.now.code, f.now.day);
             let parts = [f.place.name.clone(), f.summary(now), icon, f.summary(now)];
             self.push("weather", "weather", parts);
+        }
+    }
+
+    fn calendar(&mut self) {
+        if let Some(date) = calendar::parse(self.query, calendar::today()) {
+            let parts = [
+                date.format("%A, %B %-d, %Y").to_string(),
+                String::new(),
+                calendar::ICON.into(),
+                date.to_string(),
+            ];
+            self.push("calendar", "calendar", parts);
         }
     }
 

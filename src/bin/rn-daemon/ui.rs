@@ -4,6 +4,7 @@
 //! view and query rebuilds nothing.
 
 use crate::background::{Background, ClipState};
+use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
 use crate::daemon;
 use crate::footer::{Footer, Hint, hint};
@@ -17,6 +18,7 @@ use gtk4::{self as gtk, gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::calc::{self, Answer};
+use rn::calendar;
 use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
 use rn::config::Engine;
 use rn::files::{self, CANDIDATES_PER_RESULT};
@@ -27,7 +29,7 @@ use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -58,11 +60,11 @@ const CLIP_ROWS: usize = 200;
 /// Root, while typing, keeps its rows until the files arrive, so the list
 /// changes once a key; files slower than this get the apps shown first.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
-/// Reads `config.toml` for what the window shows: the clock's format and
+/// Reads `config.toml` for what the window shows: the footer's formats and
 /// whether anything moves. The rest is for the caller.
 fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
     let config = rn::config::load();
-    footer.set_time_format(&config.footer.time_format);
+    footer.set_formats(&config.footer);
     for loader in loaders {
         loader.set_animate(config.window.animations);
     }
@@ -135,6 +137,7 @@ pub struct Launcher {
     body: gtk::Box,
     rows: Rc<RowList>,
     preview: Rc<Preview>,
+    calendar: OnceCell<Calendar>,
     output: Output,
     footer: Footer,
     loader: Rc<Loader>,
@@ -338,6 +341,7 @@ impl Launcher {
             body,
             rows,
             preview,
+            calendar: OnceCell::new(),
             output,
             footer,
             loader,
@@ -474,6 +478,9 @@ impl Launcher {
 
     fn apply_window_size(&self) {
         let (width, height) = self.window_size.get();
+        if let Some(calendar) = self.calendar.get() {
+            calendar.fit_window((width, height));
+        }
         let height = if self.body.get_visible() { height } else { 1 };
         self.window.set_default_size(width, height);
         if let Some(surface) = self.window.surface() {
@@ -526,10 +533,15 @@ impl Launcher {
         reply
     }
 
-    /// Reads the theme and the footer's time format again: `rn reload`.
+    /// Reads the theme and config again: `rn reload`.
     pub fn reload(&self) {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
+        if self.kind() == Kind::Calendar
+            && calendar::parse(&self.entry.text(), calendar::today()).is_some()
+        {
+            self.footer.set_date(self.calendar().date());
+        }
         self.set_engines(config.web);
         *self.terminal.borrow_mut() = config.files.terminal;
         let ai = format!("{:?}", config.ai);
@@ -1796,11 +1808,11 @@ impl Launcher {
             self.files.reload_if_changed();
             self.reload_scripts_if_changed();
         }
-        // The clipboard changes while hidden, and so do the uses behind
-        // root's first rows; everything else is as left.
+        // The clipboard, today's date and root's most used rows can change
+        // while hidden.
         let stale = !shown
             && match VIEWS[view].kind {
-                Kind::Clipboard => true,
+                Kind::Clipboard | Kind::Calendar => true,
                 Kind::Root => query.is_empty() && !self.compact.get(),
                 _ => false,
             };
@@ -1872,7 +1884,8 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
-        let chat = VIEWS[view].kind == Kind::Ai;
+        let kind = VIEWS[view].kind;
+        let chat = kind == Kind::Ai;
         if VIEWS[self.view.get()].kind == Kind::Ai && !chat {
             self.release_chat();
         }
@@ -1884,7 +1897,6 @@ impl Launcher {
             self.script_rows.take();
             self.output.root.set_visible(false);
             self.output.clear();
-            self.rows.scroller.set_visible(true);
         }
         self.view.set(view);
         if chat {
@@ -1892,21 +1904,53 @@ impl Launcher {
         }
         self.search.set_visible(!chat);
         self.chat.root.set_visible(chat);
-        self.ask.set_visible(VIEWS[view].kind == Kind::Root);
-        self.entry
-            .set_placeholder_text(Some(match VIEWS[view].kind {
-                Kind::Weather => "Another place",
-                _ => "Search",
-            }));
+        self.ask.set_visible(kind == Kind::Root);
+        self.entry.set_placeholder_text(Some(match kind {
+            Kind::Weather => "Another place",
+            Kind::Calendar => "YYYY-MM or YYYY-MM-DD",
+            _ => "Search",
+        }));
         self.footer.set_status("");
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
-        let clipboard = VIEWS[view].kind == Kind::Clipboard;
+        let clipboard = kind == Kind::Clipboard;
         self.preview.root.set_visible(clipboard);
         self.rows.scroller.set_hexpand(!clipboard);
         self.apply_clipboard_width(clipboard);
         if !clipboard {
             self.preview.clear();
+        }
+        self.rows.scroller.set_visible(kind != Kind::Calendar);
+        if kind == Kind::Calendar {
+            self.calendar().root.set_visible(true);
+        } else if let Some(calendar) = self.calendar.get() {
+            calendar.root.set_visible(false);
+        }
+    }
+
+    fn calendar(&self) -> &Calendar {
+        self.calendar.get_or_init(|| {
+            let me = self.me.clone();
+            let calendar = Calendar::new(move |direction| {
+                if let Some(this) = me.upgrade() {
+                    this.move_calendar(direction);
+                }
+            });
+            calendar.fit_window(self.window_size.get());
+            self.body.append(&calendar.root);
+            calendar
+        })
+    }
+
+    fn show_calendar_date(&self, date: chrono::NaiveDate, picked: bool) {
+        self.calendar().show(date, picked);
+        self.footer.set_date(date);
+    }
+
+    fn move_calendar(&self, direction: CalendarMove) {
+        if let Some(date) = self.calendar().destination(direction) {
+            self.set_query("");
+            self.show_calendar_date(date, !matches!(direction, CalendarMove::Today));
         }
     }
 
@@ -2026,6 +2070,15 @@ impl Launcher {
                 searching = self.schedule_place(text.clone(), 0);
                 self.rows.set(self.weather_rows(&text), false);
             }
+            Kind::Calendar => {
+                self.files.cancel(generation);
+                self.rows.set(Vec::new(), false);
+                if let Some(date) = calendar::parse(&text, calendar::today()) {
+                    self.show_calendar_date(date, !text.trim().is_empty());
+                } else {
+                    self.footer.set_status("Use YYYY-MM or YYYY-MM-DD");
+                }
+            }
             Kind::Web => {
                 self.files.cancel(generation);
                 let i = self.engine.get().unwrap_or_default();
@@ -2062,6 +2115,18 @@ impl Launcher {
                 rows.extend(scripts.by_ref().take(scripts_by_name));
                 if weather == Some(true) {
                     rows.extend(self.weather_row());
+                }
+                if !text.trim().is_empty()
+                    && "calendar".starts_with(&text.trim().to_ascii_lowercase())
+                {
+                    rows.push(Row {
+                        title: "Calendar".into(),
+                        subtitle: calendar::today().format("%A, %B %-d, %Y").to_string(),
+                        icon: Icon::Name(calendar::ICON.into()),
+                        accessory: "cal:".into(),
+                        action: Action::OpenView(views::index("calendar").expect("calendar view")),
+                        card: None,
+                    });
                 }
                 self.root_split.set(rows.len());
                 rows.extend(apps);
@@ -2528,6 +2593,7 @@ impl Launcher {
             }
         } else if self.kind() == Kind::Ai {
             return self.chat_key(key, ctrl);
+        } else if self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift) {
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && self.kind() == Kind::Root
             && self.dmenu.borrow().is_none()
@@ -2607,6 +2673,33 @@ impl Launcher {
             return glib::Propagation::Proceed;
         }
         glib::Propagation::Stop
+    }
+
+    fn calendar_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
+        let month_step = if shift { 12 } else { 1 };
+        let direction = match key {
+            gdk::Key::Page_Up => CalendarMove::Months(-month_step),
+            gdk::Key::Page_Down => CalendarMove::Months(month_step),
+            gdk::Key::Home if ctrl => CalendarMove::Today,
+            gdk::Key::Left if self.entry.text().is_empty() && !shift => CalendarMove::Days(-1),
+            gdk::Key::Right if self.entry.text().is_empty() && !shift => CalendarMove::Days(1),
+            gdk::Key::Up => CalendarMove::Days(-7),
+            gdk::Key::Down => CalendarMove::Days(7),
+            gdk::Key::Return | gdk::Key::KP_Enter => {
+                if calendar::parse(&self.entry.text(), calendar::today()).is_some() {
+                    let date = self.calendar().date().to_string();
+                    if let Err(error) = clipboard::copy("text/plain;charset=utf-8", date.as_bytes())
+                    {
+                        eprintln!("rn: {error}");
+                    }
+                    self.hide();
+                }
+                return true;
+            }
+            _ => return false,
+        };
+        self.move_calendar(direction);
+        true
     }
 
     /// Starts `[files] terminal` in `path`, or in the folder it is in.
@@ -2808,6 +2901,7 @@ impl Launcher {
     fn show_hints(&self) {
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
         let mut hints = match self.kind() {
+            Kind::Calendar => vec![hint("Copy date", &["↵"])],
             Kind::Script if self.output.root.get_visible() => {
                 vec![hint("Copy output", &["↵"])]
             }

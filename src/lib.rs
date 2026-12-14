@@ -6,6 +6,7 @@ pub mod ai;
 pub mod api;
 pub mod apps;
 pub mod calc;
+pub mod calendar;
 pub mod claude;
 pub mod clipboard;
 pub mod codex;

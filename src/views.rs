@@ -22,6 +22,7 @@ pub enum Kind {
     Scripts,
     /// The forecast: home, or the place typed.
     Weather,
+    Calendar,
     /// The AI chat, in place of the search field and the list.
     Ai,
     /// A script's own view; not in `VIEWS`, opened by running the script.
@@ -92,6 +93,13 @@ pub const VIEWS: &[View] = &[
         prefix: Some("w"),
         lists_when_empty: true,
         kind: Kind::Weather,
+    },
+    View {
+        name: "calendar",
+        title: "Calendar",
+        prefix: Some("cal"),
+        lists_when_empty: true,
+        kind: Kind::Calendar,
     },
     View {
         name: "ai",

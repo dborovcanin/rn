@@ -46,6 +46,11 @@ Usable day to day:
   in root, ranked like any other; `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
+- **Calendar**: `cal:` opens an offline month grid. Enter `YYYY-MM` or
+  `YYYY-MM-DD` to jump to a month or day. Click a date to select it or use
+  the arrow keys with the field empty. Page Up and Page Down change the
+  month, Shift changes the year, and Enter copies the selected ISO date.
+  Click the month heading or press Ctrl+Home to return to today.
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the
   config has its own prefix (`gh:`, `aw:`, `rs:` by default).
 - **AI chat** through the AI command-line tools you have installed and
@@ -127,7 +132,7 @@ and publishes the release.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, ai
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, calendar, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
@@ -170,10 +175,11 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `width` and `height`. Pass `next_before` back as `before`, unread; it is
   `null` on the last page. `get` gives a file copy as paths, one a line.
 - **Search items:** `view`, `provider`, `title`, `subtitle`, `icon`,
-  `kind` (`app`, `file`, `calc`, `weather`, `web`, `clipboard`) and
+  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `web`, `clipboard`) and
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
-  only; nothing is ever fetched.
+  only; nothing is ever fetched. Calendar returns the ISO date for the
+  given query, or today's date when the query is empty.
 - **Errors:** `{"result":"error","message":"…"}`, so a client always gets
   a line to show.
 
@@ -202,6 +208,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `=` | Calculator | calculations and conversions alone |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
+| `cal:` | Calendar | a month grid, starting with today or the month or date typed |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
@@ -298,7 +305,7 @@ cp config.example.toml ~/.config/rn/config.toml
 |---|---|
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
 | `[clipboard]` | whether it is recorded, and how much is kept |
-| `[footer]` | the clock's format |
+| `[footer]` | `time_format` for the clock and `date_format` for the calendar's selected date, in strftime-style codes. An empty format hides that value. |
 | `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |

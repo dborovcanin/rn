@@ -462,6 +462,84 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
 }
 
 #[test]
+fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let dir = session.path("config/rn");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.toml");
+    let window = "[window]\nwidth = 420\nheight = 440\n";
+    std::fs::write(&config, window).unwrap();
+    let status = || {
+        session
+            .rn(&["footer"])
+            .0
+            .split('\t')
+            .nth(1)
+            .unwrap_or_default()
+            .to_string()
+    };
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "cal: 2024-01-31"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let shown = status();
+        let (mem, _) = session.rn(&["mem"]);
+        if shown == "Wed, Jan 31, 2024" && mem.contains("surface 420x440,") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{shown}, {mem}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    session.rn(&["press", "Page_Down"]);
+    assert_eq!(status(), "Thu, Feb 29, 2024");
+    session.rn(&["press", "Right"]);
+    assert_eq!(status(), "Fri, Mar 1, 2024");
+    session.rn(&["press", "shift+Page_Up"]);
+    assert_eq!(status(), "Wed, Mar 1, 2023");
+    std::fs::write(
+        &config,
+        format!("{window}\n[footer]\ntime_format = \"%Y\"\ndate_format = \"%A, %B %-d, %Y | %F | %F | %F | %F\"\n"),
+    )
+    .unwrap();
+    session.rn(&["reload"]);
+    assert_eq!(
+        status(),
+        "Wednesday, March 1, 2023 | 2023-03-01 | 2023-03-01 | 2023-03-01 | 2023-03-01"
+    );
+    assert!(
+        session
+            .rn(&["footer"])
+            .0
+            .starts_with(&format!("{}\t", glib_year()))
+    );
+    assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
+    session.rn(&["type", "2023-02-29"]);
+    assert_eq!(status(), "Use YYYY-MM or YYYY-MM-DD");
+    session.rn(&["press", "Return"]);
+    assert_eq!(status(), "Use YYYY-MM or YYYY-MM-DD");
+    session.rn(&["type", "2024-02"]);
+    assert_eq!(
+        status(),
+        "Thursday, February 1, 2024 | 2024-02-01 | 2024-02-01 | 2024-02-01 | 2024-02-01"
+    );
+    std::fs::write(&config, format!("{window}\n[footer]\ndate_format = \"\"\n")).unwrap();
+    session.rn(&["reload"]);
+    assert_eq!(status(), "");
+    session.rn(&["press", "Return"]);
+    let clipboard = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert!(clipboard.status.success());
+    assert_eq!(clipboard.stdout, b"2024-02-01");
+    assert!(session.rn(&["footer"]).0.trim().is_empty());
+}
+
+#[test]
 fn window_dimensions_apply_to_full_and_compact_views() {
     let Some(session) = Session::try_start() else {
         return;

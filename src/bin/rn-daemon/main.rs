@@ -3,6 +3,7 @@
 //! copy, does not load GTK.
 
 mod background;
+mod calendar;
 mod chat;
 mod daemon;
 mod footer;

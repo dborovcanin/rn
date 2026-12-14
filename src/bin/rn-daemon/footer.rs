@@ -3,7 +3,7 @@
 //! the list, not in the compact window; the clock ticks only while shown.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, glib};
+use gtk4::{self as gtk, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
@@ -33,6 +33,7 @@ pub struct Footer {
     shown: RefCell<Vec<Hint>>,
     /// GLib's `g_date_time_format` codes; empty hides the clock.
     format: Rc<RefCell<String>>,
+    date_format: RefCell<String>,
     clock_active: Cell<bool>,
     tick: Rc<RefCell<Option<glib::SourceId>>>,
 }
@@ -41,6 +42,8 @@ impl Footer {
     pub fn new() -> Self {
         let clock = gtk::Label::new(None);
         clock.add_css_class("clock");
+        clock.set_single_line_mode(true);
+        clock.set_ellipsize(pango::EllipsizeMode::End);
         let weather_separator = separator();
         weather_separator.set_visible(false);
         let status_separator = separator();
@@ -55,6 +58,8 @@ impl Footer {
         weather.set_visible(false);
         let status = gtk::Label::new(None);
         status.add_css_class("status");
+        status.set_single_line_mode(true);
+        status.set_ellipsize(pango::EllipsizeMode::End);
         status.set_visible(false);
         let hints = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         hints.set_hexpand(true);
@@ -79,16 +84,34 @@ impl Footer {
             hints,
             shown: RefCell::default(),
             format: Rc::default(),
+            date_format: RefCell::default(),
             clock_active: Cell::new(false),
             tick: Rc::default(),
         }
     }
 
-    pub fn set_time_format(&self, format: &str) {
-        *self.format.borrow_mut() = format.to_string();
+    pub fn set_formats(&self, config: &rn::config::Footer) {
+        self.date_format.replace(config.date_format.clone());
+        self.format.replace(config.time_format.clone());
         if self.clock_active.get() {
             self.start_clock();
         }
+    }
+
+    pub fn set_date(&self, date: chrono::NaiveDate) {
+        use chrono::Datelike;
+
+        let text = glib::DateTime::from_utc(
+            date.year(),
+            date.month() as i32,
+            date.day() as i32,
+            0,
+            0,
+            0.0,
+        )
+        .map(|date| format_time(&date, &self.date_format.borrow()))
+        .unwrap_or_default();
+        self.set_status(&text);
     }
 
     /// Shows the time and keeps it current until `stop_clock`.
@@ -120,6 +143,8 @@ impl Footer {
     /// Text after the time, such as the clipboard's count; empty hides it.
     pub fn set_status(&self, text: &str) {
         self.status.set_text(text);
+        self.status
+            .set_tooltip_text((!text.is_empty()).then_some(text));
         self.status.set_visible(!text.is_empty());
         self.update_separators();
     }

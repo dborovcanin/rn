@@ -1,0 +1,163 @@
+//! The calendar view's month grid and navigation controls.
+
+use chrono::{Datelike, NaiveDate};
+use gtk4::prelude::*;
+use gtk4::{self as gtk, accessible, pango};
+use rn::calendar::{self, GRID_DAYS};
+use std::cell::Cell;
+use std::rc::Rc;
+
+#[derive(Clone, Copy)]
+pub enum Move {
+    Today,
+    Days(i64),
+    Months(i32),
+    Pick(usize),
+}
+
+pub struct Calendar {
+    pub root: gtk::ScrolledWindow,
+    date: Cell<NaiveDate>,
+    heading: gtk::Button,
+    month: gtk::Label,
+    days: [gtk::Button; GRID_DAYS],
+}
+
+impl Calendar {
+    pub fn new(navigate: impl Fn(Move) + 'static) -> Self {
+        let navigate = Rc::new(navigate);
+        let button = |text: &str, name: &str, movement| {
+            let button = gtk::Button::with_label(text);
+            button.set_focusable(false);
+            if !name.is_empty() {
+                button.set_tooltip_text(Some(name));
+                button.update_property(&[accessible::Property::Label(name)]);
+            }
+            let navigate = navigate.clone();
+            button.connect_clicked(move |_| navigate(movement));
+            button
+        };
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        header.add_css_class("calendar-header");
+        header.append(&button("«", "Previous year", Move::Months(-12)));
+        header.append(&button("‹", "Previous month", Move::Months(-1)));
+        let heading = button("", "", Move::Today);
+        heading.set_hexpand(true);
+        heading.set_tooltip_text(Some("Go to today"));
+        heading.add_css_class("calendar-heading");
+        // Let the day grid set the width, including for longer month names.
+        let month = gtk::Label::new(None);
+        month.set_single_line_mode(true);
+        month.set_ellipsize(pango::EllipsizeMode::End);
+        month.set_max_width_chars(1);
+        heading.set_child(Some(&month));
+        header.append(&heading);
+        header.append(&button("›", "Next month", Move::Months(1)));
+        header.append(&button("»", "Next year", Move::Months(12)));
+
+        let grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(6)
+            .row_spacing(3)
+            .build();
+        for (i, name) in [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = gtk::Label::new(Some(&name[..1]));
+            label.add_css_class("calendar-weekday");
+            label.update_property(&[accessible::Property::Label(name)]);
+            grid.attach(&label, i as i32, 0, 1, 1);
+        }
+        let days = std::array::from_fn(|i| {
+            let cell = button("", "", Move::Pick(i));
+            cell.add_css_class("calendar-day");
+            grid.attach(&cell, (i % 7) as i32, (i / 7 + 1) as i32, 1, 1);
+            cell
+        });
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.set_halign(gtk::Align::Center);
+        panel.set_valign(gtk::Align::Center);
+        panel.add_css_class("calendar-panel");
+        panel.append(&header);
+        panel.append(&grid);
+        let root = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .hexpand(true)
+            .child(&panel)
+            .build();
+        let calendar = Self {
+            root,
+            date: Cell::new(calendar::today()),
+            heading,
+            month,
+            days,
+        };
+        calendar.show(calendar.date(), false);
+        calendar
+    }
+
+    pub fn date(&self) -> NaiveDate {
+        self.date.get()
+    }
+
+    pub fn fit_window(&self, (width, height): (i32, i32)) {
+        if width < 380 || height < 440 {
+            self.root.add_css_class("calendar-compact");
+        } else {
+            self.root.remove_css_class("calendar-compact");
+        }
+    }
+
+    pub fn destination(&self, direction: Move) -> Option<NaiveDate> {
+        let date = self.date();
+        match direction {
+            Move::Today => Some(calendar::today()),
+            Move::Days(days) => date.checked_add_signed(chrono::Duration::days(days)),
+            Move::Months(months) if months < 0 => {
+                date.checked_sub_months(chrono::Months::new(months.unsigned_abs()))
+            }
+            Move::Months(months) => date.checked_add_months(chrono::Months::new(months as u32)),
+            Move::Pick(i) => Some(calendar::grid(date)[i]),
+        }
+        .filter(|date| calendar::supported(*date))
+    }
+
+    pub fn show(&self, date: NaiveDate, picked: bool) {
+        self.date.set(date);
+        let month = date.format("%B %Y").to_string();
+        self.month.set_text(&month);
+        self.heading
+            .update_property(&[accessible::Property::Label(&format!(
+                "{month}, go to today"
+            ))]);
+        let today = calendar::today();
+        for (cell, day) in self.days.iter().zip(calendar::grid(date)) {
+            cell.set_label(&day.day().to_string());
+            cell.set_sensitive(calendar::supported(day));
+            cell.update_property(&[accessible::Property::Label(
+                &day.format("%A, %B %-d, %Y").to_string(),
+            )]);
+            for (class, enabled) in [
+                ("other-month", day.month() != date.month()),
+                ("today", day == today),
+                ("selected", picked && day == date),
+            ] {
+                if enabled {
+                    cell.add_css_class(class);
+                } else {
+                    cell.remove_css_class(class);
+                }
+            }
+        }
+    }
+}
