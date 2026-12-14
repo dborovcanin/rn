@@ -8,6 +8,7 @@ mod chat;
 mod daemon;
 mod favicons;
 mod footer;
+mod icons;
 mod loader;
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 mod mem;

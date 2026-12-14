@@ -26,6 +26,9 @@ pub struct Footer {
     /// Home's weather by the clock: its icon and temperature.
     weather: gtk::Box,
     weather_icon: gtk::Image,
+    /// The weather icon's name, for `rn footer`.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
+    weather_icon_name: RefCell<String>,
     weather_label: gtk::Label,
     status_separator: gtk::Separator,
     status: gtk::Label,
@@ -78,6 +81,8 @@ impl Footer {
             weather_separator,
             weather,
             weather_icon,
+            #[cfg(any(debug_assertions, feature = "diagnostics"))]
+            weather_icon_name: RefCell::default(),
             weather_label,
             status_separator,
             status,
@@ -136,7 +141,9 @@ impl Footer {
     /// None hides it.
     pub fn set_weather(&self, reading: Option<(&str, &str)>) {
         if let Some((icon, text)) = reading {
-            self.weather_icon.set_icon_name(Some(icon));
+            crate::icons::set(&self.weather_icon, &[icon]);
+            #[cfg(any(debug_assertions, feature = "diagnostics"))]
+            self.weather_icon_name.replace(icon.into());
             self.weather_label.set_text(text);
         }
         self.weather.set_visible(reading.is_some());
@@ -201,7 +208,7 @@ impl Footer {
             .collect();
         let mut time = self.clock.text().to_string();
         if self.weather.is_visible() {
-            let icon = self.weather_icon.icon_name().unwrap_or_default();
+            let icon = self.weather_icon_name.borrow();
             time = format!("{time} {icon} {}", self.weather_label.text());
         }
         [time, self.status.text().to_string(), hints.join(" | ")]

@@ -9,6 +9,7 @@ use crate::chat::Chat;
 use crate::daemon;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
+use crate::icons;
 use crate::loader::Loader;
 use crate::output::Output;
 use crate::preview::Preview;
@@ -80,9 +81,7 @@ fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
 /// Loads `theme.toml` into `css` and sets its icon theme.
 fn apply_theme(css: &gtk::CssProvider) -> Color {
     let theme = rn::theme::load();
-    if let Some(settings) = gtk::Settings::default() {
-        settings.set_gtk_icon_theme_name(Some(&theme.window.icon_theme));
-    }
+    icons::set_theme(&theme.window.icon_theme);
     css.load_from_string(&theme.css());
     theme.colors.clipboard_match
 }
@@ -558,6 +557,7 @@ impl Launcher {
     /// Reads the theme and config again: `rn reload`.
     pub fn reload(&self) {
         let color = apply_theme(&self.css);
+        self.rows.reload_icons();
         if self.clipboard_match.replace(color) != color {
             self.preview.set_match_color(color);
             if self.kind() == Kind::Clipboard {
@@ -1367,7 +1367,11 @@ impl Launcher {
             field.set_width_chars(if arg.is_directory() { 24 } else { 16 });
             if arg.is_directory() {
                 let position = gtk::EntryIconPosition::Secondary;
-                field.set_icon_from_icon_name(position, Some("folder-open-symbolic"));
+                let folder = ["folder-open-symbolic"];
+                match icons::find(&folder, 16, field.scale_factor()) {
+                    Some(icon) => field.set_icon_from_paintable(position, Some(&icon)),
+                    None => field.set_icon_from_icon_name(position, Some(folder[0])),
+                }
                 field.set_icon_activatable(position, true);
                 field.set_icon_tooltip_text(position, Some("Select folder (Ctrl+O)"));
                 if search_directory == Some(i) {
@@ -2709,7 +2713,10 @@ impl Launcher {
                 .focused_field()
                 .checked_sub(1)
                 .and_then(|i| self.fields.borrow().get(i).cloned())
-                .filter(|entry| entry.icon_name(gtk::EntryIconPosition::Secondary).is_some())
+                .filter(|entry| {
+                    entry.icon_storage_type(gtk::EntryIconPosition::Secondary)
+                        != gtk::ImageType::Empty
+                })
         {
             self.open_directory_picker(&field);
         } else if ctrl && !shift && (key == gdk::Key::w || key == gdk::Key::W) {

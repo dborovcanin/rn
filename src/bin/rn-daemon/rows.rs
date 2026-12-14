@@ -12,10 +12,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::favicons;
+use crate::{favicons, icons};
 
 const ICON_SIZE: i32 = 32;
-/// Icons loaded from files, kept by path; cleared when it grows past this.
+/// Favicons kept by entry; cleared when it grows past this.
 const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
 const RETAINED_SLOTS: usize = 200;
@@ -118,7 +118,6 @@ pub struct RowList {
     slots: RefCell<Vec<Slot>>,
     rows: RefCell<Vec<Row>>,
     selected: Cell<Option<usize>>,
-    icons: RefCell<HashMap<String, gtk::IconPaintable>>,
     favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
 }
@@ -141,7 +140,6 @@ impl RowList {
             slots: RefCell::default(),
             rows: RefCell::default(),
             selected: Cell::new(None),
-            icons: RefCell::default(),
             favicons: RefCell::default(),
             on_select: RefCell::default(),
         })
@@ -160,6 +158,17 @@ impl RowList {
 
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
+    }
+
+    /// Shows the rows' icons again, from a new icon theme.
+    pub fn reload_icons(&self) {
+        for (slot, row) in self.slots.borrow().iter().zip(self.rows.borrow().iter()) {
+            self.set_icon(&slot.icon, &row.icon);
+            *slot.shown_icon.borrow_mut() = Some(row.icon.clone());
+        }
+        for slot in self.slots.borrow().iter().skip(self.rows.borrow().len()) {
+            *slot.shown_icon.borrow_mut() = None;
+        }
     }
 
     pub fn trim_unused(&self) {
@@ -403,32 +412,32 @@ impl RowList {
 
     fn set_icon(&self, image: &gtk::Image, icon: &Icon) {
         match icon {
-            Icon::Name(name) => image.set_icon_name(Some(name)),
+            Icon::Name(name) => icons::set(image, &[name]),
             Icon::ClipboardLink(id) => {
                 if let Some(texture) = self.favicons.borrow().get(id) {
                     image.set_paintable(Some(texture));
-                } else if image.icon_name().as_deref() != Some("text-html") {
-                    image.set_icon_name(Some("text-html"));
+                    return;
+                }
+                let html = icons::find(&["text-html"], ICON_SIZE, image.scale_factor());
+                if html.is_none() || image.paintable() != html.map(|html| html.upcast()) {
+                    icons::set(image, &["text-html"]);
                 }
             }
             Icon::Path(path) => {
-                let mut icons = self.icons.borrow_mut();
-                if icons.len() >= ICON_CACHE_MAX && !icons.contains_key(path) {
-                    icons.clear();
-                }
-                // Loaded and scaled by GTK when first drawn, not here.
-                let paintable = icons
-                    .entry(path.clone())
-                    .or_insert_with(|| {
-                        gtk::IconPaintable::for_file(&gio::File::for_path(path), ICON_SIZE, 1)
-                    })
-                    .clone();
-                image.set_paintable(Some(&paintable));
+                let icon = icons::file(path.as_ref(), ICON_SIZE, image.scale_factor());
+                image.set_paintable(Some(&icon));
             }
-            Icon::File { is_dir: true, .. } => image.set_icon_name(Some("folder")),
+            Icon::File { is_dir: true, .. } => icons::set(image, &["folder"]),
             Icon::File { path, .. } => {
                 let (content_type, _) = gio::content_type_guess(Some(path.as_str()), None);
-                image.set_from_gicon(&gio::content_type_get_icon(&content_type));
+                let icon = gio::content_type_get_icon(&content_type);
+                match icon.downcast_ref::<gio::ThemedIcon>() {
+                    Some(themed) => {
+                        let names = themed.names();
+                        icons::set(image, &names.iter().map(|n| n.as_str()).collect::<Vec<_>>());
+                    }
+                    None => image.set_from_gicon(&icon),
+                }
             }
         }
     }
