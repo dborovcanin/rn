@@ -191,6 +191,7 @@ impl Footer {
 
     /// The texts shown, for `rn footer` and the tests: time and weather
     /// (its icon by name), status, hints.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn texts(&self) -> [String; 3] {
         let hints: Vec<String> = self
             .shown

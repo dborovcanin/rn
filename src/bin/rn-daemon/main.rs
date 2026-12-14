@@ -9,6 +9,7 @@ mod daemon;
 mod favicons;
 mod footer;
 mod loader;
+#[cfg(any(debug_assertions, feature = "diagnostics"))]
 mod mem;
 mod output;
 mod preview;

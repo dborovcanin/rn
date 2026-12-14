@@ -29,7 +29,7 @@ test:
 # Speed and memory against their budgets, release build, one at a time so
 # they do not slow each other down.
 perf:
-	$(CARGO) test --release $(PERF_TESTS) -- --test-threads=1 --nocapture
+	$(CARGO) test --release --features diagnostics $(PERF_TESTS) -- --test-threads=1 --nocapture
 
 # Every fuzz target for FUZZ_TIME seconds; needs nightly and cargo-fuzz.
 fuzz:

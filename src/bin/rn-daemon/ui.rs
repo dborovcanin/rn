@@ -3073,6 +3073,7 @@ impl Launcher {
 
     /// The footer's texts, for `rn footer`: time, status, hints. Empty while
     /// the window is hidden.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn footer(&self) -> [String; 3] {
         if !self.window.is_visible() {
             return Default::default();
@@ -3082,6 +3083,7 @@ impl Launcher {
 
     /// The rows shown, for `rn rows`; the selected row's accessory starts
     /// with `*`. Empty while the window is hidden.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn rows(&self) -> Vec<[String; 3]> {
         if !self.window.is_visible() {
             return Vec::new();
@@ -3147,6 +3149,7 @@ impl Launcher {
     }
 
     /// The window's size now, for `rn mem`.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn size(&self) -> String {
         let surface = self
             .window

@@ -145,7 +145,6 @@ rn reload             # read config.toml and theme.toml again
 rn check              # the views, prefixes and scripts, and any conflicts
 rn query files report # search a view from the shell: title, subtitle, value
 rn api                # the read-only API: JSON requests on stdin (below)
-rn mem                # the daemon's memory
 rn quit               # stop the daemon
 ```
 
@@ -378,6 +377,11 @@ its own home, clipboard and data directories: they never show a window on
 your screen or touch your clipboard. They are skipped when sway is not
 installed. CI runs rustfmt, clippy and every test on Debian trixie for each
 push and pull request.
+
+`rn rows`, `rn footer`, and `rn mem` are available in debug builds.
+`make perf` enables them in its optimized build with the `diagnostics`
+feature. Use `cargo test --release --features diagnostics --test e2e` to
+run the end-to-end suite in an optimized build.
 
 Each performance budget is about three times what was measured when it was
 set:

@@ -25,6 +25,7 @@ pub struct Chat {
 }
 
 struct Message {
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     role: Role,
     root: gtk::Box,
     text: String,
@@ -205,6 +206,7 @@ impl Chat {
         }
         self.list.append(&root);
         let mut message = Message {
+            #[cfg(any(debug_assertions, feature = "diagnostics"))]
             role,
             root,
             text: text.into(),
@@ -279,6 +281,7 @@ impl Chat {
     }
 
     /// Each message as `[text, role]`, for `rn rows`.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn texts(&self) -> Vec<[String; 3]> {
         self.messages
             .borrow()

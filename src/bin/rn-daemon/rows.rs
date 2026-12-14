@@ -226,6 +226,7 @@ impl RowList {
     }
 
     /// Title, subtitle and accessory of each row shown.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn texts(&self) -> Vec<[String; 3]> {
         self.rows
             .borrow()

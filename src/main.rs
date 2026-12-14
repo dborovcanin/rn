@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | mem | rows | footer | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,8 +52,11 @@ fn main() -> ExitCode {
         ["clip", "pause"] => clip(ipc::ClipOp::Pause),
         ["clip", "resume"] => clip(ipc::ClipOp::Resume),
         ["clip", "toggle"] => clip(ipc::ClipOp::Toggle),
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         ["mem"] => ipc::Request::Mem,
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         ["rows"] => ipc::Request::Rows,
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         ["footer"] => ipc::Request::Footer,
         ["press", key] => ipc::Request::Press { key: (*key).into() },
         ["type", text @ ..] => ipc::Request::Type {
@@ -63,6 +66,8 @@ fn main() -> ExitCode {
         ["quit"] => ipc::Request::Quit,
         _ => {
             eprintln!("{USAGE}");
+            #[cfg(any(debug_assertions, feature = "diagnostics"))]
+            eprintln!("diagnostics: rn [mem | rows | footer]");
             return ExitCode::from(2);
         }
     };
@@ -71,6 +76,7 @@ fn main() -> ExitCode {
             eprintln!("rn: {}", &reply[7..]);
             ExitCode::FAILURE
         }
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         Ok(reply) if matches!(request, ipc::Request::Rows) => {
             let rows: Vec<[String; 3]> = serde_json::from_str(&reply).unwrap_or_default();
             for [title, subtitle, accessory] in rows {

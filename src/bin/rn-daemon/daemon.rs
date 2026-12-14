@@ -1,7 +1,9 @@
 //! The daemon: the window, kept between uses, and the socket that shows
 //! and hides it.
 
-use crate::{background::Background, mem, ui};
+#[cfg(any(debug_assertions, feature = "diagnostics"))]
+use crate::mem;
+use crate::{background::Background, ui};
 use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
@@ -157,6 +159,7 @@ async fn serve(
             let picked = receive.recv().await.ok().flatten();
             serde_json::to_string(&picked).unwrap_or_default()
         }
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         Ok(Request::Mem) => {
             format!("{}, {}", mem::report(), launcher.size())
         }
@@ -169,7 +172,9 @@ async fn serve(
             launcher.reload();
             String::new()
         }
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
+        #[cfg(any(debug_assertions, feature = "diagnostics"))]
         Ok(Request::Footer) => launcher.footer().join("\t"),
         Ok(Request::Press { key }) => launcher.press(&key),
         Ok(Request::Type { text }) => launcher.type_text(&text),

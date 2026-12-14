@@ -5,6 +5,8 @@
 //! set, and 120 MB, the memory budget for everything, as the ceiling.
 //! Raise a budget only with a reason in the commit message.
 
+#![cfg(feature = "diagnostics")]
+
 mod common;
 
 use common::{Session, median_max};

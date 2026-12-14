@@ -2,6 +2,8 @@
 //! `common`), files indexed from the session's own home, clipboard history
 //! from its own clipboard. Skipped where sway is not installed.
 
+#![cfg(any(debug_assertions, feature = "diagnostics"))]
+
 mod common;
 
 use common::Session;

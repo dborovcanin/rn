@@ -39,12 +39,15 @@ pub enum Request {
         placeholder: String,
     },
     /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     Mem,
     /// The rows shown, as a JSON array of `[title, subtitle, accessory]`,
     /// the selected one first marked with `*` in its accessory: for tests
     /// and for seeing what a query finds.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     Rows,
     /// The footer as shown: time, status and key hints, tab-separated.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     Footer,
     /// A key pressed in the shown window, by its GDK name (`Return`,
     /// `Down`): for tests and debugging.
@@ -68,6 +71,21 @@ pub enum Request {
     Quit,
 }
 
+impl Request {
+    fn starts_daemon(&self) -> bool {
+        match self {
+            #[cfg(any(debug_assertions, feature = "diagnostics"))]
+            Self::Mem | Self::Rows | Self::Footer => false,
+            Self::Quit
+            | Self::Press { .. }
+            | Self::Type { .. }
+            | Self::Clipboard { op: ClipOp::Status }
+            | Self::ClipChanged => false,
+            _ => true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClipOp {
@@ -85,21 +103,7 @@ pub fn socket_path() -> PathBuf {
 pub fn send(request: &Request) -> Result<String, String> {
     let stream = match UnixStream::connect(socket_path()) {
         Ok(stream) => stream,
-        Err(_)
-            if matches!(
-                request,
-                Request::Quit
-                    | Request::Mem
-                    | Request::Rows
-                    | Request::Footer
-                    | Request::Press { .. }
-                    | Request::Type { .. }
-                    | Request::Clipboard { op: ClipOp::Status }
-                    | Request::ClipChanged
-            ) =>
-        {
-            return Err("the daemon is not running".into());
-        }
+        Err(_) if !request.starts_daemon() => return Err("the daemon is not running".into()),
         Err(_) => {
             start_daemon()?;
             wait_for_daemon()?
@@ -190,6 +194,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn diagnostic_requests_follow_the_build_configuration() {
+        for request in [
+            r#"{"cmd":"mem"}"#,
+            r#"{"cmd":"rows"}"#,
+            r#"{"cmd":"footer"}"#,
+        ] {
+            assert_eq!(
+                serde_json::from_str::<Request>(request).is_ok(),
+                cfg!(any(debug_assertions, feature = "diagnostics")),
+                "{request}"
+            );
+        }
+    }
+
+    #[test]
     fn a_connection_closed_before_the_reply_is_an_error() {
         let (client, server) = UnixStream::pair().unwrap();
         let reader = std::thread::spawn(move || {
@@ -197,7 +216,7 @@ mod tests {
             BufReader::new(server).read_line(&mut line).unwrap();
             assert!(line.ends_with('\n'));
         });
-        let reply = exchange(client, &Request::Mem);
+        let reply = exchange(client, &Request::Quit);
         reader.join().unwrap();
         assert_eq!(
             reply.unwrap_err(),

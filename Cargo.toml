@@ -8,6 +8,9 @@ license = "Apache-2.0"
 repository = "https://github.com/dborovcanin/rn"
 publish = false
 
+[features]
+diagnostics = []
+
 [dependencies]
 async-channel = "2.5.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
