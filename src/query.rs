@@ -219,9 +219,8 @@ impl Search<'_> {
         };
         let entries = store.list().unwrap_or_default();
         let now = clipboard::now();
-        let order = self.ranker.rank_by(&entries, self.query, self.limit, |i| {
-            clipboard::boost(&entries[i], now)
-        });
+        let order =
+            clipboard::rank_entries(&entries, &mut self.ranker, self.query, self.limit, now);
         for i in order.into_iter().take(self.limit) {
             let e = &entries[i];
             let age = clipboard::age_long(now - e.used_at);

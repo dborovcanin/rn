@@ -15,6 +15,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod history;
+pub mod preview;
+
+pub(crate) use history::rank_entries;
+pub use history::{Edit, History};
+
 /// Text longer than this is kept in a file rather than in the database.
 pub const INLINE_MAX: usize = 64 << 10;
 /// Longest side of the thumbnail written beside each image.
@@ -831,6 +837,42 @@ mod tests {
             s.insert("text/plain", b"  \n ", 4, NO_LIMITS).unwrap(),
             None
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_history_snapshot_searches_and_edits_entries_without_a_window() {
+        let (mut writer, dir) = store("history-snapshot");
+        let old = writer
+            .insert("text/plain", "one\nŽiveli".as_bytes(), 1, NO_LIMITS)
+            .unwrap()
+            .unwrap();
+        let latest = writer
+            .insert("text/plain", b"two", 2, NO_LIMITS)
+            .unwrap()
+            .unwrap();
+        let history = History::open(&dir);
+        let mut ranker = crate::rank::Ranker::default();
+        assert_eq!(history.count(), 2);
+        assert_eq!(
+            history.search(&mut ranker, "", 1, 3).next().unwrap().id,
+            latest
+        );
+        let result = history.search(&mut ranker, "živeli", 1, 3).next().unwrap();
+        assert_eq!(result.id, old);
+        let content = preview::read(&dir, result).unwrap();
+        assert!(matches!(content.body, preview::Body::Text(text) if text == "one\nŽiveli"));
+        assert!(content.details.contains(&("Lines", "2".into())));
+
+        assert!(history.edit(old, Edit::TogglePin).unwrap());
+        let history = History::open(&dir);
+        assert_eq!(
+            history.search(&mut ranker, "", 1, 3).next().unwrap().id,
+            old
+        );
+        assert!(history.edit(old, Edit::Delete).unwrap());
+        assert!(preview::read(&dir, history.entry(old).unwrap()).is_none());
+        assert_eq!(History::open(&dir).count(), 1);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

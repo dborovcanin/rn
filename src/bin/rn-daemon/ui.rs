@@ -20,7 +20,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::calc::{self, Answer};
 use rn::calendar;
-use rn::clipboard::{self, Entry, Kind as ClipKind, Store};
+use rn::clipboard::{self, Edit as ClipEdit, History as ClipHistory, Kind as ClipKind};
 use rn::config::Engine;
 use rn::files::{self, CANDIDATES_PER_RESULT};
 use rn::frecency::Frecency;
@@ -85,12 +85,6 @@ fn apply_theme(css: &gtk::CssProvider) -> Color {
     }
     css.load_from_string(&theme.css());
     theme.colors.clipboard_match
-}
-
-/// The clipboard history while its view is shown.
-struct Clip {
-    store: Option<Store>,
-    entries: Vec<Entry>,
 }
 
 struct Menu {
@@ -219,7 +213,7 @@ pub struct Launcher {
     /// The view whose rows are listed now.
     listed: Cell<Kind>,
     me: std::rc::Weak<Self>,
-    clip: RefCell<Option<Clip>>,
+    clip: RefCell<Option<ClipHistory>>,
     favicons_enabled: bool,
     favicons: RefCell<Option<Favicons>>,
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
@@ -2633,28 +2627,10 @@ impl Launcher {
     /// and pins for a query.
     fn clip_rows(&self, query: &str) -> Vec<Row> {
         let mut clip = self.clip.borrow_mut();
-        let clip = clip.get_or_insert_with(|| {
-            let store = Store::open_read_only(&rn::dirs::data());
-            let entries = store
-                .as_ref()
-                .and_then(|s| s.list().ok())
-                .unwrap_or_default();
-            Clip { store, entries }
-        });
+        let clip = clip.get_or_insert_with(|| ClipHistory::open(&rn::dirs::data()));
         let now = clipboard::now();
-        let order: Vec<usize> = if query.trim().is_empty() {
-            (0..clip.entries.len().min(CLIP_ROWS)).collect()
-        } else {
-            self.ranker
-                .borrow_mut()
-                .rank_by(&clip.entries, query, CLIP_ROWS, |i| {
-                    clipboard::boost(&clip.entries[i], now)
-                })
-        };
-        order
-            .into_iter()
-            .map(|i| {
-                let e = &clip.entries[i];
+        clip.search(&mut self.ranker.borrow_mut(), query, CLIP_ROWS, now)
+            .map(|e| {
                 let age = clipboard::age_short(now - e.used_at);
                 Row {
                     title: e.preview.clone(),
@@ -2703,7 +2679,7 @@ impl Launcher {
                 .clip
                 .borrow()
                 .as_ref()
-                .and_then(|clip| clip.entries.iter().find(|entry| entry.id == id).cloned()),
+                .and_then(|clip| clip.entry(id).cloned()),
             _ => None,
         };
         self.preview.request(entry, &self.entry.text());
@@ -2803,9 +2779,9 @@ impl Launcher {
                 eprintln!("rn: {error}");
             }
         } else if clipboard && ctrl && key == gdk::Key::p {
-            self.edit_clip(|store, entry| store.set_pinned(entry.id, !entry.pinned));
+            self.edit_clip(ClipEdit::TogglePin);
         } else if clipboard && key == gdk::Key::Delete && at_end {
-            self.edit_clip(|store, entry| store.delete(entry.id));
+            self.edit_clip(ClipEdit::Delete);
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && !self.fields.borrow().is_empty()
         {
@@ -2987,8 +2963,7 @@ impl Launcher {
                     .clip
                     .borrow()
                     .as_ref()
-                    .and_then(|c| c.store.as_ref())
-                    .and_then(|s| s.content(id).ok().flatten());
+                    .and_then(|history| history.content(id));
                 if let Some((entry, bytes)) = content
                     && let Err(error) = clipboard::copy(&entry.mime, &bytes)
                 {
@@ -3010,23 +2985,18 @@ impl Launcher {
 
     /// Changes the selected clipboard entry through a writable store, then
     /// lists the history again with the selection kept in place.
-    fn edit_clip(self: &Rc<Self>, edit: impl FnOnce(&Store, &Entry) -> rusqlite::Result<()>) {
+    fn edit_clip(&self, edit: ClipEdit) {
         let Some(Action::Clip(id)) = self.rows.selected().and_then(|i| self.rows.action(i)) else {
             return;
         };
-        let entry = self
-            .clip
-            .borrow()
-            .as_ref()
-            .and_then(|c| c.entries.iter().find(|e| e.id == id).cloned());
-        let Some(entry) = entry else { return };
-        match Store::open(&rn::dirs::data()) {
-            Ok(store) => {
-                if let Err(error) = edit(&store, &entry) {
-                    eprintln!("rn: clipboard history: {error}");
-                }
+        if let Some(history) = self.clip.borrow().as_ref() {
+            match history.edit(id, edit) {
+                Ok(false) => return,
+                Ok(true) => {}
+                Err(error) => eprintln!("rn: clipboard history: {error}"),
             }
-            Err(error) => eprintln!("rn: clipboard history: {error}"),
+        } else {
+            return;
         }
         let selected = self.rows.selected().unwrap_or(0);
         self.clip.borrow_mut().take();
@@ -3092,7 +3062,7 @@ impl Launcher {
 
     /// The clipboard view's count, in the footer.
     fn show_clip_status(&self) {
-        let count = self.clip.borrow().as_ref().map_or(0, |c| c.entries.len());
+        let count = self.clip.borrow().as_ref().map_or(0, ClipHistory::count);
         let items = format!("{count} item{}", if count == 1 { "" } else { "s" });
         self.footer.set_status(&match self.clip_state() {
             ClipState::Recording => items,
