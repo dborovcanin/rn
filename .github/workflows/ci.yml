@@ -27,5 +27,7 @@ jobs:
         if: ${{ !env.ACT }}
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # Release without diagnostics: the build users install.
+      - run: cargo clippy --release --all-targets --locked -- -D warnings
       # Unit tests and the end-to-end tests in a headless sway.
       - run: cargo test --locked

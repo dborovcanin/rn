@@ -5,7 +5,7 @@
 //! set, and 120 MB, the memory budget for everything, as the ceiling.
 //! Raise a budget only with a reason in the commit message.
 
-#![cfg(feature = "diagnostics")]
+#![cfg(any(debug_assertions, feature = "diagnostics"))]
 
 mod common;
 
