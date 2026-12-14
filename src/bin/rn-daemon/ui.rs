@@ -60,8 +60,6 @@ const ROOT_TOP: usize = MAX_APPS;
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
-/// Give search and scrolling time to paint before scheduling favicons.
-const FAVICON_DEBOUNCE: Duration = Duration::from_millis(100);
 /// Root, while typing, keeps its rows until the files arrive, so the list
 /// changes once a key; files slower than this get the apps shown first.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
@@ -224,7 +222,7 @@ pub struct Launcher {
     clip: RefCell<Option<Clip>>,
     favicons_enabled: bool,
     favicons: RefCell<Option<Favicons>>,
-    favicon_wait: RefCell<Option<glib::SourceId>>,
+    favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
 }
@@ -2565,25 +2563,34 @@ impl Launcher {
     }
 
     fn schedule_favicons(&self) {
-        if !self.favicons_enabled || !self.window.is_visible() || self.kind() != Kind::Clipboard {
+        if !self.favicons_enabled
+            || !self.window.is_visible()
+            || self.kind() != Kind::Clipboard
+            || self.favicon_wait.borrow().is_some()
+        {
             return;
         }
-        self.cancel_favicons();
+        let Some(clock) = self.rows.scroller.frame_clock() else {
+            return;
+        };
+        // The completed frame has the current row positions and scroll
+        // limits, even when the previous query had a different row count.
         let me = self.me.clone();
-        self.favicon_wait.replace(Some(glib::timeout_add_local_once(
-            FAVICON_DEBOUNCE,
-            move || {
-                if let Some(this) = me.upgrade() {
-                    this.favicon_wait.borrow_mut().take();
-                    this.request_favicons();
+        let handler = clock.connect_after_paint(move |clock| {
+            if let Some(this) = me.upgrade() {
+                if let Some((_, handler)) = this.favicon_wait.borrow_mut().take() {
+                    clock.disconnect(handler);
                 }
-            },
-        )));
+                this.request_favicons();
+            }
+        });
+        self.favicon_wait.replace(Some((clock.clone(), handler)));
+        clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
     }
 
     fn cancel_favicons(&self) {
-        if let Some(source) = self.favicon_wait.borrow_mut().take() {
-            source.remove();
+        if let Some((clock, handler)) = self.favicon_wait.borrow_mut().take() {
+            clock.disconnect(handler);
         }
         if let Some(worker) = self.favicons.borrow().as_ref() {
             worker.request(Vec::new());
@@ -2595,11 +2602,11 @@ impl Launcher {
             return;
         }
         let ids = self.rows.visible_clipboard_links();
-        if ids.is_empty() {
-            return;
-        }
         let mut worker = self.favicons.borrow_mut();
         if worker.is_none() {
+            if ids.is_empty() {
+                return;
+            }
             let Ok((started, found)) = Favicons::start() else {
                 return;
             };

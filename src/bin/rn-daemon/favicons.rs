@@ -1,20 +1,22 @@
-//! A single worker for the newest viewport's link icons.
+//! Background cache lookups and bounded downloads for the newest viewport.
 
-use async_channel::{Receiver, Sender, TryRecvError};
+use async_channel::{Receiver, Sender};
 use gtk4::glib;
 use image::{ImageReader, RgbaImage};
 use rn::{clipboard::Store, dirs};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 pub const SIZE: u32 = 32;
 const PIXEL_BYTES: usize = (SIZE * SIZE * 4) as usize;
 const DOWNLOAD_LIMIT: usize = 128 << 10;
+const MAX_DOWNLOADS: usize = 3;
 const MEMORY_LIMIT: usize = 128;
 const DISK_LIMIT: usize = 512;
 const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -22,58 +24,107 @@ const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 type Pixels = Arc<[u8]>;
 pub type Found = (i64, Pixels);
 
-pub struct Favicons(Sender<Vec<i64>>);
+enum Event {
+    ViewportChanged,
+    Downloaded(String, Option<Pixels>),
+    Stop,
+}
+
+pub struct Favicons {
+    viewport: Sender<Vec<i64>>,
+    events: mpsc::Sender<Event>,
+}
 
 impl Favicons {
     pub fn start() -> std::io::Result<(Self, Receiver<Found>)> {
-        let (request, pending) = async_channel::bounded(1);
+        let (viewport, pending) = async_channel::bounded(1);
         let (ready, found) = async_channel::bounded(1);
+        let (events, receive) = mpsc::channel();
+        let downloads = events.clone();
         std::thread::Builder::new()
             .name("rn-favicons".into())
-            .spawn(move || run(pending, ready))?;
-        Ok((Self(request), found))
+            .spawn(move || run(pending, ready, receive, downloads))?;
+        Ok((Self { viewport, events }, found))
     }
 
     pub fn request(&self, visible: Vec<i64>) {
-        let _ = self.0.force_send(visible);
+        // A queued viewport change already wakes the worker.
+        if matches!(self.viewport.force_send(visible), Ok(None)) {
+            let _ = self.events.send(Event::ViewportChanged);
+        }
     }
 }
 
-fn run(pending: Receiver<Vec<i64>>, ready: Sender<Found>) {
+impl Drop for Favicons {
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Stop);
+    }
+}
+
+fn run(
+    pending: Receiver<Vec<i64>>,
+    ready: Sender<Found>,
+    events: mpsc::Receiver<Event>,
+    downloads: mpsc::Sender<Event>,
+) {
     let mut cache = Cache::new(dirs::cache().join("favicons"));
     let data = dirs::data();
-    let mut visible = Vec::new().into_iter();
+    let mut visible = Vec::new();
     let mut store = None;
-    loop {
-        // A scroll, search, or dismissal can replace the rest of the work
-        // while a fetch is in flight.
-        match pending.try_recv() {
-            Ok(ids) => visible = ids.into_iter(),
-            Err(TryRecvError::Closed) => break,
-            Err(TryRecvError::Empty) => {}
-        }
-        let Some(id) = visible.next() else {
-            let Ok(ids) = pending.recv_blocking() else {
-                break;
-            };
-            visible = ids.into_iter();
-            continue;
+    let mut in_flight = HashSet::new();
+    while let Ok(event) = events.recv() {
+        let downloaded = match event {
+            Event::Stop => break,
+            Event::ViewportChanged => None,
+            Event::Downloaded(host, icon) => {
+                in_flight.remove(&host);
+                cache.remember(&host, icon.clone());
+                icon.map(|icon| (host, icon))
+            }
         };
-        if store.is_none() {
-            store = Store::open_read_only(&data);
+        if let Ok(ids) = pending.try_recv() {
+            if !ids.is_empty() && store.is_none() {
+                store = Store::open_read_only(&data);
+            }
+            visible = ids
+                .into_iter()
+                .filter_map(|id| {
+                    let authority = store.as_ref()?.web_authority(id)?;
+                    Some((id, hostname(&authority)?))
+                })
+                .collect();
         }
-        let Some(host) = store
-            .as_ref()
-            .and_then(|store| store.web_authority(id))
-            .and_then(|authority| hostname(&authority))
-        else {
-            continue;
-        };
-        if let Some(icon) = cache.get(&host)
-            && pending.is_empty()
-            && ready.send_blocking((id, icon)).is_err()
-        {
-            break;
+        visible.retain(|(id, host)| {
+            if in_flight.contains(host) {
+                return true;
+            }
+            if let Some(cached) = cache.lookup(host) {
+                if let Some(icon) = cached {
+                    let _ = ready.send_blocking((*id, icon));
+                }
+                return false;
+            }
+            if in_flight.len() < MAX_DOWNLOADS {
+                let requested = host.clone();
+                let downloads = downloads.clone();
+                if std::thread::Builder::new()
+                    .name("rn-favicon-fetch".into())
+                    .spawn(move || {
+                        let icon = fetch(&requested).map(Pixels::from);
+                        let _ = downloads.send(Event::Downloaded(requested, icon));
+                    })
+                    .is_ok()
+                {
+                    in_flight.insert(host.clone());
+                } else {
+                    cache.remember(host, None);
+                    return false;
+                }
+            }
+            true
+        });
+        if let Some((host, icon)) = downloaded {
+            cache.save(&cache.dir.join(host), &icon);
         }
     }
 }
@@ -130,7 +181,8 @@ impl Cache {
         }
     }
 
-    fn get(&mut self, host: &str) -> Option<Pixels> {
+    /// A cached failure suppresses retries, while a miss can start a download.
+    fn lookup(&mut self, host: &str) -> Option<Option<Pixels>> {
         let now = Instant::now();
         if let Some((seen, pixels)) = self.entries.get_mut(host)
             && (pixels.is_some() || now.duration_since(*seen) < RETRY_AFTER)
@@ -138,26 +190,23 @@ impl Cache {
             if pixels.is_some() {
                 *seen = now;
             }
-            return pixels.clone();
+            return Some(pixels.clone());
         }
         let path = self.dir.join(host);
-        let pixels = read_bounded(&path, PIXEL_BYTES)
-            .filter(|bytes| bytes.len() == PIXEL_BYTES)
-            .or_else(|| {
-                let pixels = fetch(host)?;
-                self.save(&path, &pixels);
-                Some(pixels)
-            })
-            .map(Pixels::from);
+        let bytes = read_bounded(&path, PIXEL_BYTES).filter(|bytes| bytes.len() == PIXEL_BYTES)?;
+        let pixels = Some(Pixels::from(bytes));
+        self.remember(host, pixels.clone());
+        Some(pixels)
+    }
+
+    fn remember(&mut self, host: &str, pixels: Option<Pixels>) {
         if self.entries.len() >= MEMORY_LIMIT
             && let Some(oldest) = self.entries.iter().min_by_key(|(_, (time, _))| *time)
         {
             let oldest = oldest.0.clone();
             self.entries.remove(&oldest);
         }
-        self.entries
-            .insert(host.into(), (Instant::now(), pixels.clone()));
-        pixels
+        self.entries.insert(host.into(), (Instant::now(), pixels));
     }
 
     fn save(&mut self, path: &Path, bytes: &[u8]) {

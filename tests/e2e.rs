@@ -363,6 +363,9 @@ fn clipboard_favicons_follow_the_viewport_while_the_provider_is_slow() {
         &curl,
         r#"#!/bin/bash
 printf '%s\n' "${!#}" >> "$RN_FAVICON_TEST/requests"
+if [[ "${!#}" != *"domain=first.example.org&"* ]]; then
+    exec cat "$RN_FAVICON_TEST/icon.png"
+fi
 for ((i=0; i<200; i++)); do
     if [[ -f "$RN_FAVICON_TEST/release" ]]; then
         exec cat "$RN_FAVICON_TEST/icon.png"
@@ -396,6 +399,7 @@ exit 1
     .into_iter()
     .chain((0..35).map(|i| format!("Text entry {i}")))
     .chain([
+        "https://fast.example.org/current-viewport".into(),
         "https://first.example.org/another-path".into(),
         "https://FIRST.example.org:8443/private-path?secret#fragment".into(),
     ])
@@ -421,6 +425,7 @@ exit 1
     };
     session.rn(&["open", "clipboard"]);
     wait(&|| requests().contains("domain=first.example.org&"));
+    wait(&|| session.path("cache/rn/favicons/fast.example.org").exists());
 
     session.rn(&["open", "clipboard", "find-this"]);
     session.wait_titles("query while favicon fetch is blocked", |titles| {
@@ -428,17 +433,23 @@ exit 1
     });
     assert!(!session.path("cache/rn/favicons/first.example.org").exists());
 
-    fs::write(session.path("release"), "").unwrap();
     wait(&|| {
         session
             .path("cache/rn/favicons/second.example.org")
             .exists()
     });
+    assert!(!session.path("cache/rn/favicons/first.example.org").exists());
+    fs::write(session.path("release"), "").unwrap();
+    wait(&|| session.path("cache/rn/favicons/first.example.org").exists());
     session.rn(&["open", "clipboard"]);
     std::thread::sleep(Duration::from_millis(300));
+    let observed = requests();
+    let mut observed: Vec<_> = observed.lines().collect();
+    observed.sort_unstable();
     assert_eq!(
-        requests().lines().collect::<Vec<_>>(),
+        observed,
         [
+            "https://www.google.com/s2/favicons?domain=fast.example.org&sz=32",
             "https://www.google.com/s2/favicons?domain=first.example.org&sz=32",
             "https://www.google.com/s2/favicons?domain=second.example.org&sz=32",
         ]
