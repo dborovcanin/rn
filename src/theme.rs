@@ -137,12 +137,16 @@ impl Theme {
         // Small text in whole pixels: at 13.33 px (10 pt) the tops of round
         // digits fall between rows and look cut, in the clock and the
         // model picker alike.
-        let small = format!(
-            "{:.0}px",
-            10.0 * self.font.size.clamp(4.0, 72.0) / 12.0 * 96.0 / 72.0
-        );
-        let (base, entry, value, arrow, preview) =
-            (pt(12.0), pt(15.0), pt(17.0), pt(13.0), pt(11.0));
+        let px = |at12: f32| {
+            format!(
+                "{:.0}px",
+                at12 * self.font.size.clamp(4.0, 72.0) / 12.0 * 96.0 / 72.0
+            )
+        };
+        // Preview text likewise: at 14.67 px (11 pt) its bottom edge is a
+        // faint half row and the line looks cut.
+        let (small, preview) = (px(10.0), px(11.0));
+        let (base, entry, value, arrow) = (pt(12.0), pt(15.0), pt(17.0), pt(13.0));
         let (bw, radius, item) = (w.border_width, w.radius, w.radius_item);
         let hover = accent.alpha(0.10);
         let selected = accent.alpha(0.25);
