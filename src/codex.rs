@@ -193,19 +193,37 @@ fn start_turn(
     if let Some(effort) = &options.effort {
         params["effort"] = json!(effort);
     }
-    let started = client.request("turn/start", params)?;
-    let turn = started["turn"]["id"]
-        .as_str()
-        .ok_or("no turn id")?
-        .to_string();
-    let mut s = state.lock().unwrap();
-    if s.generation == generation {
-        if s.sink.is_some() {
-            s.turn = Some(turn);
+    // Counted before the turn starts: its reply can end, and the next send
+    // begin, before the answer to `turn/start` is read.
+    {
+        let mut s = state.lock().unwrap();
+        if s.generation != generation {
+            return Ok(());
         }
-        s.seen += 1;
+        s.seen = history.len();
     }
-    Ok(())
+    let started = client.request("turn/start", params).and_then(|started| {
+        started["turn"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| "no turn id".to_string())
+    });
+    let mut s = state.lock().unwrap();
+    match started {
+        // A thread without this message starts again from the transcript.
+        Err(error) => {
+            if s.generation == generation {
+                s.thread = None;
+            }
+            Err(error)
+        }
+        Ok(turn) => {
+            if s.generation == generation && s.sink.is_some() {
+                s.turn = Some(turn);
+            }
+            Ok(())
+        }
+    }
 }
 
 impl Backend for Codex {
