@@ -737,6 +737,19 @@ fn glib_year() -> String {
 }
 
 #[test]
+fn resuming_an_empty_clipboard_keeps_the_first_copy() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "clipboard"]);
+    assert_eq!(session.rn(&["clip", "pause"]).0.trim(), "paused");
+    assert_eq!(session.rn(&["clip", "resume"]).0.trim(), "recording");
+    std::thread::sleep(Duration::from_millis(300));
+    copy(&session, &[], b"first");
+    session.wait_titles("first copy after resume", |titles| titles == ["first"]);
+}
+
+#[test]
 fn a_paused_clipboard_records_nothing_until_resumed() {
     let Some(session) = Session::try_start() else {
         return;

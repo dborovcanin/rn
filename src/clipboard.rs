@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 mod history;
+mod recording;
+pub use recording::Recording;
 pub mod preview;
 
 pub(crate) use history::rank_entries;
@@ -229,6 +231,17 @@ impl Store {
         now: i64,
         limits: Limits,
     ) -> rusqlite::Result<Option<i64>> {
+        self.insert_if_current(mime, bytes, now, limits, None)
+    }
+
+    fn insert_if_current(
+        &mut self,
+        mime: &str,
+        bytes: &[u8],
+        now: i64,
+        limits: Limits,
+        recording: Option<&Recording>,
+    ) -> rusqlite::Result<Option<i64>> {
         let Some(item) = classify(mime, bytes) else {
             return Ok(None);
         };
@@ -238,6 +251,14 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Pause takes this same writer lock before changing the session.
+        if let Some(session) = recording
+            && !session
+                .current()
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+        {
+            return Ok(None);
+        }
         let order: i64 = tx.query_row(
             "UPDATE clipboard_sequence SET last_copy = last_copy + 1 RETURNING last_copy",
             [],
@@ -362,7 +383,13 @@ impl Store {
                 .query_row("SELECT text FROM entries WHERE id = ?1", [id], |r| r.get(0))?;
         let bytes = match text {
             Some(text) => text.into_bytes(),
-            None => std::fs::read(self.file(&entry.hash)).unwrap_or_default(),
+            None => std::fs::read(self.file(&entry.hash)).map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Blob,
+                    Box::new(e),
+                )
+            })?,
         };
         Ok(Some((entry, bytes)))
     }
@@ -376,12 +403,34 @@ impl Store {
     }
 
     pub fn delete(&self, id: i64) -> rusqlite::Result<()> {
-        if let Some(entry) = self.get(id)? {
-            self.remove_files(&entry.hash);
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let hash: Option<String> = tx
+            .query_row(
+                "DELETE FROM entries WHERE id = ?1 RETURNING hash",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        if let Some(hash) = hash {
+            self.cleanup(&[hash])?;
         }
-        self.conn
-            .execute("DELETE FROM entries WHERE id = ?1", [id])?;
         Ok(())
+    }
+
+    // Only unlink committed deletions. A concurrent copy may have reclaimed
+    // the same hash before we reacquired the SQLite writer lock.
+    fn cleanup(&self, hashes: &[String]) -> rusqlite::Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        {
+            let mut live = tx.prepare("SELECT 1 FROM entries WHERE hash = ?1")?;
+            for hash in hashes {
+                if !live.exists([hash])? {
+                    self.remove_files(hash);
+                }
+            }
+        }
+        tx.commit()
     }
 
     fn remove_files(&self, hash: &str) {
@@ -391,7 +440,10 @@ impl Store {
 
     /// Drops the entries copied longest ago until both limits hold.
     pub fn evict(&mut self, limits: Limits) -> rusqlite::Result<usize> {
-        let (count, total): (i64, i64) = self.conn.query_row(
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let (count, total): (i64, i64) = tx.query_row(
             "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM entries WHERE pinned = 0",
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -406,7 +458,7 @@ impl Store {
         }
         let mut doomed: Vec<(i64, String)> = Vec::new();
         {
-            let mut statement = self.conn.prepare(
+            let mut statement = tx.prepare(
                 "SELECT id, hash, size FROM entries WHERE pinned = 0 ORDER BY used_at ASC, copy_order ASC",
             )?;
             let mut rows = statement.query([])?;
@@ -417,15 +469,13 @@ impl Store {
                 total = total.saturating_sub(row.get::<_, i64>(2)? as u64);
             }
         }
-        let tx = self.conn.transaction()?;
         for (id, _) in &doomed {
             tx.execute("DELETE FROM entries WHERE id = ?1", [id])?;
         }
         tx.commit()?;
-        for (_, hash) in &doomed {
-            self.remove_files(hash);
-        }
-        Ok(doomed.len())
+        let hashes: Vec<_> = doomed.into_iter().map(|(_, hash)| hash).collect();
+        self.cleanup(&hashes)?;
+        Ok(hashes.len())
     }
 }
 
@@ -720,10 +770,11 @@ pub fn now() -> i64 {
 /// is chosen from the offer and fetched again. True when something was
 /// recorded.
 pub fn store_from_wl_paste() -> Result<bool, String> {
+    let recording = Recording::callback().map_err(|e| e.to_string())?;
     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
-    if skip_once() {
+    let Some(recording) = recording else {
         return Ok(false);
-    }
+    };
     match std::env::var("CLIPBOARD_STATE").as_deref() {
         Ok("sensitive") | Ok("nil") | Ok("clear") => return Ok(false),
         _ => {}
@@ -740,27 +791,15 @@ pub fn store_from_wl_paste() -> Result<bool, String> {
     let config = crate::config::load();
     let mut store = Store::open(&crate::dirs::data()).map_err(|e| e.to_string())?;
     store
-        .insert(mime, &bytes, now(), Limits::from_config(&config.clipboard))
-        .map_err(|e| e.to_string())?;
-    Ok(true)
-}
-
-/// Left by the daemon when it resumes the history: a watcher reports what
-/// the clipboard holds as it starts, which was copied while paused.
-pub fn skip_marker() -> PathBuf {
-    crate::dirs::runtime().join("rn-clip-skip")
-}
-
-/// Whether this copy is that first report: the marker is taken, and only
-/// counts while fresh, so a marker left behind cannot drop a later copy.
-fn skip_once() -> bool {
-    let path = skip_marker();
-    let fresh = std::fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < std::time::Duration::from_secs(5));
-    std::fs::remove_file(&path).is_ok() && fresh
+        .insert_if_current(
+            mime,
+            &bytes,
+            now(),
+            Limits::from_config(&config.clipboard),
+            Some(&recording),
+        )
+        .map(|id| id.is_some())
+        .map_err(|e| e.to_string())
 }
 
 fn wl_paste(args: &[&str]) -> Result<Vec<u8>, String> {
@@ -795,12 +834,12 @@ pub fn copy(mime: &str, bytes: &[u8]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    const NO_LIMITS: Limits = Limits {
+    pub(super) const NO_LIMITS: Limits = Limits {
         max_entries: 0,
         max_total: 0,
     };
 
-    fn store(name: &str) -> (Store, PathBuf) {
+    pub(super) fn store(name: &str) -> (Store, PathBuf) {
         let dir = std::env::temp_dir().join(format!("rn-clip-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         (Store::open(&dir).unwrap(), dir)
@@ -1014,6 +1053,30 @@ mod tests {
             Some("text/uri-list")
         );
         assert_eq!(choose_mime(&t(&["application/x-foo"])), None);
+    }
+
+    #[test]
+    fn failed_delete_and_delayed_cleanup_preserve_live_payloads() {
+        let (mut store, dir) = store("cleanup");
+        let bytes = vec![b'x'; INLINE_MAX + 1];
+        let id = store
+            .insert("text/plain", &bytes, 1, NO_LIMITS)
+            .unwrap()
+            .unwrap();
+        let reader = Store::open_read_only(&dir).unwrap();
+        assert!(reader.delete(id).is_err());
+        assert_eq!(reader.content(id).unwrap().unwrap().1, bytes);
+        let hash = reader.get(id).unwrap().unwrap().hash;
+        store.delete(id).unwrap();
+        let next = store
+            .insert("text/plain", &bytes, 2, NO_LIMITS)
+            .unwrap()
+            .unwrap();
+        store.cleanup(std::slice::from_ref(&hash)).unwrap();
+        assert_eq!(reader.content(next).unwrap().unwrap().1, bytes);
+        std::fs::remove_file(store.file(&hash)).unwrap();
+        assert!(reader.content(next).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

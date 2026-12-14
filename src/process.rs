@@ -299,7 +299,10 @@ fn read_lines(stdout: std::process::ChildStdout, sink: &Sink, pid: u32) {
     let mut line = Vec::new();
     loop {
         line.clear();
-        match reader.read_until(b'\n', &mut line) {
+        // One extra byte distinguishes exact-limit EOF from overflow,
+        // even if the script never terminates its line.
+        let remaining = (OUTPUT_MAX - bytes + 1) as u64;
+        match reader.by_ref().take(remaining).read_until(b'\n', &mut line) {
             Ok(0) | Err(_) => return,
             Ok(n) => bytes += n,
         }
@@ -459,6 +462,14 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn cuts_an_unterminated_line_before_the_writer_closes() {
+        let (s, dir) = script("oversize", "", "head -c 1048577 /dev/zero; sleep 10");
+        let all = events(s, 100, None);
+        done(&dir);
+        assert!(matches!(all.as_slice(), [Event::Cut, Event::Ended(_)]));
     }
 
     #[test]

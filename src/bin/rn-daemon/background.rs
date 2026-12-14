@@ -5,6 +5,7 @@
 //! it outlasts the daemon.
 
 use gtk4::glib;
+use rn::clipboard::Recording;
 use rn::config::Config;
 use rn::ipc::ClipOp;
 use std::cell::{Cell, RefCell};
@@ -43,10 +44,6 @@ impl ClipState {
     }
 }
 
-fn paused_file() -> PathBuf {
-    rn::dirs::state().join("clipboard-paused")
-}
-
 impl Background {
     /// Starts the indexer if the index is stale, its timer, and the
     /// clipboard watcher; `indexed` runs when an index run ends.
@@ -60,7 +57,7 @@ impl Background {
             watcher: RefCell::new(None),
             stopping: Cell::new(false),
             clip_enabled: config.clipboard.enabled,
-            clip_paused: Cell::new(paused_file().exists()),
+            clip_paused: Cell::new(Recording::paused()),
         });
         let indexed: Rc<dyn Fn()> = Rc::new(indexed);
         let every = Duration::from_secs(config.files.rescan_minutes.max(1) * 60);
@@ -112,6 +109,10 @@ impl Background {
 
     fn watch(self: &Rc<Self>) {
         let mut command = Command::new("wl-paste");
+        if let Err(error) = Recording::configure(&mut command) {
+            eprintln!("rn: cannot read clipboard session: {error}");
+            return;
+        }
         command
             .arg("--watch")
             .arg(&self.rn)
@@ -189,26 +190,16 @@ impl Background {
         if pause == self.clip_paused.get() {
             return Ok(state);
         }
-        let file = paused_file();
-        let saved = if pause {
-            std::fs::create_dir_all(rn::dirs::state()).and_then(|_| std::fs::write(&file, ""))
-        } else {
-            std::fs::remove_file(&file)
-        };
-        if let Err(error) = saved {
-            eprintln!("rn: cannot keep the pause in {}: {error}", file.display());
-        }
+        Recording::set_paused(pause)
+            .map_err(|error| format!("cannot change clipboard recording: {error}"))?;
         self.clip_paused.set(pause);
         if pause {
             if let Some(mut child) = self.watcher.borrow_mut().take() {
                 // Reaped by its child watch.
                 let _ = child.kill();
             }
-        } else {
-            let _ = std::fs::write(rn::clipboard::skip_marker(), "");
-            if self.watcher.borrow().is_none() {
-                self.watch();
-            }
+        } else if self.watcher.borrow().is_none() {
+            self.watch();
         }
         Ok(self.clip_state())
     }
