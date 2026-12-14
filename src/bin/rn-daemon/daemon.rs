@@ -26,7 +26,34 @@ pub fn renderer_was_chosen() -> bool {
     RENDERER_CHOSEN.load(Ordering::Relaxed)
 }
 
+// Keep the lock file across restarts. Unlinking it would let a second
+// daemon lock a different inode while the first still owns the socket.
+fn lock_socket(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let file = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    // SAFETY: file owns the descriptor for the duration of flock.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
 pub fn run() -> ExitCode {
+    let path = ipc::socket_path();
+    let _lock = match lock_socket(&path) {
+        Ok(file) => file,
+        Err(error) => {
+            if error.kind() == std::io::ErrorKind::WouldBlock {
+                eprintln!("rn: the daemon is already running");
+            } else {
+                eprintln!("rn: cannot lock {}: {error}", path.display());
+            }
+            return ExitCode::FAILURE;
+        }
+    };
     choose_renderer();
     // GLib's worker threads (icon loading) each get a malloc arena of their
     // own, several MB apiece, kept after the thread is gone. One arena
@@ -37,7 +64,7 @@ pub fn run() -> ExitCode {
         eprintln!("rn: cannot start GTK: {error}");
         return ExitCode::FAILURE;
     }
-    let path = ipc::socket_path();
+    // Also respect a running daemon from before the lock was introduced.
     if UnixStream::connect(&path).is_ok() {
         eprintln!("rn: the daemon is already running");
         return ExitCode::FAILURE;
@@ -205,5 +232,27 @@ fn with_view(name: &str, show: impl FnOnce(usize)) -> String {
             let names: Vec<&str> = views::VIEWS.iter().map(|v| v.name).collect();
             format!("error: no view {name}; the views are {}", names.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn socket_ownership_spans_startup_and_cleanup() {
+        let path = std::env::temp_dir().join(format!("rn-owner-{}.sock", std::process::id()));
+        let owner = lock_socket(&path).unwrap();
+        assert_eq!(
+            lock_socket(&path).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let listener = UnixListener::bind(&path).unwrap();
+        drop(listener);
+        std::fs::remove_file(&path).unwrap();
+        assert!(lock_socket(&path).is_err());
+        drop(owner);
+        drop(lock_socket(&path).unwrap());
+        std::fs::remove_file(path.with_extension("lock")).unwrap();
     }
 }
