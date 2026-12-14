@@ -215,6 +215,8 @@ impl Default for Files {
 pub struct Clipboard {
     /// Whether the daemon watches the clipboard.
     pub enabled: bool,
+    /// Fetch favicons for sites shown in the clipboard history.
+    pub favicons: bool,
     /// Entries kept, pinned ones not counted; 0 for no limit.
     pub max_entries: usize,
     /// Total size kept, such as "200MB"; pinned entries not counted; "0"
@@ -226,6 +228,7 @@ impl Default for Clipboard {
     fn default() -> Self {
         Self {
             enabled: true,
+            favicons: false,
             max_entries: 2000,
             max_total: "200MB".into(),
         }

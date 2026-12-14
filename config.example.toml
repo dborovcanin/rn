@@ -30,6 +30,8 @@ terminal = "foot"
 [clipboard]
 # Whether the daemon records the clipboard history.
 enabled = true
+# Fetch icons for visible web links, sending only the hostname to Google.
+favicons = false
 # Entries kept, pinned ones not counted; the oldest go first. 0: no limit.
 max_entries = 2000
 # Total size kept, pinned entries not counted: "200MB", "1.5GB", "512k" or

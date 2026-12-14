@@ -7,6 +7,7 @@ use crate::background::{Background, ClipState};
 use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
 use crate::daemon;
+use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
 use crate::loader::Loader;
 use crate::output::Output;
@@ -59,6 +60,8 @@ const ROOT_TOP: usize = MAX_APPS;
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 200;
+/// Give search and scrolling time to paint before scheduling favicons.
+const FAVICON_DEBOUNCE: Duration = Duration::from_millis(100);
 /// Root, while typing, keeps its rows until the files arrive, so the list
 /// changes once a key; files slower than this get the apps shown first.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
@@ -219,6 +222,9 @@ pub struct Launcher {
     listed: Cell<Kind>,
     me: std::rc::Weak<Self>,
     clip: RefCell<Option<Clip>>,
+    favicons_enabled: bool,
+    favicons: RefCell<Option<Favicons>>,
+    favicon_wait: RefCell<Option<glib::SourceId>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
 }
@@ -398,6 +404,9 @@ impl Launcher {
             listed: Cell::new(Kind::Root),
             me: me.clone(),
             clip: RefCell::new(None),
+            favicons_enabled: config.clipboard.favicons,
+            favicons: RefCell::default(),
+            favicon_wait: RefCell::default(),
             background: RefCell::default(),
         });
         launcher.connect();
@@ -427,6 +436,21 @@ impl Launcher {
     }
 
     fn connect(self: &Rc<Self>) {
+        if self.favicons_enabled {
+            let me = self.me.clone();
+            let adjustment = self.rows.scroller.vadjustment();
+            adjustment.connect_value_changed(move |_| {
+                if let Some(this) = me.upgrade() {
+                    this.schedule_favicons();
+                }
+            });
+            let me = self.me.clone();
+            adjustment.connect_page_size_notify(move |_| {
+                if let Some(this) = me.upgrade() {
+                    this.schedule_favicons();
+                }
+            });
+        }
         let this = self.clone();
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
@@ -506,7 +530,7 @@ impl Launcher {
     pub fn clip_changed(&self) {
         if self.window.is_visible() && self.kind() == Kind::Clipboard {
             self.clip.borrow_mut().take();
-            self.rows.set(self.clip_rows(&self.entry.text()), false);
+            self.set_clip_rows(&self.entry.text());
             self.show_clip_status();
         }
     }
@@ -1854,6 +1878,7 @@ impl Launcher {
             self.footer.start_clock();
             self.window.set_visible(true);
             self.window.present();
+            self.schedule_favicons();
         }
         let field = match self.kind() {
             Kind::Ai => &self.chat.input,
@@ -1888,6 +1913,7 @@ impl Launcher {
         self.files.release();
         self.calc_pending.borrow_mut().take();
         self.preview.clear();
+        self.cancel_favicons();
         self.clip.borrow_mut().take();
         // glibc keeps what was freed unless asked to hand it back.
         let me = self.me.clone();
@@ -1937,6 +1963,7 @@ impl Launcher {
         self.apply_clipboard_width(clipboard);
         if !clipboard {
             self.preview.clear();
+            self.cancel_favicons();
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         if kind == Kind::Calendar {
@@ -2213,8 +2240,7 @@ impl Launcher {
             }
             Kind::Clipboard => {
                 self.files.cancel(generation);
-                self.rows.set(self.clip_rows(&text), false);
-                self.highlight_clipboard(&text);
+                self.set_clip_rows(&text);
                 self.show_clip_status();
             }
             Kind::Calc => {
@@ -2532,6 +2558,70 @@ impl Launcher {
         }
     }
 
+    fn set_clip_rows(&self, query: &str) {
+        self.rows.set(self.clip_rows(query), false);
+        self.highlight_clipboard(query);
+        self.schedule_favicons();
+    }
+
+    fn schedule_favicons(&self) {
+        if !self.favicons_enabled || !self.window.is_visible() || self.kind() != Kind::Clipboard {
+            return;
+        }
+        self.cancel_favicons();
+        let me = self.me.clone();
+        self.favicon_wait.replace(Some(glib::timeout_add_local_once(
+            FAVICON_DEBOUNCE,
+            move || {
+                if let Some(this) = me.upgrade() {
+                    this.favicon_wait.borrow_mut().take();
+                    this.request_favicons();
+                }
+            },
+        )));
+    }
+
+    fn cancel_favicons(&self) {
+        if let Some(source) = self.favicon_wait.borrow_mut().take() {
+            source.remove();
+        }
+        if let Some(worker) = self.favicons.borrow().as_ref() {
+            worker.request(Vec::new());
+        }
+    }
+
+    fn request_favicons(&self) {
+        if !self.window.is_visible() || self.kind() != Kind::Clipboard {
+            return;
+        }
+        let ids = self.rows.visible_clipboard_links();
+        if ids.is_empty() {
+            return;
+        }
+        let mut worker = self.favicons.borrow_mut();
+        if worker.is_none() {
+            let Ok((started, found)) = Favicons::start() else {
+                return;
+            };
+            *worker = Some(started);
+            let me = self.me.clone();
+            glib::MainContext::default().spawn_local_with_priority(
+                glib::Priority::DEFAULT_IDLE,
+                async move {
+                    while let Ok(icon) = found.recv().await {
+                        let Some(this) = me.upgrade() else { break };
+                        if this.window.is_visible() && this.kind() == Kind::Clipboard {
+                            this.rows.set_clipboard_favicon(icon);
+                        }
+                    }
+                },
+            );
+        }
+        if let Some(worker) = worker.as_ref() {
+            worker.request(ids);
+        }
+    }
+
     /// The clipboard history: newest first, or by match, recency, repeats
     /// and pins for a query.
     fn clip_rows(&self, query: &str) -> Vec<Row> {
@@ -2562,15 +2652,19 @@ impl Launcher {
                 Row {
                     title: e.preview.clone(),
                     subtitle: String::new(),
-                    icon: Icon::Name(
-                        match e.kind {
-                            ClipKind::Text => "text-x-generic",
-                            ClipKind::Link => "text-html",
-                            ClipKind::File => "folder",
-                            ClipKind::Image => "image-x-generic",
-                        }
-                        .into(),
-                    ),
+                    icon: if self.favicons_enabled && e.kind == ClipKind::Link {
+                        Icon::ClipboardLink(e.id)
+                    } else {
+                        Icon::Name(
+                            match e.kind {
+                                ClipKind::Text => "text-x-generic",
+                                ClipKind::Link => "text-html",
+                                ClipKind::File => "folder",
+                                ClipKind::Image => "image-x-generic",
+                            }
+                            .into(),
+                        )
+                    },
                     accessory: if e.pinned {
                         format!("{PINNED_STAR} {age}")
                     } else {
@@ -2929,9 +3023,8 @@ impl Launcher {
         }
         let selected = self.rows.selected().unwrap_or(0);
         self.clip.borrow_mut().take();
-        let rows = self.clip_rows(&self.entry.text());
-        let count = rows.len();
-        self.rows.set(rows, false);
+        self.set_clip_rows(&self.entry.text());
+        let count = self.rows.len();
         if count > 0 {
             self.rows.select(Some(selected.min(count - 1)));
         }

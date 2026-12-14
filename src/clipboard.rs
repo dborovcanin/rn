@@ -323,6 +323,29 @@ impl Store {
             .optional()
     }
 
+    /// The scheme and authority of a web link, from the stored excerpt.
+    pub fn web_authority(&self, id: i64) -> Option<String> {
+        let excerpt: String = self
+            .conn
+            .query_row(
+                "SELECT excerpt FROM entries WHERE id = ?1 AND kind = 'link'",
+                [id],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let (scheme, rest) = excerpt.split_once("://")?;
+        if !matches!(scheme, "http" | "https") {
+            return None;
+        }
+        let end = match rest.find(['/', '?', '#']) {
+            Some(end) => scheme.len() + 3 + end,
+            // Truncation can stop up to three bytes short of the limit.
+            None if excerpt.len() < EXCERPT_MAX - 3 => excerpt.len(),
+            None => return None,
+        };
+        Some(excerpt[..end].into())
+    }
+
     /// The content of entry `id`, as stored.
     pub fn content(&self, id: i64) -> rusqlite::Result<Option<(Entry, Vec<u8>)>> {
         let Some(entry) = self.get(id)? else {

@@ -5,12 +5,14 @@
 //! 10-15 ms per key press here; this costs well under one.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gio, pango};
+use gtk4::{self as gtk, gdk, gio, pango};
 use rn::rank::Ranker;
 use rn::theme::Color;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+use crate::favicons;
 
 const ICON_SIZE: i32 = 32;
 /// Icons loaded from files, kept by path; cleared when it grows past this.
@@ -23,6 +25,8 @@ pub const PINNED_STAR: char = '★';
 pub enum Icon {
     /// A name in the icon theme.
     Name(String),
+    /// A clipboard link with a favicon when one is available.
+    ClipboardLink(i64),
     /// An image file, as some desktop entries give.
     Path(String),
     /// A file or directory found by search: its type's icon.
@@ -115,6 +119,7 @@ pub struct RowList {
     rows: RefCell<Vec<Row>>,
     selected: Cell<Option<usize>>,
     icons: RefCell<HashMap<String, gtk::IconPaintable>>,
+    favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
 }
 
@@ -137,6 +142,7 @@ impl RowList {
             rows: RefCell::default(),
             selected: Cell::new(None),
             icons: RefCell::default(),
+            favicons: RefCell::default(),
             on_select: RefCell::default(),
         })
     }
@@ -168,6 +174,55 @@ impl RowList {
 
     pub fn action(&self, i: usize) -> Option<Action> {
         self.rows.borrow().get(i).map(|r| r.action.clone())
+    }
+
+    pub fn visible_clipboard_links(&self) -> Vec<i64> {
+        let adjustment = self.scroller.vadjustment();
+        let top = adjustment.value();
+        let bottom = top + adjustment.page_size();
+        let favicons = self.favicons.borrow();
+        self.slots
+            .borrow()
+            .iter()
+            .zip(self.rows.borrow().iter())
+            .filter_map(|(slot, row)| {
+                let Icon::ClipboardLink(id) = row.icon else {
+                    return None;
+                };
+                if favicons.contains_key(&id) {
+                    return None;
+                }
+                let bounds = slot.row.compute_bounds(&self.list)?;
+                ((bounds.y() as f64) < bottom && ((bounds.y() + bounds.height()) as f64) > top)
+                    .then_some(id)
+            })
+            .collect()
+    }
+
+    pub fn set_clipboard_favicon(&self, (id, pixels): favicons::Found) {
+        let rows = self.rows.borrow();
+        let Some(index) = rows.iter().position(|r| r.icon == Icon::ClipboardLink(id)) else {
+            return;
+        };
+        let mut favicons = self.favicons.borrow_mut();
+        if favicons.contains_key(&id) {
+            return;
+        }
+        if favicons.len() >= ICON_CACHE_MAX {
+            favicons.clear();
+        }
+        let size = favicons::SIZE as i32;
+        let texture = gdk::MemoryTexture::new(
+            size,
+            size,
+            gdk::MemoryFormat::R8g8b8a8,
+            &gtk::glib::Bytes::from_owned(pixels),
+            size as usize * 4,
+        );
+        self.slots.borrow()[index]
+            .icon
+            .set_paintable(Some(&texture));
+        favicons.insert(id, texture);
     }
 
     /// Title, subtitle and accessory of each row shown.
@@ -348,6 +403,13 @@ impl RowList {
     fn set_icon(&self, image: &gtk::Image, icon: &Icon) {
         match icon {
             Icon::Name(name) => image.set_icon_name(Some(name)),
+            Icon::ClipboardLink(id) => {
+                if let Some(texture) = self.favicons.borrow().get(id) {
+                    image.set_paintable(Some(texture));
+                } else if image.icon_name().as_deref() != Some("text-html") {
+                    image.set_icon_name(Some("text-html"));
+                }
+            }
             Icon::Path(path) => {
                 let mut icons = self.icons.borrow_mut();
                 if icons.len() >= ICON_CACHE_MAX && !icons.contains_key(path) {

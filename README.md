@@ -307,7 +307,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | Section | Holds |
 |---|---|
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
-| `[clipboard]` | whether it is recorded, and how much is kept |
+| `[clipboard]` | recording, retention, and link favicons |
 | `[footer]` | `time_format` for the clock and `date_format` for the calendar's selected date, in strftime-style codes. An empty format hides that value in the footer. |
 | `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
@@ -322,6 +322,11 @@ contents if a dimension is too small.
 `rn reload` applies every setting but these, which are read when the
 daemon starts (`rn quit`, then any `rn` command): `[clipboard]`, and
 `[files]` `dirs`, `exclude` and `rescan_minutes`.
+
+Set `favicons = true` under `[clipboard]` to show site icons beside visible
+web links. On a cache miss, rn sends the hostname to Google's favicon
+service and keeps the icon in `~/.cache/rn/favicons`. Restart the daemon
+to apply this setting.
 
 ### Theme
 

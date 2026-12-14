@@ -342,6 +342,109 @@ fn clipboard_history_records_copies_newest_first() {
     session.wait_titles("history for second", |t| t == ["second entry"]);
 }
 
+#[test]
+fn clipboard_favicons_follow_the_viewport_while_the_provider_is_slow() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fs::create_dir_all(session.path("config/rn")).unwrap();
+    fs::write(
+        session.path("config/rn/config.toml"),
+        "[clipboard]\nenabled = false\nfavicons = true\n[weather]\nenabled = false\n",
+    )
+    .unwrap();
+    fs::write(session.path("icon.png"), png(32, 32)).unwrap();
+    let curl = session.path("curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/bash
+printf '%s\n' "${!#}" >> "$RN_FAVICON_TEST/requests"
+for ((i=0; i<200; i++)); do
+    if [[ -f "$RN_FAVICON_TEST/release" ]]; then
+        exec cat "$RN_FAVICON_TEST/icon.png"
+    fi
+    sleep 0.025
+done
+exit 1
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(curl, fs::Permissions::from_mode(0o700)).unwrap();
+    session.set_env(
+        "PATH",
+        &format!(
+            "{}:{}",
+            session.dir.display(),
+            std::env::var("PATH").unwrap()
+        ),
+    );
+    let directory = session.dir.to_str().unwrap().to_owned();
+    session.set_env("RN_FAVICON_TEST", &directory);
+    let mut store = rn::clipboard::Store::open(&session.path("data/rn")).unwrap();
+    let limits = rn::clipboard::Limits {
+        max_entries: 100,
+        max_total: 1 << 20,
+    };
+    for (i, text) in [
+        "https://second.example.org/find-this?secret#fragment".into(),
+        "https://offscreen.example.org/unused".into(),
+    ]
+    .into_iter()
+    .chain((0..35).map(|i| format!("Text entry {i}")))
+    .chain([
+        "https://first.example.org/another-path".into(),
+        "https://FIRST.example.org:8443/private-path?secret#fragment".into(),
+    ])
+    .enumerate()
+    {
+        store
+            .insert("text/plain", text.as_bytes(), i as i64, limits)
+            .unwrap();
+    }
+    drop(store);
+
+    let requests = || fs::read_to_string(session.path("requests")).unwrap_or_default();
+    let wait = |condition: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "favicon requests: {}",
+                requests()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    session.rn(&["open", "clipboard"]);
+    wait(&|| requests().contains("domain=first.example.org&"));
+
+    session.rn(&["open", "clipboard", "find-this"]);
+    session.wait_titles("query while favicon fetch is blocked", |titles| {
+        titles == ["https://second.example.org/find-this?secret#fragment"]
+    });
+    assert!(!session.path("cache/rn/favicons/first.example.org").exists());
+
+    fs::write(session.path("release"), "").unwrap();
+    wait(&|| {
+        session
+            .path("cache/rn/favicons/second.example.org")
+            .exists()
+    });
+    session.rn(&["open", "clipboard"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        requests().lines().collect::<Vec<_>>(),
+        [
+            "https://www.google.com/s2/favicons?domain=first.example.org&sz=32",
+            "https://www.google.com/s2/favicons?domain=second.example.org&sz=32",
+        ]
+    );
+}
+
 fn png(w: u32, h: u32) -> Vec<u8> {
     let image = image::RgbImage::from_pixel(w, h, image::Rgb([200, 30, 30]));
     let mut out = std::io::Cursor::new(Vec::new());
