@@ -834,42 +834,41 @@ fn copy_with(program: &Path, mime: &str, bytes: &[u8]) -> Result<(), String> {
     // Feed it without blocking, from this thread, so a timeout always
     // returns; the child is reaped on every path.
     let stdin = child.stdin.take().expect("piped stdin");
-    // SAFETY: stdin owns the descriptor for the duration of fcntl.
-    unsafe {
-        let fd = std::os::fd::AsRawFd::as_raw_fd(&stdin);
-        libc::fcntl(
-            fd,
-            libc::F_SETFL,
-            libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
-        );
+    let fd = std::os::fd::AsRawFd::as_raw_fd(&stdin);
+    // SAFETY: stdin owns the descriptor while fcntl runs.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        // A blocking pipe could outlast the timeout, so do not feed one.
+        let error = std::io::Error::last_os_error();
+        drop(stdin);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("cannot prepare wl-copy's input: {error}"));
     }
     let mut stdin = Some(stdin);
     let (mut written, mut write_error) = (0, None);
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
     let status = loop {
-        let mut progress = false;
         if let Some(pipe) = stdin.as_mut() {
             match pipe.write(&bytes[written..]) {
-                Ok(n) => {
-                    written += n;
-                    progress = n > 0;
+                Ok(n) => written += n,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    wait_writable(fd, deadline)
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => progress = true,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) => write_error = Some(error),
             }
             if written == bytes.len() || write_error.is_some() {
                 // Closing it is the end of input wl-copy waits for.
                 stdin = None;
             }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                if !progress {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
+            Ok(None) if std::time::Instant::now() < deadline => {}
             result => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -888,6 +887,22 @@ fn copy_with(program: &Path, mime: &str, bytes: &[u8]) -> Result<(), String> {
         None if written < bytes.len() => Err("wl-copy exited before reading the copy".into()),
         None => Ok(()),
     }
+}
+
+/// Waits until the pipe `fd` takes more, its reader is gone, or `deadline`;
+/// at most 50 ms, so the caller still sees the child exit while another
+/// process keeps the pipe full.
+fn wait_writable(fd: std::os::fd::RawFd, deadline: std::time::Instant) {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    let timeout = left.min(std::time::Duration::from_millis(50)).as_millis() as i32;
+    let mut poll = libc::pollfd {
+        fd,
+        events: libc::POLLOUT,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd for the length given. An error, such as
+    // EINTR, only means the caller tries the write again sooner.
+    unsafe { libc::poll(&mut poll, 1, timeout) };
 }
 
 #[cfg(test)]
@@ -1113,6 +1128,24 @@ mod tests {
             Some("text/uri-list")
         );
         assert_eq!(choose_mime(&t(&["application/x-foo"])), None);
+    }
+
+    #[test]
+    fn a_large_copy_is_not_slowed_by_a_full_pipe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rn-copy-large-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("wl-copy");
+        std::fs::write(&helper, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(
+            copy_with(&helper, "text/plain", &vec![b'x'; 64 << 20]),
+            Ok(())
+        );
+        // A sleep per full pipe made this take seconds on one CPU.
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
