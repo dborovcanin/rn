@@ -1,19 +1,16 @@
 //! The clipboard view's right side: the selected entry whole (text, the
 //! files of a file copy, or the picture) above its details, as in vicinae.
 //! Pictures are decoded from the 1024 px thumbnail only while shown, and
-//! dropped when the selection moves or the window hides.
+//! dropped when the preview changes or the window hides.
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::clipboard::{self, Entry, Kind, Store};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 /// Text shown in the preview at most; the rest is cut.
 const TEXT_MAX: usize = 64 << 10;
-/// Skip decoding intermediate entries while a navigation key is held.
-const PREVIEW_DELAY: Duration = Duration::from_millis(40);
 
 enum Body {
     Image(Option<image::RgbaImage>),
@@ -32,7 +29,6 @@ pub struct Preview {
     picture: gtk::Picture,
     details: gtk::Grid,
     generation: Cell<u64>,
-    waiting: RefCell<Option<glib::SourceId>>,
     pending: RefCell<Option<(u64, Entry)>>,
     loading: Cell<bool>,
 }
@@ -78,7 +74,6 @@ impl Preview {
             picture,
             details,
             generation: Cell::new(0),
-            waiting: RefCell::default(),
             pending: RefCell::default(),
             loading: Cell::new(false),
         })
@@ -90,16 +85,8 @@ impl Preview {
             self.show(None);
             return;
         };
-        let generation = self.generation.get();
-        let weak = Rc::downgrade(self);
-        let source = glib::timeout_add_local_once(PREVIEW_DELAY, move || {
-            if let Some(this) = weak.upgrade() {
-                this.waiting.borrow_mut().take();
-                this.pending.replace(Some((generation, entry)));
-                this.load_pending();
-            }
-        });
-        self.waiting.replace(Some(source));
+        self.pending.replace(Some((self.generation.get(), entry)));
+        self.load_pending();
     }
 
     fn load_pending(self: &Rc<Self>) {
@@ -173,9 +160,6 @@ impl Preview {
 
     fn invalidate(&self) {
         self.generation.set(self.generation.get() + 1);
-        if let Some(source) = self.waiting.borrow_mut().take() {
-            source.remove();
-        }
         self.pending.borrow_mut().take();
     }
 

@@ -444,7 +444,7 @@ impl Launcher {
         let this = Rc::downgrade(self);
         self.rows.connect_selected(move |_| {
             if let Some(this) = this.upgrade() {
-                this.schedule_preview();
+                this.update_preview();
                 this.show_hints();
             }
         });
@@ -2476,7 +2476,7 @@ impl Launcher {
             .collect()
     }
 
-    fn schedule_preview(&self) {
+    fn update_preview(&self) {
         if self.kind() != Kind::Clipboard {
             return;
         }
