@@ -818,43 +818,76 @@ fn wl_paste(args: &[&str]) -> Result<Vec<u8>, String> {
 /// the background to serve it. The watcher then sees the copy and moves the
 /// entry to the top of the history.
 pub fn copy(mime: &str, bytes: &[u8]) -> Result<(), String> {
-    let mut child = Command::new("wl-copy")
+    copy_with(Path::new("wl-copy"), mime, bytes)
+}
+
+fn copy_with(program: &Path, mime: &str, bytes: &[u8]) -> Result<(), String> {
+    let mut child = Command::new(program)
         .args(["--type", mime])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot run wl-copy: {e}"))?;
-    // A stalled reader can fill the pipe before we even reach wait().
-    // Supervise the child while the writer feeds it, then reap on every path.
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    std::thread::scope(|scope| {
-        let writer = scope.spawn(move || stdin.write_all(bytes));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if std::time::Instant::now() < deadline => {
+    // A stalled reader can fill the pipe before we even reach wait(), and
+    // anything that inherited its read end can keep it open after a kill.
+    // Feed it without blocking, from this thread, so a timeout always
+    // returns; the child is reaped on every path.
+    let stdin = child.stdin.take().expect("piped stdin");
+    // SAFETY: stdin owns the descriptor for the duration of fcntl.
+    unsafe {
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&stdin);
+        libc::fcntl(
+            fd,
+            libc::F_SETFL,
+            libc::fcntl(fd, libc::F_GETFL) | libc::O_NONBLOCK,
+        );
+    }
+    let mut stdin = Some(stdin);
+    let (mut written, mut write_error) = (0, None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        let mut progress = false;
+        if let Some(pipe) = stdin.as_mut() {
+            match pipe.write(&bytes[written..]) {
+                Ok(n) => {
+                    written += n;
+                    progress = n > 0;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => progress = true,
+                Err(error) => write_error = Some(error),
+            }
+            if written == bytes.len() || write_error.is_some() {
+                // Closing it is the end of input wl-copy waits for.
+                stdin = None;
+            }
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                if !progress {
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-                result => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(match result {
-                        Err(error) => format!("cannot wait for wl-copy: {error}"),
-                        _ => "wl-copy timed out".into(),
-                    });
-                }
             }
-        };
-        if !status.success() {
-            return Err(format!("wl-copy exited with {status}"));
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Err(error) => format!("cannot wait for wl-copy: {error}"),
+                    _ => "wl-copy timed out".into(),
+                });
+            }
         }
-        writer
-            .join()
-            .map_err(|_| "clipboard writer failed")?
-            .map_err(|error| format!("cannot write to wl-copy: {error}"))
-    })
+    };
+    if !status.success() {
+        return Err(format!("wl-copy exited with {status}"));
+    }
+    match write_error {
+        Some(error) => Err(format!("cannot write to wl-copy: {error}")),
+        None if written < bytes.len() => Err("wl-copy exited before reading the copy".into()),
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -1080,6 +1113,22 @@ mod tests {
             Some("text/uri-list")
         );
         assert_eq!(choose_mime(&t(&["application/x-foo"])), None);
+    }
+
+    #[test]
+    fn a_copy_times_out_while_another_process_holds_the_pipe() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("rn-copy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let helper = dir.join("wl-copy");
+        // The background sleep keeps the pipe open after the helper is killed.
+        std::fs::write(&helper, "#!/bin/sh\nsleep 6 <&0 &\nexec sleep 6\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = std::time::Instant::now();
+        let result = copy_with(&helper, "text/plain", &vec![b'x'; 1 << 20]);
+        assert_eq!(result, Err("wl-copy timed out".into()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
