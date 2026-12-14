@@ -150,6 +150,7 @@ impl Theme {
         let (bw, radius, item) = (w.border_width, w.radius, w.radius_item);
         let hover = accent.alpha(0.10);
         let selected = accent.alpha(0.25);
+        let (thumb, thumb_hover, thumb_held) = (fg.alpha(0.20), fg.alpha(0.35), fg.alpha(0.50));
         format!(
             r#"
 window.rn {{ background: transparent; }}
@@ -158,6 +159,15 @@ window.rn {{ background: transparent; }}
   border: {bw}px solid {border}; border-radius: {radius}px; padding: 10px;
   font-family: "{family}"; font-size: {base};
 }}
+.frame scrollbar, .frame scrollbar trough {{
+  background: transparent; border: none; box-shadow: none;
+}}
+.frame scrollbar slider {{
+  background: {thumb}; border: none; border-radius: 999px;
+  min-width: 4px; min-height: 24px; margin: 2px;
+}}
+.frame scrollbar:hover slider {{ background: {thumb_hover}; min-width: 6px; }}
+.frame scrollbar slider:active {{ background: {thumb_held}; }}
 .bar entry, .bar entry > text {{
   background: transparent; border: none; box-shadow: none; outline: none;
   color: inherit;
