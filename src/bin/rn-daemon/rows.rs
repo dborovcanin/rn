@@ -6,6 +6,8 @@
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gio, pango};
+use rn::rank::Ranker;
+use rn::theme::Color;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -211,6 +213,9 @@ impl RowList {
                 continue;
             }
             set_text(&slot.title, &row.title);
+            if slot.title.attributes().is_some() {
+                slot.title.set_attributes(None);
+            }
             set_text(&slot.subtitle, &row.subtitle);
             slot.subtitle.set_visible(!row.subtitle.is_empty());
             slot.set_accessory(row);
@@ -234,6 +239,26 @@ impl RowList {
         if !keep {
             self.select(if count == 0 { None } else { Some(0) });
             self.scroller.vadjustment().set_value(0.0);
+        }
+    }
+
+    pub fn highlight_clipboard(&self, query: &str, color: Color, ranker: &mut Ranker) {
+        let channel = |shift| ((color.0 >> shift) & 0xffu32) as u16 * 257;
+        for (slot, row) in self.slots.borrow().iter().zip(self.rows.borrow().iter()) {
+            let ranges = ranker.match_ranges(&row.title, query);
+            if ranges.is_empty() {
+                slot.title.set_attributes(None);
+                continue;
+            }
+            let style = pango::AttrList::new();
+            for range in ranges {
+                let mut attr =
+                    pango::AttrColor::new_foreground(channel(16), channel(8), channel(0));
+                attr.set_start_index(range.start as u32);
+                attr.set_end_index(range.end as u32);
+                style.insert(attr);
+            }
+            slot.title.set_attributes(Some(&style));
         }
     }
 

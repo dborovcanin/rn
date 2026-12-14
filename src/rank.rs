@@ -8,6 +8,8 @@
 
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Something a view lists and a query can find.
 pub trait Item {
@@ -33,6 +35,45 @@ impl Default for Ranker {
 }
 
 impl Ranker {
+    /// UTF-8 byte ranges of the characters matched in the displayed text.
+    pub fn match_ranges(&mut self, text: &str, query: &str) -> Vec<Range<usize>> {
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let haystack = Utf32Str::new(text, &mut self.buf);
+        let mut indices = Vec::new();
+        if pattern
+            .indices(haystack, &mut self.matcher, &mut indices)
+            .is_none()
+            || indices.is_empty()
+        {
+            return Vec::new();
+        }
+        indices.sort_unstable();
+        let mut matches = indices.into_iter().peekable();
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for (i, (start, grapheme)) in text.grapheme_indices(true).enumerate() {
+            let end = start + grapheme.len();
+            // Nucleo indexes Unicode by grapheme and its ASCII variant by
+            // byte, including CRLF and strings with ASCII grapheme leaders.
+            let next = match haystack {
+                Utf32Str::Ascii(_) => end,
+                Utf32Str::Unicode(_) => i + 1,
+            };
+            if matches.next_if(|&j| (j as usize) < next).is_none() {
+                continue;
+            }
+            if let Some(last) = ranges.last_mut().filter(|last| last.end == start) {
+                last.end = end;
+            } else {
+                ranges.push(start..end);
+            }
+            while matches.next_if(|&j| (j as usize) < next).is_some() {}
+            if matches.peek().is_none() {
+                break;
+            }
+        }
+        ranges
+    }
+
     /// Indices into `items` of what `query` finds, best first, at most
     /// `limit`; ties keep the items' order. A blank query finds every item,
     /// in order.
@@ -204,6 +245,26 @@ mod tests {
         It("Foot", "Terminal"),
         It("Settings", "Firewall and more"),
     ];
+
+    #[test]
+    fn highlight_ranges_follow_fuzzy_matches_and_utf8_boundaries() {
+        let mut ranker = Ranker::default();
+        assert_eq!(
+            ranker.match_ranges("Filip@example.org", "fili"),
+            std::slice::from_ref(&(0..4))
+        );
+        assert_eq!(ranker.match_ranges("a\r\nbxc", "abc"), [0..1, 3..4, 5..6]);
+        assert_eq!(
+            ranker.match_ranges("👩‍💻 Cafe\u{301}", "cafe"),
+            std::slice::from_ref(&(12..18))
+        );
+        assert_eq!(
+            ranker.match_ranges("e\u{301}x", "x"),
+            std::slice::from_ref(&(3..4))
+        );
+        assert!(ranker.match_ranges("first line", "line nowhere").is_empty());
+        assert!(ranker.match_ranges("first line", " ").is_empty());
+    }
 
     #[test]
     fn blank_query_lists_everything_in_order() {

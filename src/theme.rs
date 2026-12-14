@@ -24,6 +24,8 @@ pub struct Colors {
     pub accent: Color,
     /// Text on the accent.
     pub accent_foreground: Color,
+    /// Matched characters in the clipboard list and preview.
+    pub clipboard_match: Color,
 }
 
 impl Default for Colors {
@@ -34,6 +36,7 @@ impl Default for Colors {
             border: Color(0x89b4fa),
             accent: Color(0x89b4fa),
             accent_foreground: Color(0x1e1e2e),
+            clipboard_match: Color(0xff6b6b),
         }
     }
 }
@@ -86,7 +89,7 @@ impl Default for Window {
 pub struct Color(pub u32);
 
 impl Color {
-    fn hex(self) -> String {
+    pub fn hex(self) -> String {
         format!("#{:06x}", self.0)
     }
 
@@ -118,6 +121,7 @@ impl Theme {
             border,
             accent,
             accent_foreground,
+            ..
         } = self.colors;
         let w = &self.window;
         let bg = background.alpha(w.opacity.clamp(0.0, 1.0));
@@ -331,11 +335,12 @@ mod tests {
     #[test]
     fn keys_given_replace_the_defaults() {
         let theme = parse(
-            "[colors]\nbackground = \"#2E3440\"\n[font]\nsize = 14\n\
+            "[colors]\nbackground = \"#2E3440\"\nclipboard_match = \"#FF0022\"\n[font]\nsize = 14\n\
              [window]\nopacity = 0.9\nicon_theme = \"Papirus-Light\"\n",
         )
         .unwrap();
         assert_eq!(theme.colors.background, Color(0x2e3440));
+        assert_eq!(theme.colors.clipboard_match, Color(0xff0022));
         assert_eq!(theme.colors.foreground, Colors::default().foreground);
         assert_eq!(theme.font.size, 14.0);
         assert_eq!(theme.window.icon_theme, "Papirus-Light");

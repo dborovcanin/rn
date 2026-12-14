@@ -335,6 +335,7 @@ foreground = "#cdd6f4"
 border = "#89b4fa"         # the frame
 accent = "#89b4fa"         # the view's chip and the selected row
 accent_foreground = "#1e1e2e"
+clipboard_match = "#ff6b6b" # matching text in the clipboard list and preview
 
 [font]
 family = "JetBrainsMonoNL NF"

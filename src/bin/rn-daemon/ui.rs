@@ -27,6 +27,7 @@ use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
+use rn::theme::Color;
 use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
@@ -76,12 +77,13 @@ fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
 }
 
 /// Loads `theme.toml` into `css` and sets its icon theme.
-fn apply_theme(css: &gtk::CssProvider) {
+fn apply_theme(css: &gtk::CssProvider) -> Color {
     let theme = rn::theme::load();
     if let Some(settings) = gtk::Settings::default() {
         settings.set_gtk_icon_theme_name(Some(&theme.window.icon_theme));
     }
     css.load_from_string(&theme.css());
+    theme.colors.clipboard_match
 }
 
 /// The clipboard history while its view is shown.
@@ -98,6 +100,7 @@ struct Menu {
 pub struct Launcher {
     window: gtk::Window,
     css: gtk::CssProvider,
+    clipboard_match: Cell<Color>,
     entry: gtk::Entry,
     chip: gtk::Label,
     bar: gtk::Box,
@@ -155,7 +158,7 @@ pub struct Launcher {
     calc_running: Cell<bool>,
     calc_pending: RefCell<Option<(u64, String)>>,
     apps: Vec<App>,
-    ranker: RefCell<Ranker>,
+    ranker: Rc<RefCell<Ranker>>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
     scripts: RefCell<Scripts>,
@@ -224,7 +227,7 @@ impl Launcher {
     pub fn new() -> Rc<Self> {
         let display = gdk::Display::default().expect("GTK is initialised");
         let css = gtk::CssProvider::new();
-        apply_theme(&css);
+        let clipboard_match = apply_theme(&css);
         // Above the user's own ~/.config/gtk-4.0/gtk.css, which colours every
         // list and scrolled window and would square off the frame's insides.
         gtk::style_context_add_provider_for_display(
@@ -273,7 +276,8 @@ impl Launcher {
         bar.append(&folder_pill);
 
         let rows = RowList::new();
-        let preview = Preview::new();
+        let ranker = Rc::new(RefCell::new(Ranker::default()));
+        let preview = Preview::new(ranker.clone(), clipboard_match);
         preview.root.set_visible(false);
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.add_css_class("body");
@@ -315,6 +319,7 @@ impl Launcher {
         let launcher = Rc::new_cyclic(|me| Self {
             window,
             css,
+            clipboard_match: Cell::new(clipboard_match),
             entry,
             chip,
             bar,
@@ -355,7 +360,7 @@ impl Launcher {
             calc_running: Cell::new(false),
             calc_pending: RefCell::default(),
             apps: apps::load(),
-            ranker: RefCell::default(),
+            ranker,
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
             files,
             scripts: RefCell::default(),
@@ -536,7 +541,13 @@ impl Launcher {
 
     /// Reads the theme and config again: `rn reload`.
     pub fn reload(&self) {
-        apply_theme(&self.css);
+        let color = apply_theme(&self.css);
+        if self.clipboard_match.replace(color) != color {
+            self.preview.set_match_color(color);
+            if self.kind() == Kind::Clipboard {
+                self.highlight_clipboard(&self.entry.text());
+            }
+        }
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
@@ -2203,6 +2214,7 @@ impl Launcher {
             Kind::Clipboard => {
                 self.files.cancel(generation);
                 self.rows.set(self.clip_rows(&text), false);
+                self.highlight_clipboard(&text);
                 self.show_clip_status();
             }
             Kind::Calc => {
@@ -2571,6 +2583,16 @@ impl Launcher {
             .collect()
     }
 
+    fn highlight_clipboard(&self, query: &str) {
+        if !query.trim().is_empty() {
+            self.rows.highlight_clipboard(
+                query,
+                self.clipboard_match.get(),
+                &mut self.ranker.borrow_mut(),
+            );
+        }
+    }
+
     fn update_preview(&self) {
         if self.kind() != Kind::Clipboard {
             return;
@@ -2583,7 +2605,7 @@ impl Launcher {
                 .and_then(|clip| clip.entries.iter().find(|entry| entry.id == id).cloned()),
             _ => None,
         };
-        self.preview.request(entry);
+        self.preview.request(entry, &self.entry.text());
     }
 
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {

@@ -6,6 +6,8 @@
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::clipboard::{self, Entry, Kind, Store};
+use rn::rank::Ranker;
+use rn::theme::Color;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -26,15 +28,17 @@ pub struct Preview {
     pub root: gtk::Box,
     stack: gtk::Stack,
     text: gtk::TextView,
+    match_tag: gtk::TextTag,
+    ranker: Rc<RefCell<Ranker>>,
     picture: gtk::Picture,
     details: gtk::Grid,
     generation: Cell<u64>,
-    pending: RefCell<Option<(u64, Entry)>>,
+    pending: RefCell<Option<(u64, Entry, String)>>,
     loading: Cell<bool>,
 }
 
 impl Preview {
-    pub fn new() -> Rc<Self> {
+    pub fn new(ranker: Rc<RefCell<Ranker>>, match_color: Color) -> Rc<Self> {
         let text = gtk::TextView::builder()
             .editable(false)
             .cursor_visible(false)
@@ -42,6 +46,10 @@ impl Preview {
             .wrap_mode(gtk::WrapMode::WordChar)
             .build();
         text.add_css_class("preview-text");
+        let match_tag = gtk::TextTag::builder()
+            .foreground(match_color.hex())
+            .build();
+        text.buffer().tag_table().add(&match_tag);
         let text_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&text)
@@ -71,6 +79,8 @@ impl Preview {
             root,
             stack,
             text,
+            match_tag,
+            ranker,
             picture,
             details,
             generation: Cell::new(0),
@@ -79,13 +89,18 @@ impl Preview {
         })
     }
 
-    pub fn request(self: &Rc<Self>, entry: Option<Entry>) {
+    pub fn set_match_color(&self, color: Color) {
+        self.match_tag.set_foreground(Some(&color.hex()));
+    }
+
+    pub fn request(self: &Rc<Self>, entry: Option<Entry>, query: &str) {
         self.invalidate();
         let Some(entry) = entry else {
-            self.show(None);
+            self.show(None, "");
             return;
         };
-        self.pending.replace(Some((self.generation.get(), entry)));
+        self.pending
+            .replace(Some((self.generation.get(), entry, query.to_owned())));
         self.load_pending();
     }
 
@@ -93,7 +108,7 @@ impl Preview {
         if self.loading.get() {
             return;
         }
-        let Some((generation, entry)) = self.pending.borrow_mut().take() else {
+        let Some((generation, entry, query)) = self.pending.borrow_mut().take() else {
             return;
         };
         self.loading.set(true);
@@ -106,14 +121,14 @@ impl Preview {
             if let Some(this) = weak.upgrade() {
                 this.loading.set(false);
                 if this.generation.get() == generation {
-                    this.show(content);
+                    this.show(content, &query);
                 }
                 this.load_pending();
             }
         });
     }
 
-    fn show(&self, content: Option<Content>) {
+    fn show(&self, content: Option<Content>, query: &str) {
         self.clear_widgets();
         let Some(Content { body, details }) = content else {
             self.stack.set_visible_child_name("empty");
@@ -136,7 +151,17 @@ impl Preview {
                 self.stack.set_visible_child_name("image");
             }
             Body::Text(text) => {
-                self.text.buffer().set_text(&text);
+                let buffer = self.text.buffer();
+                buffer.set_text(&text);
+                let mut end = buffer.start_iter();
+                let mut byte = 0;
+                for range in self.ranker.borrow_mut().match_ranges(&text, query) {
+                    end.forward_chars(text[byte..range.start].chars().count() as i32);
+                    let start = end;
+                    end.forward_chars(text[range.clone()].chars().count() as i32);
+                    buffer.apply_tag(&self.match_tag, &start, &end);
+                    byte = range.end;
+                }
                 self.stack.set_visible_child_name("text");
             }
         }
@@ -155,7 +180,7 @@ impl Preview {
     /// Drops the shown content: the picture's texture and the text.
     pub fn clear(&self) {
         self.invalidate();
-        self.show(None);
+        self.show(None, "");
     }
 
     fn invalidate(&self) {
