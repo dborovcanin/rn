@@ -47,8 +47,10 @@ Usable day to day:
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
 - **Calendar**: `cal:` opens an offline month grid. Enter `YYYY-MM` or
-  `YYYY-MM-DD` to jump to a month or day. Click a date to select it or use
-  the arrow keys with the field empty. Page Up and Page Down change the
+  `YYYY-MM-DD` to jump to a month or day. Relative inputs include
+  `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. Hours
+  and minutes select the local date at that elapsed time. Click a date to
+  select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, and Enter copies the selected ISO date.
   Click the month heading or press Ctrl+Home to return to today.
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the

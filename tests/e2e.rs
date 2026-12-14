@@ -517,9 +517,9 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     );
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["type", "2023-02-29"]);
-    assert_eq!(status(), "Use YYYY-MM or YYYY-MM-DD");
+    assert_eq!(status(), "Try YYYY-MM-DD or in 3w");
     session.rn(&["press", "Return"]);
-    assert_eq!(status(), "Use YYYY-MM or YYYY-MM-DD");
+    assert_eq!(status(), "Try YYYY-MM-DD or in 3w");
     session.rn(&["type", "2024-02"]);
     assert_eq!(
         status(),
@@ -528,6 +528,10 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     std::fs::write(&config, format!("{window}\n[footer]\ndate_format = \"\"\n")).unwrap();
     session.rn(&["reload"]);
     assert_eq!(status(), "");
+    let result = session.rn(&["query", "calendar", "3 days ago"]).0;
+    let (_, expected_date) = result.trim_end().rsplit_once('\t').unwrap();
+    assert!(chrono::NaiveDate::parse_from_str(expected_date, "%F").is_ok());
+    session.rn(&["type", "3 days ago"]);
     session.rn(&["press", "Return"]);
     let clipboard = session
         .command("wl-paste")
@@ -535,7 +539,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
         .output()
         .unwrap();
     assert!(clipboard.status.success());
-    assert_eq!(clipboard.stdout, b"2024-02-01");
+    assert_eq!(clipboard.stdout, expected_date.as_bytes());
     assert!(session.rn(&["footer"]).0.trim().is_empty());
 }
 

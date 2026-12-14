@@ -538,7 +538,7 @@ impl Launcher {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
         if self.kind() == Kind::Calendar
-            && calendar::parse(&self.entry.text(), calendar::today()).is_some()
+            && calendar::parse(&self.entry.text(), chrono::Local::now()).is_some()
         {
             self.footer.set_date(self.calendar().date());
         }
@@ -1907,7 +1907,7 @@ impl Launcher {
         self.ask.set_visible(kind == Kind::Root);
         self.entry.set_placeholder_text(Some(match kind {
             Kind::Weather => "Another place",
-            Kind::Calendar => "YYYY-MM or YYYY-MM-DD",
+            Kind::Calendar => "YYYY-MM-DD or in 3w",
             _ => "Search",
         }));
         self.footer.set_status("");
@@ -2073,10 +2073,10 @@ impl Launcher {
             Kind::Calendar => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
-                if let Some(date) = calendar::parse(&text, calendar::today()) {
+                if let Some(date) = calendar::parse(&text, chrono::Local::now()) {
                     self.show_calendar_date(date, !text.trim().is_empty());
                 } else {
-                    self.footer.set_status("Use YYYY-MM or YYYY-MM-DD");
+                    self.footer.set_status("Try YYYY-MM-DD or in 3w");
                 }
             }
             Kind::Web => {
@@ -2686,7 +2686,7 @@ impl Launcher {
             gdk::Key::Up => CalendarMove::Days(-7),
             gdk::Key::Down => CalendarMove::Days(7),
             gdk::Key::Return | gdk::Key::KP_Enter => {
-                if calendar::parse(&self.entry.text(), calendar::today()).is_some() {
+                if calendar::parse(&self.entry.text(), chrono::Local::now()).is_some() {
                     let date = self.calendar().date().to_string();
                     if let Err(error) = clipboard::copy("text/plain;charset=utf-8", date.as_bytes())
                     {

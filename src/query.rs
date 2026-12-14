@@ -257,7 +257,7 @@ impl Search<'_> {
     }
 
     fn calendar(&mut self) {
-        if let Some(date) = calendar::parse(self.query, calendar::today()) {
+        if let Some(date) = calendar::parse(self.query, chrono::Local::now()) {
             let parts = [
                 date.format("%A, %B %-d, %Y").to_string(),
                 String::new(),

@@ -1,6 +1,6 @@
 //! Dates for the calendar view and its command-line query.
 
-use chrono::{Datelike, Days, Local, NaiveDate};
+use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, TimeDelta};
 
 /// Six weeks, Monday first, including the days beside the shown month.
 pub const GRID_DAYS: usize = 42;
@@ -15,11 +15,19 @@ pub fn supported(date: NaiveDate) -> bool {
 }
 
 /// An empty input opens today; a month input starts on its first day.
-pub fn parse(query: &str, today: NaiveDate) -> Option<NaiveDate> {
+/// Relative hours and minutes use elapsed time; longer units use local dates.
+pub fn parse(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
     let query = query.trim();
-    if query.is_empty() {
-        return Some(today);
-    }
+    let date = match query.to_ascii_lowercase().as_str() {
+        "" | "today" => Some(now.date_naive()),
+        "tomorrow" => now.date_naive().succ_opt(),
+        "yesterday" => now.date_naive().pred_opt(),
+        query => absolute(query).or_else(|| relative(query, now)),
+    }?;
+    supported(date).then_some(date)
+}
+
+fn absolute(query: &str) -> Option<NaiveDate> {
     let bytes = query.as_bytes();
     if !matches!(bytes.len(), 7 | 10)
         || !bytes.iter().enumerate().all(|(i, b)| match i {
@@ -36,7 +44,44 @@ pub fn parse(query: &str, today: NaiveDate) -> Option<NaiveDate> {
     } else {
         1
     };
-    NaiveDate::from_ymd_opt(year, month, day).filter(|date| supported(*date))
+    NaiveDate::from_ymd_opt(year, month, day)
+}
+
+fn relative(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
+    let (offset, direction) = if let Some(offset) = query.strip_prefix("in ") {
+        (offset.trim_start(), 1)
+    } else {
+        (query.strip_suffix(" ago")?.trim_end(), -1)
+    };
+    let unit_start = offset.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = offset.split_at(unit_start);
+    let amount = number.parse::<u32>().ok()?;
+    let signed = i64::from(amount) * direction;
+    let date = now.date_naive();
+    match unit.trim() {
+        "m" | "min" | "mins" | "minute" | "minutes" => Some(
+            now.checked_add_signed(TimeDelta::minutes(signed))?
+                .date_naive(),
+        ),
+        "h" | "hr" | "hrs" | "hour" | "hours" => Some(
+            now.checked_add_signed(TimeDelta::hours(signed))?
+                .date_naive(),
+        ),
+        "d" | "day" | "days" => date.checked_add_signed(TimeDelta::days(signed)),
+        "w" | "week" | "weeks" => date.checked_add_signed(TimeDelta::days(signed * 7)),
+        unit @ ("mo" | "month" | "months" | "y" | "yr" | "yrs" | "year" | "years") => {
+            let months = match unit {
+                "mo" | "month" | "months" => amount,
+                _ => amount.checked_mul(12)?,
+            };
+            if direction > 0 {
+                date.checked_add_months(Months::new(months))
+            } else {
+                date.checked_sub_months(Months::new(months))
+            }
+        }
+        _ => None,
+    }
 }
 
 pub fn grid(date: NaiveDate) -> [NaiveDate; GRID_DAYS] {
@@ -48,16 +93,44 @@ pub fn grid(date: NaiveDate) -> [NaiveDate; GRID_DAYS] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn calendar_queries_accept_iso_months_and_real_dates() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 14).unwrap();
-        assert_eq!(parse(" ", today), Some(today));
+        let now = Local.with_ymd_and_hms(2026, 12, 14, 20, 0, 0).unwrap();
+        assert_eq!(parse(" ", now), Some(now.date_naive()));
         for (query, date) in [("2024-02", "2024-02-01"), (" 2024-02-29 ", "2024-02-29")] {
-            assert_eq!(parse(query, today).unwrap().to_string(), date);
+            assert_eq!(parse(query, now).unwrap().to_string(), date);
         }
         for query in ["2023-02-29", "2024-02-00", "0000-01", "2024-2", "2024-0é"] {
-            assert_eq!(parse(query, today), None, "{query}");
+            assert_eq!(parse(query, now), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn relative_dates_cross_midnight_and_clamp_month_ends() {
+        let now = Local.with_ymd_and_hms(2024, 1, 31, 20, 0, 0).unwrap();
+        for (query, date) in [
+            ("in 3w", "2024-02-21"),
+            ("in 5d", "2024-02-05"),
+            ("in 10h", "2024-02-01"),
+            ("3 days ago", "2024-01-28"),
+            (" 25 HOURS ago ", "2024-01-30"),
+            ("in 1 month", "2024-02-29"),
+            ("1y ago", "2023-01-31"),
+            ("tomorrow", "2024-02-01"),
+            ("yesterday", "2024-01-30"),
+        ] {
+            assert_eq!(parse(query, now).unwrap().to_string(), date, "{query}");
+        }
+        for query in [
+            "in -3w",
+            "3 days",
+            "in 3d ago",
+            "in 4294967295 years",
+            "in 999999999999w",
+        ] {
+            assert_eq!(parse(query, now), None, "{query}");
         }
     }
 
