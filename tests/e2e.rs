@@ -517,13 +517,34 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     );
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["type", "2023-02-29"]);
-    assert_eq!(status(), "Try YYYY-MM-DD or in 3w");
+    assert_eq!(status(), "Enter a valid date or relative offset");
     session.rn(&["press", "Return"]);
-    assert_eq!(status(), "Try YYYY-MM-DD or in 3w");
+    assert_eq!(status(), "Enter a valid date or relative offset");
     session.rn(&["type", "2024-02"]);
     assert_eq!(
         status(),
         "Thursday, February 1, 2024 | 2024-02-01 | 2024-02-01 | 2024-02-01 | 2024-02-01"
+    );
+    std::fs::write(
+        &config,
+        format!("{window}\n[footer]\ndate_format = \"%d. %B %Y.\"\n"),
+    )
+    .unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["type", "29. February 2024."]);
+    assert_eq!(status(), "29. February 2024.");
+    assert!(
+        session
+            .rn(&["query", "calendar", "29. February 2024."])
+            .0
+            .trim_end()
+            .ends_with("\t2024-02-29")
+    );
+    let local_date = session.command("date").arg("+%d. %B %Y.").output().unwrap();
+    session.rn(&["press", "ctrl+Home"]);
+    assert_eq!(
+        status(),
+        String::from_utf8(local_date.stdout).unwrap().trim()
     );
     std::fs::write(&config, format!("{window}\n[footer]\ndate_format = \"\"\n")).unwrap();
     session.rn(&["reload"]);

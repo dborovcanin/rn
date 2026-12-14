@@ -537,10 +537,9 @@ impl Launcher {
     pub fn reload(&self) {
         apply_theme(&self.css);
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
-        if self.kind() == Kind::Calendar
-            && calendar::parse(&self.entry.text(), chrono::Local::now()).is_some()
-        {
-            self.footer.set_date(self.calendar().date());
+        if self.kind() == Kind::Calendar {
+            self.update_calendar_placeholder();
+            self.update_calendar_date_text(self.parse_calendar_date(&self.entry.text()).is_some());
         }
         self.set_engines(config.web);
         *self.terminal.borrow_mut() = config.files.terminal;
@@ -1907,7 +1906,6 @@ impl Launcher {
         self.ask.set_visible(kind == Kind::Root);
         self.entry.set_placeholder_text(Some(match kind {
             Kind::Weather => "Another place",
-            Kind::Calendar => "YYYY-MM-DD or in 3w",
             _ => "Search",
         }));
         self.footer.set_status("");
@@ -1922,6 +1920,7 @@ impl Launcher {
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         if kind == Kind::Calendar {
+            self.update_calendar_placeholder();
             self.calendar().root.set_visible(true);
         } else if let Some(calendar) = self.calendar.get() {
             calendar.root.set_visible(false);
@@ -1937,20 +1936,53 @@ impl Launcher {
                 }
             });
             calendar.fit_window(self.window_size.get());
+            calendar.show(calendar.date());
             self.body.append(&calendar.root);
             calendar
         })
     }
 
-    fn show_calendar_date(&self, date: chrono::NaiveDate, picked: bool) {
-        self.calendar().show(date, picked);
-        self.footer.set_date(date);
+    fn parse_calendar_date(&self, text: &str) -> Option<chrono::NaiveDate> {
+        calendar::parse(text, chrono::Local::now(), &self.footer.date_format())
+    }
+
+    fn update_calendar_placeholder(&self) {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid example date");
+        let sample = self.footer.format_date(date);
+        let sample = if self.parse_calendar_date(&sample) == Some(date) && !sample.is_empty() {
+            sample
+        } else {
+            date.to_string()
+        };
+        self.entry
+            .set_placeholder_text(Some(&format!("{sample} or in 3w")));
+    }
+
+    fn update_calendar_date_text(&self, valid: bool) {
+        let calendar = self.calendar();
+        let date = calendar.date();
+        let formatted = self.footer.format_date(date);
+        if formatted.is_empty() {
+            calendar.set_date_label(&date.to_string());
+        } else {
+            calendar.set_date_label(&formatted);
+        }
+        self.footer.set_status(if valid {
+            &formatted
+        } else {
+            "Enter a valid date or relative offset"
+        });
+    }
+
+    fn show_calendar_date(&self, date: chrono::NaiveDate) {
+        self.calendar().show(date);
+        self.update_calendar_date_text(true);
     }
 
     fn move_calendar(&self, direction: CalendarMove) {
         if let Some(date) = self.calendar().destination(direction) {
             self.set_query("");
-            self.show_calendar_date(date, !matches!(direction, CalendarMove::Today));
+            self.show_calendar_date(date);
         }
     }
 
@@ -2073,10 +2105,10 @@ impl Launcher {
             Kind::Calendar => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
-                if let Some(date) = calendar::parse(&text, chrono::Local::now()) {
-                    self.show_calendar_date(date, !text.trim().is_empty());
+                if let Some(date) = self.parse_calendar_date(&text) {
+                    self.show_calendar_date(date);
                 } else {
-                    self.footer.set_status("Try YYYY-MM-DD or in 3w");
+                    self.update_calendar_date_text(false);
                 }
             }
             Kind::Web => {
@@ -2686,7 +2718,7 @@ impl Launcher {
             gdk::Key::Up => CalendarMove::Days(-7),
             gdk::Key::Down => CalendarMove::Days(7),
             gdk::Key::Return | gdk::Key::KP_Enter => {
-                if calendar::parse(&self.entry.text(), chrono::Local::now()).is_some() {
+                if self.parse_calendar_date(&self.entry.text()).is_some() {
                     let date = self.calendar().date().to_string();
                     if let Err(error) = clipboard::copy("text/plain;charset=utf-8", date.as_bytes())
                     {

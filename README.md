@@ -46,13 +46,13 @@ Usable day to day:
   in root, ranked like any other; `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
-- **Calendar**: `cal:` opens an offline month grid. Enter `YYYY-MM` or
-  `YYYY-MM-DD` to jump to a month or day. Relative inputs include
+- **Calendar**: `cal:` opens an offline month grid. Enter a date in your
+  configured format, `YYYY-MM`, or `YYYY-MM-DD`. Relative inputs include
   `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. Hours
   and minutes select the local date at that elapsed time. Click a date to
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, and Enter copies the selected ISO date.
-  Click the month heading or press Ctrl+Home to return to today.
+  Click Today or press Ctrl+Home to return to today.
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the
   config has its own prefix (`gh:`, `aw:`, `rs:` by default).
 - **AI chat** through the AI command-line tools you have installed and
@@ -307,7 +307,7 @@ cp config.example.toml ~/.config/rn/config.toml
 |---|---|
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
 | `[clipboard]` | whether it is recorded, and how much is kept |
-| `[footer]` | `time_format` for the clock and `date_format` for the calendar's selected date, in strftime-style codes. An empty format hides that value. |
+| `[footer]` | `time_format` for the clock and `date_format` for the calendar's selected date, in strftime-style codes. An empty format hides that value in the footer. |
 | `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |

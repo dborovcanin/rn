@@ -20,6 +20,7 @@ pub struct Calendar {
     date: Cell<NaiveDate>,
     heading: gtk::Button,
     month: gtk::Label,
+    selected_date: gtk::Label,
     days: [gtk::Button; GRID_DAYS],
 }
 
@@ -37,6 +38,20 @@ impl Calendar {
             button.connect_clicked(move |_| navigate(movement));
             button
         };
+
+        let selected_date = gtk::Label::new(None);
+        selected_date.set_hexpand(true);
+        selected_date.set_xalign(0.0);
+        selected_date.set_single_line_mode(true);
+        selected_date.set_ellipsize(pango::EllipsizeMode::End);
+        selected_date.set_max_width_chars(1);
+        selected_date.add_css_class("calendar-selected-date");
+        let today = button("Today", "Go to today", Move::Today);
+        today.add_css_class("calendar-today-button");
+        let selection = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        selection.add_css_class("calendar-selection");
+        selection.append(&selected_date);
+        selection.append(&today);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         header.add_css_class("calendar-header");
@@ -88,6 +103,7 @@ impl Calendar {
         panel.set_halign(gtk::Align::Center);
         panel.set_valign(gtk::Align::Center);
         panel.add_css_class("calendar-panel");
+        panel.append(&selection);
         panel.append(&header);
         panel.append(&grid);
         let root = gtk::ScrolledWindow::builder()
@@ -95,15 +111,14 @@ impl Calendar {
             .hexpand(true)
             .child(&panel)
             .build();
-        let calendar = Self {
+        Self {
             root,
             date: Cell::new(calendar::today()),
             heading,
             month,
+            selected_date,
             days,
-        };
-        calendar.show(calendar.date(), false);
-        calendar
+        }
     }
 
     pub fn date(&self) -> NaiveDate {
@@ -111,10 +126,15 @@ impl Calendar {
     }
 
     pub fn fit_window(&self, (width, height): (i32, i32)) {
-        if width < 380 || height < 440 {
+        if width < 380 || height < 460 {
             self.root.add_css_class("calendar-compact");
         } else {
             self.root.remove_css_class("calendar-compact");
+        }
+        if width >= 610 && height >= 565 {
+            self.root.add_css_class("calendar-large");
+        } else {
+            self.root.remove_css_class("calendar-large");
         }
     }
 
@@ -132,7 +152,12 @@ impl Calendar {
         .filter(|date| calendar::supported(*date))
     }
 
-    pub fn show(&self, date: NaiveDate, picked: bool) {
+    pub fn set_date_label(&self, label: &str) {
+        self.selected_date.set_text(label);
+        self.selected_date.set_tooltip_text(Some(label));
+    }
+
+    pub fn show(&self, date: NaiveDate) {
         self.date.set(date);
         let month = date.format("%B %Y").to_string();
         self.month.set_text(&month);
@@ -150,7 +175,7 @@ impl Calendar {
             for (class, enabled) in [
                 ("other-month", day.month() != date.month()),
                 ("today", day == today),
-                ("selected", picked && day == date),
+                ("selected", day == date),
             ] {
                 if enabled {
                     cell.add_css_class(class);

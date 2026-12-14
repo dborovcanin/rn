@@ -4,7 +4,7 @@
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, glib, pango};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -98,10 +98,14 @@ impl Footer {
         }
     }
 
-    pub fn set_date(&self, date: chrono::NaiveDate) {
+    pub fn date_format(&self) -> Ref<'_, str> {
+        Ref::map(self.date_format.borrow(), String::as_str)
+    }
+
+    pub fn format_date(&self, date: chrono::NaiveDate) -> String {
         use chrono::Datelike;
 
-        let text = glib::DateTime::from_utc(
+        glib::DateTime::from_utc(
             date.year(),
             date.month() as i32,
             date.day() as i32,
@@ -109,9 +113,8 @@ impl Footer {
             0,
             0.0,
         )
-        .map(|date| format_time(&date, &self.date_format.borrow()))
-        .unwrap_or_default();
-        self.set_status(&text);
+        .map(|date| format_time(&date, &self.date_format()))
+        .unwrap_or_default()
     }
 
     /// Shows the time and keeps it current until `stop_clock`.

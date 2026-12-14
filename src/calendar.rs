@@ -16,13 +16,15 @@ pub fn supported(date: NaiveDate) -> bool {
 
 /// An empty input opens today; a month input starts on its first day.
 /// Relative hours and minutes use elapsed time; longer units use local dates.
-pub fn parse(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
+pub fn parse(query: &str, now: DateTime<Local>, format: &str) -> Option<NaiveDate> {
     let query = query.trim();
     let date = match query.to_ascii_lowercase().as_str() {
         "" | "today" => Some(now.date_naive()),
         "tomorrow" => now.date_naive().succ_opt(),
         "yesterday" => now.date_naive().pred_opt(),
-        query => absolute(query).or_else(|| relative(query, now)),
+        lower => absolute(query)
+            .or_else(|| NaiveDate::parse_from_str(query, format.trim()).ok())
+            .or_else(|| relative(lower, now)),
     }?;
     supported(date).then_some(date)
 }
@@ -98,13 +100,20 @@ mod tests {
     #[test]
     fn calendar_queries_accept_iso_months_and_real_dates() {
         let now = Local.with_ymd_and_hms(2026, 12, 14, 20, 0, 0).unwrap();
-        assert_eq!(parse(" ", now), Some(now.date_naive()));
+        assert_eq!(parse(" ", now, ""), Some(now.date_naive()));
         for (query, date) in [("2024-02", "2024-02-01"), (" 2024-02-29 ", "2024-02-29")] {
-            assert_eq!(parse(query, now).unwrap().to_string(), date);
+            assert_eq!(parse(query, now, "").unwrap().to_string(), date);
         }
         for query in ["2023-02-29", "2024-02-00", "0000-01", "2024-2", "2024-0é"] {
-            assert_eq!(parse(query, now), None, "{query}");
+            assert_eq!(parse(query, now, ""), None, "{query}");
         }
+        assert_eq!(
+            parse("29. February 2024.", now, "%d. %B %Y.")
+                .unwrap()
+                .to_string(),
+            "2024-02-29"
+        );
+        assert_eq!(parse("29. February 2023.", now, "%d. %B %Y."), None);
     }
 
     #[test]
@@ -121,7 +130,7 @@ mod tests {
             ("tomorrow", "2024-02-01"),
             ("yesterday", "2024-01-30"),
         ] {
-            assert_eq!(parse(query, now).unwrap().to_string(), date, "{query}");
+            assert_eq!(parse(query, now, "").unwrap().to_string(), date, "{query}");
         }
         for query in [
             "in -3w",
@@ -130,7 +139,7 @@ mod tests {
             "in 4294967295 years",
             "in 999999999999w",
         ] {
-            assert_eq!(parse(query, now), None, "{query}");
+            assert_eq!(parse(query, now, ""), None, "{query}");
         }
     }
 
