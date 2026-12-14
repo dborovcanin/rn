@@ -6,6 +6,7 @@
 use crate::background::{Background, ClipState};
 use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
+use crate::copy::{Completion, Copies, CopyRequest};
 use crate::daemon;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
@@ -213,6 +214,8 @@ pub struct Launcher {
     listed: Cell<Kind>,
     me: std::rc::Weak<Self>,
     clip: RefCell<Option<ClipHistory>>,
+    copies: Copies,
+    copy_done: RefCell<Option<async_channel::Receiver<Completion>>>,
     favicons_enabled: bool,
     favicons: RefCell<Option<Favicons>>,
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
@@ -395,6 +398,8 @@ impl Launcher {
             listed: Cell::new(Kind::Root),
             me: me.clone(),
             clip: RefCell::new(None),
+            copies: Copies::new(),
+            copy_done: RefCell::default(),
             favicons_enabled: config.clipboard.favicons,
             favicons: RefCell::default(),
             favicon_wait: RefCell::default(),
@@ -2776,10 +2781,7 @@ impl Launcher {
             {
                 return glib::Propagation::Proceed;
             }
-            if let Err(error) = clipboard::copy("text/plain;charset=utf-8", path.as_bytes()) {
-                eprintln!("rn: {error}");
-            }
-            self.hide();
+            self.copy_and_hide(CopyRequest::Text(path));
         } else if clipboard && ctrl && shift && (key == gdk::Key::P || key == gdk::Key::p) {
             let reply = self.clip(ClipOp::Toggle);
             if let Some(error) = reply.strip_prefix("error: ") {
@@ -2824,11 +2826,7 @@ impl Launcher {
             gdk::Key::Return | gdk::Key::KP_Enter => {
                 if self.parse_calendar_date(&self.entry.text()).is_some() {
                     let date = self.calendar().date().to_string();
-                    if let Err(error) = clipboard::copy("text/plain;charset=utf-8", date.as_bytes())
-                    {
-                        eprintln!("rn: {error}");
-                    }
-                    self.hide();
+                    self.copy_and_hide(CopyRequest::Text(date));
                 }
                 return true;
             }
@@ -2923,10 +2921,7 @@ impl Launcher {
             }
             Action::Copy { main, alt } => {
                 let text = if second { alt } else { main };
-                if let Err(error) = clipboard::copy("text/plain;charset=utf-8", text.as_bytes()) {
-                    eprintln!("rn: {error}");
-                }
-                self.hide();
+                self.copy_and_hide(CopyRequest::Text(text));
             }
             Action::Script(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
@@ -2965,29 +2960,19 @@ impl Launcher {
                 self.entry.set_position(-1);
             }
             Action::Nothing => {}
-            Action::Clip(id) => {
-                let content = self
-                    .clip
-                    .borrow()
-                    .as_ref()
-                    .and_then(|history| history.content(id));
-                if let Some((entry, bytes)) = content
-                    && let Err(error) = clipboard::copy(&entry.mime, &bytes)
-                {
-                    eprintln!("rn: {error}");
-                }
-                self.hide();
-            }
+            Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
+    }
+
+    fn copy_and_hide(self: &Rc<Self>, request: CopyRequest) {
+        self.copy_done.replace(Some(self.copies.submit(request)));
+        self.hide();
     }
 
     /// Return in a script's view: copies its output.
     fn copy_output(self: &Rc<Self>) {
         let text = self.output.text();
-        if let Err(error) = clipboard::copy("text/plain;charset=utf-8", text.as_bytes()) {
-            eprintln!("rn: {error}");
-        }
-        self.hide();
+        self.copy_and_hide(CopyRequest::Text(text));
     }
 
     /// Changes the selected clipboard entry through a writable store, then
@@ -3114,7 +3099,7 @@ impl Launcher {
 
     /// `rn press <key>`: the key as if pressed in the window; `ctrl+n` and
     /// `shift+Tab` hold a modifier.
-    pub fn press(self: &Rc<Self>, name: &str) -> String {
+    pub async fn press(self: &Rc<Self>, name: &str) -> String {
         if !self.window.is_visible() {
             return "error: the window is hidden".into();
         }
@@ -3131,8 +3116,18 @@ impl Launcher {
         let Some(key) = gdk::Key::from_name(key_name) else {
             return format!("error: no key {name}");
         };
+        // A CLI caller can paste immediately after this reply. Only wait
+        // for a copy started by this key, leaving GTK free to dispatch.
+        self.copy_done.take();
         if self.key(key, state) == glib::Propagation::Proceed {
             return format!("error: {name} does nothing here");
+        }
+        if let Some(done) = self.copy_done.take() {
+            match done.recv().await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => return format!("error: {error}"),
+                Err(_) => return "error: clipboard worker stopped".into(),
+            }
         }
         String::new()
     }

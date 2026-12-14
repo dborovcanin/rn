@@ -823,11 +823,36 @@ pub fn copy(mime: &str, bytes: &[u8]) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("cannot run wl-copy: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(bytes).map_err(|e| e.to_string())?;
-    }
-    child.wait().map_err(|e| e.to_string())?;
-    Ok(())
+    // A stalled reader can fill the pipe before we even reach wait().
+    // Supervise the child while the writer feeds it, then reap on every path.
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || stdin.write_all(bytes));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(match result {
+                        Err(error) => format!("cannot wait for wl-copy: {error}"),
+                        _ => "wl-copy timed out".into(),
+                    });
+                }
+            }
+        };
+        if !status.success() {
+            return Err(format!("wl-copy exited with {status}"));
+        }
+        writer
+            .join()
+            .map_err(|_| "clipboard writer failed")?
+            .map_err(|error| format!("cannot write to wl-copy: {error}"))
+    })
 }
 
 #[cfg(test)]

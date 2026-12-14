@@ -203,7 +203,7 @@ async fn serve(
         Ok(Request::Rows) => serde_json::to_string(&launcher.rows()).unwrap_or_default(),
         #[cfg(any(debug_assertions, feature = "diagnostics"))]
         Ok(Request::Footer) => launcher.footer().join("\t"),
-        Ok(Request::Press { key }) => launcher.press(&key),
+        Ok(Request::Press { key }) => launcher.press(&key).await,
         Ok(Request::Type { text }) => launcher.type_text(&text),
         Ok(Request::Quit) => {
             launcher.release_chat();

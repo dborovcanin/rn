@@ -5,6 +5,7 @@
 mod background;
 mod calendar;
 mod chat;
+mod copy;
 mod daemon;
 mod favicons;
 mod footer;

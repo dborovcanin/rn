@@ -1842,3 +1842,69 @@ fn the_default_backend_answers_and_others_wait_in_the_picker() {
     let codex = std::fs::read_to_string(&codex).unwrap();
     assert!(!codex.contains("turn/start"), "{codex}");
 }
+
+#[test]
+fn stalled_clipboard_transfer_leaves_the_daemon_responsive() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Instant;
+
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    let helper = session.path("wl-copy");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+if [ ! -f "$HOME/started" ]; then
+    touch "$HOME/started"
+    exec sleep 20
+fi
+cat > "$HOME/copied"
+exit 7
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(helper, fs::Permissions::from_mode(0o700)).unwrap();
+    session.set_env(
+        "PATH",
+        &format!(
+            "{}:{}",
+            session.dir.display(),
+            std::env::var("PATH").unwrap()
+        ),
+    );
+    let mut store = rn::clipboard::Store::open(&session.path("data/rn")).unwrap();
+    let limits = rn::clipboard::Limits {
+        max_entries: 0,
+        max_total: 0,
+    };
+    store
+        .insert("text/plain", &vec![b'x'; 1 << 20], 1, limits)
+        .unwrap();
+    session.rn(&["open", "clipboard"]);
+    session.wait_titles("clipboard payload", |titles| titles.len() == 1);
+    let first = session
+        .command(common::RN)
+        .args(["press", "Return"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.path("home/started").exists() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (reply, elapsed) = session.rn(&["mem"]);
+    assert!(
+        reply.starts_with("pss ") && elapsed < Duration::from_secs(1),
+        "{reply} {elapsed:?}"
+    );
+    let result = first.wait_with_output().unwrap();
+    assert!(String::from_utf8_lossy(&result.stderr).contains("timed out"));
+    session.rn(&["open", "calc", "6*7"]);
+    session.wait_titles("calculator", |titles| !titles.is_empty());
+    let (reply, _) = session.rn(&["press", "Return"]);
+    assert!(reply.contains("wl-copy exited"), "{reply}");
+    assert_eq!(fs::read(session.path("home/copied")).unwrap(), b"42");
+}
