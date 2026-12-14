@@ -1155,6 +1155,64 @@ fn dmenu_prints_the_pick_or_what_was_typed() {
 }
 
 #[test]
+fn built_in_commands_and_live_scripts_share_root_ranking() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = session.path("config/rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[window]\ncompact = false\n[weather]\nplaces = []\n",
+    )
+    .unwrap();
+    add_script(&session, "other-calendar", "#!/bin/sh\n# @title Calendar\n");
+    add_script(
+        &session,
+        "text",
+        "#!/bin/sh\n# @title Search text\n# @mode live\n# @prefix t\nprintf 'Matching text\\n'\n",
+    );
+
+    let first_calendar = || {
+        session
+            .rows()
+            .into_iter()
+            .find(|row| row[0] == "Calendar")
+            .unwrap()[2]
+            .trim_start_matches('*')
+            .to_string()
+    };
+    session.rn(&["open", "root", "clndr"]);
+    session.wait_titles("fuzzy calendars", |titles| {
+        titles.iter().filter(|title| *title == "Calendar").count() == 2
+    });
+    assert_eq!(first_calendar(), "Script");
+    session.rn(&["type", "cal: 2024-02-29"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !session.rn(&["footer"]).0.contains("Thu, Feb 29, 2024") {
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.rn(&["open", "root", "clndr"]);
+    session.wait_titles("used calendar", |titles| {
+        titles.iter().filter(|title| *title == "Calendar").count() == 2
+    });
+    assert_eq!(first_calendar(), "cal:");
+
+    session.rn(&["type", "w:"]);
+    session.wait_titles("weather view", |titles| titles == ["Weather"]);
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "t: needle"]);
+    session.wait_titles("text view", |titles| titles == ["Matching text"]);
+    session.rn(&["open", "root", ""]);
+    session.wait_titles("recent commands", |titles| {
+        ["Calendar", "Weather", "Search text"]
+            .iter()
+            .all(|command| titles.iter().take(3).any(|title| title == command))
+    });
+}
+
+#[test]
 fn root_lists_what_is_used_most_before_typing_unless_compact() {
     let Some(session) = Session::try_start() else {
         return;

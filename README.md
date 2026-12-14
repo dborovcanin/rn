@@ -43,7 +43,8 @@ Usable day to day:
   anything.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
   name or coordinates: the first, home, by the clock and as a Weather row
-  in root, ranked like any other; `w:` for the next hours and days, every
+  in root, ranked alongside Calendar and scripts by match and use. Open
+  `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
 - **Calendar**: `cal:` opens an offline month grid. Enter a date in your

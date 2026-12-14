@@ -29,6 +29,7 @@ use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -41,7 +42,7 @@ const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
 const ROOT_FILES: usize = 10;
-const ROOT_SCRIPTS: usize = 10;
+const ROOT_COMMANDS: usize = 10;
 const FILES_LIMIT: usize = 100;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
@@ -1252,9 +1253,11 @@ impl Launcher {
     /// when none are given, and counts the use. `query` is what was typed
     /// in its view, if anything.
     fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>, query: &str) {
-        self.frecency
-            .borrow_mut()
-            .record(&script.key(), clipboard::now());
+        if matches!(script.mode, Mode::Silent | Mode::Output) {
+            self.frecency
+                .borrow_mut()
+                .record(&script.key(), clipboard::now());
+        }
         let input = self.input(script, args, query);
         match script.mode {
             Mode::Output => self.show_output(script.clone(), input),
@@ -1276,6 +1279,11 @@ impl Launcher {
         query: &str,
         folder_scope: Option<(usize, String)>,
     ) {
+        if matches!(script.mode, Mode::List | Mode::Live) {
+            self.frecency
+                .borrow_mut()
+                .record(&script.key(), clipboard::now());
+        }
         self.enter_script_view(&script, query, folder_scope);
         if script.mode == Mode::List {
             let input = self.input(&script, Vec::new(), "");
@@ -1802,6 +1810,7 @@ impl Launcher {
 
     /// Shows `view` with `query` typed.
     pub fn open(self: &Rc<Self>, view: usize, query: &str) {
+        self.record_view_use(view);
         let shown = self.window.is_visible();
         if !shown {
             self.files.reload_if_changed();
@@ -1927,6 +1936,17 @@ impl Launcher {
         }
     }
 
+    fn record_view_use(&self, view: usize) {
+        let command = match VIEWS[view].kind {
+            Kind::Weather if self.weather.borrow().enabled => RootCommand::Weather,
+            Kind::Calendar => RootCommand::Calendar,
+            _ => return,
+        };
+        self.frecency
+            .borrow_mut()
+            .record(&command.key(), clipboard::now());
+    }
+
     fn calendar(&self) -> &Calendar {
         self.calendar.get_or_init(|| {
             let me = self.me.clone();
@@ -2018,6 +2038,7 @@ impl Launcher {
             // Not from inside the field's own signal.
             let (this, rest) = (self.clone(), rest.to_string());
             glib::idle_add_local_once(move || {
+                this.record_view_use(view);
                 this.set_view(view);
                 this.set_query(&rest);
                 this.entry.set_position(-1);
@@ -2126,46 +2147,18 @@ impl Launcher {
                 self.rows.set(rows, false);
             }
             Kind::Root => {
-                // Calculator; apps, then scripts, whose names match; files;
+                // Calculator; apps and commands whose names match; files;
                 // the rest.
                 let mut rows = self.start_calculation(&text, false, generation);
-                // Some(true) when its name matches, Some(false) when only
-                // its words do: with the apps and scripts matched alike.
-                let weather = {
-                    let mut ranker = self.ranker.borrow_mut();
-                    let found = ranker.rank(&[Weather], &text, 1);
-                    ranker
-                        .name_matches(&[Weather], &text, &found)
-                        .first()
-                        .copied()
-                };
                 let (apps, by_name) = self.root_app_rows(&text);
-                let (scripts, scripts_by_name) = self.root_script_rows(&text);
+                let (commands, commands_by_name) = self.root_command_rows(&text);
                 let mut apps = apps.into_iter();
-                let mut scripts = scripts.into_iter();
+                let mut commands = commands.into_iter();
                 rows.extend(apps.by_ref().take(by_name.min(ROOT_APPS_FIRST)));
-                rows.extend(scripts.by_ref().take(scripts_by_name));
-                if weather == Some(true) {
-                    rows.extend(self.weather_row());
-                }
-                if !text.trim().is_empty()
-                    && "calendar".starts_with(&text.trim().to_ascii_lowercase())
-                {
-                    rows.push(Row {
-                        title: "Calendar".into(),
-                        subtitle: calendar::today().format("%A, %B %-d, %Y").to_string(),
-                        icon: Icon::Name(calendar::ICON.into()),
-                        accessory: "cal:".into(),
-                        action: Action::OpenView(views::index("calendar").expect("calendar view")),
-                        card: None,
-                    });
-                }
+                rows.extend(commands.by_ref().take(commands_by_name));
                 self.root_split.set(rows.len());
                 rows.extend(apps);
-                rows.extend(scripts);
-                if weather == Some(false) {
-                    rows.extend(self.weather_row());
-                }
+                rows.extend(commands);
                 *self.root_apps.borrow_mut() = rows;
                 // Typing in a shown list: one change a key, apps and files
                 // together, instead of the files dropping out and back in.
@@ -2330,10 +2323,9 @@ impl Launcher {
     /// Root before anything is typed, when not compact: the apps and
     /// scripts used most, then apps by name to fill the rows.
     fn top_rows(&self) -> Vec<Row> {
-        enum Top {
+        enum Top<'a> {
             App(usize),
-            Script(usize),
-            Weather,
+            Command(RootCommand<'a>),
         }
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
@@ -2344,30 +2336,18 @@ impl Launcher {
             .iter()
             .enumerate()
             .map(|(i, app)| (boost(&app.key()), Top::App(i)));
-        let used_scripts = scripts
-            .list
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.root)
-            .map(|(i, s)| (boost(&s.key()), Top::Script(i)))
+        let commands = self
+            .root_commands(&scripts)
+            .map(|command| (boost(&command.key()), Top::Command(command)))
             .filter(|(b, _)| *b > 0.0);
-        let weather = self
-            .weather_row()
-            .filter(|_| self.forecast.borrow().is_some() && self.weather_home_set());
-        let used_weather = weather
-            .as_ref()
-            .map(|_| (boost(WEATHER_KEY), Top::Weather))
-            .filter(|(b, _)| *b > 0.0);
-        let mut top: Vec<(f64, Top)> = apps.chain(used_scripts).chain(used_weather).collect();
+        let mut top: Vec<_> = apps.chain(commands).collect();
         // Stable: unused apps stay in name order.
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
         top.truncate(ROOT_TOP);
-        let mut weather = weather;
         top.into_iter()
             .filter_map(|(_, top)| match top {
                 Top::App(i) => Some(self.rows_for_apps(vec![i]).remove(0)),
-                Top::Script(i) => Some(script_row(&scripts.list[i], true)),
-                Top::Weather => weather.take(),
+                Top::Command(command) => command.row(self),
             })
             .collect()
     }
@@ -2402,23 +2382,41 @@ impl Launcher {
             })
     }
 
-    /// Root's scripts: those whose name matches first; and how many those
-    /// are.
-    fn root_script_rows(&self, query: &str) -> (Vec<Row>, usize) {
-        if query.is_empty() {
+    fn root_commands<'a>(
+        &self,
+        scripts: &'a Scripts,
+    ) -> impl Iterator<Item = RootCommand<'a>> + use<'a> {
+        let weather = self
+            .weather
+            .borrow()
+            .enabled
+            .then_some(RootCommand::Weather);
+        scripts
+            .list
+            .iter()
+            .filter(|script| script.root)
+            .map(RootCommand::Script)
+            .chain(weather)
+            .chain(std::iter::once(RootCommand::Calendar))
+    }
+
+    /// Root's scripts and built-in commands, with name matches first.
+    fn root_command_rows(&self, query: &str) -> (Vec<Row>, usize) {
+        if query.trim().is_empty() {
             return (Vec::new(), 0);
         }
         let scripts = self.scripts.borrow();
-        let mut found = self.rank_scripts(&scripts.list, query, usize::MAX);
-        found.retain(|&i| scripts.list[i].root);
-        found.truncate(ROOT_SCRIPTS);
-        let (found, count) = self
-            .ranker
-            .borrow_mut()
-            .names_first(&scripts.list, query, found);
+        let commands: Vec<_> = self.root_commands(&scripts).collect();
+        let now = clipboard::now();
+        let history = self.frecency.borrow();
+        let mut ranker = self.ranker.borrow_mut();
+        let found = ranker.rank_by(&commands, query, ROOT_COMMANDS, |i| {
+            rank::boost(&history.signals(&commands[i].key()), Weights::APPS, now)
+        });
+        let (found, count) = ranker.names_first(&commands, query, found);
         let rows = found
             .into_iter()
-            .map(|i| script_row(&scripts.list[i], true))
+            .filter_map(|i| commands[i].row(self))
             .collect();
         (rows, count)
     }
@@ -2790,11 +2788,7 @@ impl Launcher {
                 }
             }
             Action::OpenView(view) => {
-                if views::index("weather") == Some(view) {
-                    self.frecency
-                        .borrow_mut()
-                        .record(WEATHER_KEY, clipboard::now());
-                }
+                self.record_view_use(view);
                 self.set_view(view);
                 self.set_query("");
                 self.refresh();
@@ -3296,19 +3290,53 @@ fn failure(outcome: Outcome) -> Option<String> {
 /// What `w: <place>` found: the first match's forecast and every match.
 type PlaceLookup = Result<(Forecast, Vec<Place>), String>;
 
-/// Root's Weather row, for matching the query against.
-struct Weather;
+#[derive(Clone, Copy)]
+enum RootCommand<'a> {
+    Script(&'a Script),
+    Weather,
+    Calendar,
+}
 
-/// The use of the weather view, for root's rows.
-const WEATHER_KEY: &str = "view:weather";
+impl RootCommand<'_> {
+    fn key(&self) -> Cow<'_, str> {
+        match self {
+            Self::Script(script) => Cow::Owned(script.key()),
+            Self::Weather => Cow::Borrowed("view:weather"),
+            Self::Calendar => Cow::Borrowed("view:calendar"),
+        }
+    }
 
-impl rank::Item for Weather {
+    fn row(&self, launcher: &Launcher) -> Option<Row> {
+        match self {
+            Self::Script(script) => Some(script_row(script, true)),
+            Self::Weather => launcher.weather_row(),
+            Self::Calendar => Some(Row {
+                title: "Calendar".into(),
+                subtitle: calendar::today().format("%A, %B %-d, %Y").to_string(),
+                icon: Icon::Name(calendar::ICON.into()),
+                accessory: "cal:".into(),
+                action: Action::OpenView(views::index("calendar").expect("calendar view")),
+                card: None,
+            }),
+        }
+    }
+}
+
+impl rank::Item for RootCommand<'_> {
     fn name(&self) -> &str {
-        "Weather"
+        match self {
+            Self::Script(script) => rank::Item::name(*script),
+            Self::Weather => "Weather",
+            Self::Calendar => "Calendar",
+        }
     }
 
     fn haystack(&self) -> &str {
-        "forecast temperature rain"
+        match self {
+            Self::Script(script) => rank::Item::haystack(*script),
+            Self::Weather => "forecast temperature rain",
+            Self::Calendar => "date month today",
+        }
     }
 }
 
