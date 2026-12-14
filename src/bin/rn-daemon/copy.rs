@@ -3,6 +3,8 @@
 use async_channel::{Receiver, Sender};
 use gtk4::{gio, glib};
 use rn::clipboard::{self, Store};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 pub enum CopyRequest {
     Text(String),
@@ -29,32 +31,60 @@ impl CopyRequest {
 pub type Completion = Result<(), String>;
 type Job = (CopyRequest, Sender<Completion>);
 
-pub struct Copies(Sender<Job>);
+/// One transfer runs at a time. A request waiting behind it would only be
+/// overwritten by a later one, so just the newest waits: no copy is turned
+/// away, and the last one asked for is the one the clipboard ends with.
+pub struct Copies {
+    pending: Rc<RefCell<Option<Job>>>,
+    wake: Sender<()>,
+}
 
 impl Copies {
     pub fn new() -> Self {
-        let (send, receive) = async_channel::bounded::<Job>(4);
+        let pending: Rc<RefCell<Option<Job>>> = Rc::default();
+        let (wake, woken) = async_channel::bounded::<()>(1);
+        let jobs = pending.clone();
         glib::spawn_future_local(async move {
-            while let Ok((request, done)) = receive.recv().await {
-                let result = gio::spawn_blocking(move || request.run())
-                    .await
-                    .unwrap_or_else(|_| Err("clipboard worker failed".into()));
-                if let Err(error) = &result {
-                    eprintln!("rn: {error}");
+            while woken.recv().await.is_ok() {
+                let next = || jobs.borrow_mut().take();
+                while let Some((request, done)) = next() {
+                    let result = gio::spawn_blocking(move || request.run())
+                        .await
+                        .unwrap_or_else(|_| Err("clipboard worker failed".into()));
+                    if let Err(error) = &result {
+                        eprintln!("rn: {error}");
+                    }
+                    let _ = done.try_send(result);
                 }
-                let _ = done.try_send(result);
             }
         });
-        Self(send)
+        Self { pending, wake }
     }
 
     pub fn submit(&self, request: CopyRequest) -> Receiver<Completion> {
         let (done, result) = async_channel::bounded(1);
-        if let Err(error) = self.0.try_send((request, done)) {
-            let (_, done) = error.into_inner();
-            eprintln!("rn: clipboard busy");
-            let _ = done.try_send(Err("clipboard busy".into()));
+        if let Some((_, replaced)) = self.pending.replace(Some((request, done))) {
+            let _ = replaced.try_send(Err("replaced by a later copy".into()));
         }
+        // Full means the worker is already due to look.
+        let _ = self.wake.try_send(());
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_copy_gives_way_to_a_later_one() {
+        let copies = Copies::new();
+        let first = copies.submit(CopyRequest::Text("first".into()));
+        let _second = copies.submit(CopyRequest::Text("second".into()));
+        assert_eq!(
+            first.try_recv().unwrap(),
+            Err("replaced by a later copy".into())
+        );
+        assert!(copies.pending.borrow().is_some());
     }
 }
