@@ -333,7 +333,7 @@ script = "text"            # ~/.config/rn/scripts/text, see Scripts
 
 | Key | What it does |
 |---|---|
-| `app`, `script`, `command` | what to run, one of them: a desktop entry's name, a script's name, or a shell command line |
+| `app`, `script`, `command` | what to run, one of them: a desktop entry's id (`firefox`; `vendor-demo` for `vendor/demo.desktop`), a script's name, or a shell command line |
 | `key` | one character, or `Shift+s` for a letter with Shift; optional |
 | `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
 | `confirm` | `true` asks first, with Cancel selected |

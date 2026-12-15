@@ -117,6 +117,17 @@ impl Action {
             .clone()
             .try_into()
             .map_err(|e: toml::de::Error| e.message().to_string())?;
+        for (field, value) in [
+            ("title", &entry.title),
+            ("icon", &entry.icon),
+            ("app", &entry.app),
+            ("script", &entry.script),
+            ("command", &entry.command),
+        ] {
+            if value.as_ref().is_some_and(|v| v.trim().is_empty()) {
+                return Err(format!("{field} is empty"));
+            }
+        }
         let target = match (entry.app, entry.script, entry.command) {
             (Some(app), None, None) => {
                 Target::App(app.strip_suffix(".desktop").unwrap_or(&app).into())
@@ -176,7 +187,10 @@ pub fn menus(table: &toml::Table) -> (Vec<Menu>, Vec<String>) {
         };
         for (i, entry) in entries.iter().enumerate() {
             let mut warn = |text: String| {
-                let title = entry.get("title").and_then(toml::Value::as_str);
+                let title = entry
+                    .get("title")
+                    .and_then(toml::Value::as_str)
+                    .filter(|t| !t.trim().is_empty());
                 let which = title.map_or_else(|| format!("action {}", i + 1), String::from);
                 warnings.push(format!("quick.{name}: {which}: {text}"));
             };
@@ -269,5 +283,26 @@ mod tests {
             .collect();
         assert_eq!(titles, ["Good", "Second"]);
         assert_eq!(menus[0].actions[1].key, None);
+    }
+
+    #[test]
+    fn empty_values_are_left_out() {
+        let (menus, warnings) = read(
+            "[[quick.a]]\ntitle = \"\"\ncommand = \"true\"\n\
+             [[quick.a]]\ntitle = \"Blank\"\ncommand = \"  \"\n\
+             [[quick.a]]\napp = \"\"\n\
+             [[quick.a]]\nscript = \"\"\n\
+             [[quick.a]]\napp = \"x\"\nicon = \"\"\n",
+        );
+        assert!(menus[0].actions.is_empty(), "{menus:?}");
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert_eq!(
+            warnings[0],
+            "quick.a: action 1: title is empty; it is left out"
+        );
+        assert_eq!(
+            warnings[1],
+            "quick.a: Blank: command is empty; it is left out"
+        );
     }
 }

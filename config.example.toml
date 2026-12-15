@@ -119,7 +119,7 @@ type = "codex"
 
 # Quick actions: menus of shortcuts, each shown by "rn quick <menu>", which a
 # key binding of the compositor can run. In the menu, an action's key runs it
-# at once. Each action has one of app (a desktop entry's name, "firefox"),
+# at once. Each action has one of app (a desktop entry's id, "firefox"),
 # script (a name as "rn check" lists it) and command (a shell command line,
 # which needs a title). key is a character, or "Shift+s" for a letter; title
 # and icon are optional for an app or a script. confirm = true asks first.

@@ -18,6 +18,8 @@ pub struct App {
     pub haystack: String,
     exec: String,
     terminal: bool,
+    /// The desktop id: the entry's path below `applications/`, with / as -.
+    id: String,
     /// The entry file, for `%k`.
     path: PathBuf,
 }
@@ -42,25 +44,29 @@ pub fn load() -> Vec<App> {
         .split(':')
         .map(str::to_lowercase)
         .collect();
+    load_from(data_dirs(), &desktops)
+}
+
+fn load_from(dirs: Vec<PathBuf>, desktops: &[String]) -> Vec<App> {
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
-    for dir in data_dirs() {
+    for dir in dirs {
         let root = dir.join("applications");
         let mut files = Vec::new();
         collect(&root, &mut files);
         for file in files {
-            // The desktop id: the path below applications/, with / as -.
             let Ok(relative) = file.strip_prefix(&root) else {
                 continue;
             };
             let id = relative.to_string_lossy().replace('/', "-");
-            if id == OWN_ENTRY || !seen.insert(id) {
+            if id == OWN_ENTRY || !seen.insert(id.clone()) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&file) else {
                 continue;
             };
-            if let Some(mut app) = parse(&text, &file, &desktops) {
+            if let Some(mut app) = parse(&text, &file, desktops) {
+                app.id = id;
                 app.icon = usable_icon(app.icon);
                 apps.push(app);
             }
@@ -99,7 +105,8 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// The `[Desktop Entry]` group of an entry to show; `None` for one hidden
-/// from this desktop or whose program is missing.
+/// from this desktop or whose program is missing. Its id is the file's name,
+/// as for an entry directly in `applications/`.
 pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
     let mut group = false;
     let (mut name, mut generic, mut comment, mut keywords) = (None, None, None, None);
@@ -144,6 +151,11 @@ pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
         haystack,
         exec: exec?,
         terminal,
+        id: path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
         path: path.to_path_buf(),
     })
 }
@@ -213,16 +225,14 @@ impl App {
         spawn_detached(&argv, unset)
     }
 
-    /// The key frecency is kept under: the entry's file name.
+    /// The key frecency is kept under: the desktop id.
     pub fn key(&self) -> String {
-        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        format!("app:{name}")
+        format!("app:{}", self.id)
     }
 
-    /// The entry's file name without `.desktop`, as `[quick]` names an app.
+    /// The desktop id without `.desktop`, as `[quick]` names an app.
     pub fn id(&self) -> &str {
-        let name = self.path.file_stem().unwrap_or_default();
-        name.to_str().unwrap_or_default()
+        self.id.strip_suffix(".desktop").unwrap_or(&self.id)
     }
 }
 
@@ -389,6 +399,25 @@ mod tests {
         // Four backslashes in the file are one in the argument.
         assert_eq!(app(r#"echo "a\\\\b""#).argv(), ["echo", r"a\b"]);
         assert_eq!(app(r"echo a\sb").argv(), ["echo", "a", "b"]);
+    }
+
+    #[test]
+    fn entries_of_one_file_name_in_two_folders_have_their_own_ids() {
+        let dir = std::env::temp_dir().join(format!("rn-apps-{}", std::process::id()));
+        for folder in ["", "other", "vendor"] {
+            let folder = dir.join("applications").join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            let entry = format!("[Desktop Entry]\nName={}\nExec=a\n", folder.display());
+            std::fs::write(folder.join("demo.desktop"), entry).unwrap();
+        }
+        let apps = load_from(vec![dir.clone()], &[]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut ids: Vec<_> = apps.iter().map(App::id).collect();
+        ids.sort();
+        assert_eq!(ids, ["demo", "other-demo", "vendor-demo"]);
+        let vendor = apps.iter().find(|a| a.id() == "vendor-demo").unwrap();
+        assert!(vendor.name.ends_with("vendor"));
+        assert_eq!(vendor.key(), "app:vendor-demo.desktop");
     }
 
     #[test]
