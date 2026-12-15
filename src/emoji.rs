@@ -88,10 +88,12 @@ fn group_name(group: emojis::Group) -> &'static str {
     }
 }
 
-/// Whether `query` asks for skin-tone variants.
+/// Whether `query` asks for skin-tone variants: a word `skin` or `tone`,
+/// not `stone`.
 fn wants_tones(query: &str) -> bool {
-    let query = query.to_lowercase();
-    query.contains("skin") || query.contains("tone")
+    query
+        .split_whitespace()
+        .any(|word| ["skin", "tone", "tones"].contains(&word.to_lowercase().as_str()))
 }
 
 /// What `query` finds, best first, at most `limit`, each score raised by
@@ -104,14 +106,29 @@ pub fn search(
     boost: impl Fn(&Emoji) -> f64,
 ) -> Vec<&'static Emoji> {
     let list = list();
-    let items = if wants_tones(query) {
+    // The matcher compares an emoji sequence by its first character, so
+    // 🇺🇸 would find 🇺🇦 first: the emoji typed itself comes first, skin
+    // tone and all.
+    let exact = emojis::get(query.trim())
+        .and_then(|e| list.all.iter().find(|entry| entry.emoji == e.as_str()));
+    // Shortcodes are shown as `:rocket:`; the colons are not in the haystack.
+    let query = query.replace(':', " ");
+    let items = if wants_tones(&query) {
         &list.all[..]
     } else {
         &list.all[..list.base]
     };
-    let mut found = ranker.rank_by(items, query, limit, |i| boost(&items[i]));
-    found.truncate(limit);
-    found.into_iter().map(|i| &items[i]).collect()
+    let found = ranker.rank_by(items, &query, limit, |i| boost(&items[i]));
+    exact
+        .into_iter()
+        .chain(
+            found
+                .into_iter()
+                .map(|i| &items[i])
+                .filter(|e| exact.is_none_or(|x| x.emoji != e.emoji)),
+        )
+        .take(limit)
+        .collect()
 }
 
 #[cfg(test)]
@@ -131,12 +148,23 @@ mod tests {
         assert!(find("joy").contains(&"😂"));
         assert!(find("animals cat").contains(&"🐱"));
         assert_eq!(find("🚀").first(), Some(&"🚀"));
+        assert_eq!(find(":rocket:").first(), Some(&"🚀"));
+    }
+
+    #[test]
+    fn an_exact_emoji_comes_first() {
+        for emoji in ["🇺🇸", "🇷🇸", "👩‍💻", "👍🏿"] {
+            let found = find(emoji);
+            assert_eq!(found.first(), Some(&emoji));
+            assert_eq!(found.iter().filter(|e| **e == emoji).count(), 1);
+        }
     }
 
     #[test]
     fn skin_tones_only_when_asked() {
         assert!(!find("thumbs up").iter().any(|e| e.contains('\u{1F3FF}')));
         assert!(find("thumbs up dark skin").contains(&"👍🏿"));
+        assert!(!find("stone").iter().any(|e| e.contains('\u{1F3FB}')));
     }
 
     #[test]
