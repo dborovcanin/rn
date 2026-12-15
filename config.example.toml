@@ -139,4 +139,8 @@ type = "codex"
 #   [[quick.main]]
 #   key = "f"
 #   app = "firefox"
+#
+#   [[quick.main]]
+#   key = "t"
+#   script = "text"
 [quick]

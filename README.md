@@ -325,6 +325,10 @@ confirm = true
 [[quick.main]]
 key = "f"
 app = "firefox"
+
+[[quick.main]]
+key = "t"
+script = "text"            # ~/.config/rn/scripts/text, see Scripts
 ```
 
 | Key | What it does |
