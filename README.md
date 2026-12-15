@@ -77,7 +77,8 @@ Usable day to day:
   clipboard history and every view's search, without changing anything.
 - **Ranking** by match, then by how often and how lately you picked
   something here, and for files when they were last edited and created. A
-  better match still wins; among close ones, what you use wins.
+  better match still wins; among close ones, what you use wins. Apps, quick
+  action menus, scripts, Weather, Calendar and Emoji share one ranking in root.
 - **Compact mode** (the default): the field alone until you type. With
   `[window] compact = false` the window opens full, with what you use most.
 
@@ -191,7 +192,10 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
   only; nothing is ever fetched. Calendar returns the ISO date for the
-  given query, or today's date when the query is empty.
+  given query, or today's date when the query is empty. `root` gives
+  calculations, apps and files only: the window's rows for quick action
+  menus, scripts, Weather, Calendar and Emoji are not in it. Weather,
+  Calendar and Emoji are views to search by name; menus and scripts are not.
 - **Errors:** `{"result":"error","message":"…"}`, so a client always gets
   a line to show.
 
@@ -339,7 +343,7 @@ script = "text"            # ~/.config/rn/scripts/text, see Scripts
 |---|---|
 | `app`, `script`, `command` | what to run, one of them: a desktop entry's id (`firefox`; `vendor-demo` for `vendor/demo.desktop`), a script's name, or a shell command line |
 | `key` | a character or `F1` to `F12`, after any of `Ctrl+`, `Alt+` and `Shift+`: `s`, `Shift+s`, `Alt+s`, `F5`; optional |
-| `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
+| `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title. The icon is a name in the icon theme or the path of an image, from `/` |
 | `warning` | `true` asks "Are you sure?" in a pop-up first |
 
 A menu has any name you give it: `[quick.web]` makes `rn quick web`, titled
@@ -348,7 +352,7 @@ quotes: `[quick."my menu"]`. Its own settings, all optional:
 
 | Key | What it does |
 |---|---|
-| `icon` | the menu's row in root search |
+| `icon` | the menu's icon in root search, a name or a path as above |
 | `enabled` | `false` keeps it out of root search; `rn quick` still opens it |
 
 Root search lists the menus among the apps, found by name or by an action's
