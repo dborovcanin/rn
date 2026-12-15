@@ -218,6 +218,12 @@ impl App {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
         format!("app:{name}")
     }
+
+    /// The entry's file name without `.desktop`, as `[quick]` names an app.
+    pub fn id(&self) -> &str {
+        let name = self.path.file_stem().unwrap_or_default();
+        name.to_str().unwrap_or_default()
+    }
 }
 
 /// Starts `argv` detached from the daemon: not its child, in a session of

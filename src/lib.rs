@@ -22,6 +22,7 @@ pub mod jsonrpc;
 pub mod markdown;
 pub mod process;
 pub mod query;
+pub mod quick;
 pub mod rank;
 pub mod scripts;
 pub mod theme;

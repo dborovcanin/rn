@@ -14,6 +14,9 @@ pub struct Config {
     pub web: Web,
     pub weather: Weather,
     pub ai: Ai,
+    /// The quick action menus by name, read by `quick::menus`, which
+    /// reports a mistake in one action and keeps the rest.
+    pub quick: toml::Table,
 }
 
 /// The AI chat: which backend answers, and the backends by name.

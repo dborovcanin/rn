@@ -251,7 +251,7 @@ fn check() -> ExitCode {
         let prefix = view.typed_prefix().unwrap_or_default();
         println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
     }
-    let web = rn::config::load().web;
+    let rn::config::Config { web, quick, .. } = rn::config::load();
     let (prefixes, mut warnings) = rn::web::prefixes(&web);
     println!("web search");
     for (prefix, i) in &prefixes {
@@ -290,6 +290,7 @@ fn check() -> ExitCode {
             script.name, script.name
         );
     }
+    check_quick(&quick, &scripts, &mut warnings);
     if warnings.is_empty() {
         return ExitCode::SUCCESS;
     }
@@ -298,6 +299,34 @@ fn check() -> ExitCode {
         println!("  {warning}");
     }
     ExitCode::FAILURE
+}
+
+/// The quick action menus for `rn check`; an action for an app or a script
+/// that is not there is a warning.
+fn check_quick(quick: &toml::Table, scripts: &rn::scripts::Scripts, warnings: &mut Vec<String>) {
+    use rn::quick::Target;
+    let (menus, mut wrong) = rn::quick::menus(quick);
+    warnings.append(&mut wrong);
+    if menus.is_empty() {
+        return;
+    }
+    let apps = rn::apps::load();
+    println!("quick actions");
+    for menu in &menus {
+        println!("  {:<19} rn quick {}", menu.name, menu.name);
+        for action in &menu.actions {
+            let (kind, target, found) = match &action.target {
+                Target::App(id) => ("app", id, apps.iter().any(|a| a.id() == id)),
+                Target::Script(name) => ("script", name, scripts.get(name).is_some()),
+                Target::Command(command) => ("command", command, true),
+            };
+            let key = action.key.map(|k| k.to_string()).unwrap_or_default();
+            println!("    {key:<8} {kind:<8} {target}");
+            if !found {
+                warnings.push(format!("quick.{}: no {kind} {target}", menu.name));
+            }
+        }
+    }
 }
 
 /// `43200` as `12h`: the largest unit that divides it.
