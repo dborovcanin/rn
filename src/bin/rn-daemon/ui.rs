@@ -50,7 +50,7 @@ const ROOT_FILES: usize = 10;
 const ROOT_COMMANDS: usize = 10;
 const FILES_LIMIT: usize = 100;
 /// Emoji listed at once; typing narrows the rest.
-const MAX_EMOJI: usize = 200;
+const MAX_EMOJI: usize = 100;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
 /// How often `@every` scripts are checked for being due.
@@ -64,7 +64,7 @@ const ROOT_TOP: usize = MAX_APPS;
 /// A place typed in `w:` is looked up this long after the last key.
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
-const CLIP_ROWS: usize = 200;
+const CLIP_ROWS: usize = 100;
 /// Root, while typing, keeps its rows until the files arrive, so the list
 /// changes once a key; files slower than this get the apps shown first.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);

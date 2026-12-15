@@ -603,7 +603,10 @@ fn emoji_prefix_finds_by_name_copies_and_lists_the_last_pick_first() {
     session.wait_titles("rocket first", |titles| {
         titles.first().map(String::as_str) == Some("Rocket")
     });
-    assert!(session.rows().len() > 100, "the whole list, not only picks");
+    assert!(
+        session.rows().len() == 100,
+        "the list up to its cap, not only picks"
+    );
 }
 
 #[test]

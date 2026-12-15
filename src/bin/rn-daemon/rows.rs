@@ -18,7 +18,7 @@ const ICON_SIZE: i32 = 32;
 /// Favicons kept by entry; cleared when it grows past this.
 const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
-const RETAINED_SLOTS: usize = 200;
+const RETAINED_SLOTS: usize = 100;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
