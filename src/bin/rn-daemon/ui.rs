@@ -2108,6 +2108,10 @@ impl Launcher {
         }
     }
 
+    pub fn is_visible(&self) -> bool {
+        self.window.is_visible()
+    }
+
     /// Shows `view`, or hides the window when it shows that view already.
     pub fn toggle(self: &Rc<Self>, view: usize) {
         let on_view = self.view.get() == view && self.kind() == VIEWS[view].kind;

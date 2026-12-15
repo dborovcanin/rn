@@ -15,6 +15,7 @@ mod loader;
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 mod mem;
 mod output;
+mod prefault;
 mod preview;
 mod rows;
 mod search;

@@ -3,7 +3,7 @@
 
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 use crate::mem;
-use crate::{background::Background, ui};
+use crate::{background::Background, prefault, ui};
 use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
@@ -170,6 +170,9 @@ async fn serve(
         Err(_) => return,
     };
     let quit = matches!(request, Ok(Request::Quit));
+    if request.as_ref().is_ok_and(opens_window) && !launcher.is_visible() {
+        prefault::run();
+    }
     let reply = match request {
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
@@ -221,6 +224,17 @@ async fn serve(
     if quit {
         main_loop.quit();
     }
+}
+
+fn opens_window(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Toggle { .. }
+            | Request::Open { .. }
+            | Request::Run { .. }
+            | Request::Quick { .. }
+            | Request::Dmenu { .. }
+    )
 }
 
 fn with_view(name: &str, show: impl FnOnce(usize)) -> String {
