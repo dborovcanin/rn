@@ -170,8 +170,10 @@ async fn serve(
         Err(_) => return,
     };
     let quit = matches!(request, Ok(Request::Quit));
-    if request.as_ref().is_ok_and(opens_window) && !launcher.is_visible() {
-        prefault::run();
+    if request.as_ref().is_ok_and(opens_window)
+        && let Some(idle) = launcher.hidden_for()
+    {
+        prefault::run(idle);
     }
     let reply = match request {
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),

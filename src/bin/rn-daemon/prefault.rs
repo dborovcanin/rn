@@ -4,6 +4,10 @@
 //! it in batches.
 
 use std::fs::read_to_string;
+use std::time::Duration;
+
+/// Avoid even reading /proc on quick reopens.
+const MIN_IDLE: Duration = Duration::from_secs(60);
 
 /// Less than this in swap is left to ordinary page faults.
 const WORTH_KIB: u64 = 1024;
@@ -11,8 +15,8 @@ const WORTH_KIB: u64 = 1024;
 /// Starts reading swapped memory back, without waiting for it: drawing goes on
 /// meanwhile and waits only for the pages it needs. Waiting for all of them
 /// (`MADV_POPULATE_READ`) measured slower, far more so with memory short.
-pub fn run() {
-    if swapped_kib() < WORTH_KIB {
+pub fn run(idle: Duration) {
+    if idle < MIN_IDLE || swapped_kib() < WORTH_KIB {
         return;
     }
     let maps = read_to_string("/proc/self/maps").unwrap_or_default();
@@ -83,7 +87,7 @@ mod tests {
     #[test]
     fn leaves_memory_as_it_was() {
         let kept = vec![7u8; 1 << 20];
-        run();
+        run(MIN_IDLE);
         assert!(kept.iter().all(|b| *b == 7));
     }
 }

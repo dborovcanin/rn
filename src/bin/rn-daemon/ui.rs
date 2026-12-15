@@ -40,7 +40,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
@@ -99,6 +99,7 @@ struct Menu {
 
 pub struct Launcher {
     window: gtk::Window,
+    hidden_since: Cell<Instant>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
     entry: gtk::Entry,
@@ -207,7 +208,7 @@ pub struct Launcher {
     menu_searching: Cell<bool>,
     menu_pick_pending: Cell<bool>,
     /// When each `@every` script last started, by name.
-    every_ran: RefCell<std::collections::HashMap<String, std::time::Instant>>,
+    every_ran: RefCell<std::collections::HashMap<String, Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
@@ -346,6 +347,7 @@ impl Launcher {
         let (files, found) = FileSearch::new(rn::index::path());
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
+            hidden_since: Cell::new(Instant::now()),
             css,
             clipboard_match: Cell::new(clipboard_match),
             entry,
@@ -1222,7 +1224,7 @@ impl Launcher {
     /// Starts each `@every` script not run within its interval: all of them
     /// when the daemon starts.
     fn run_due_scripts(&self) {
-        let now = std::time::Instant::now();
+        let now = Instant::now();
         let scripts = self.scripts.borrow();
         let mut ran = self.every_ran.borrow_mut();
         for script in &scripts.list {
@@ -2108,8 +2110,8 @@ impl Launcher {
         }
     }
 
-    pub fn is_visible(&self) -> bool {
-        self.window.is_visible()
+    pub fn hidden_for(&self) -> Option<Duration> {
+        (!self.window.is_visible()).then(|| self.hidden_since.get().elapsed())
     }
 
     /// Shows `view`, or hides the window when it shows that view already.
@@ -2175,7 +2177,10 @@ impl Launcher {
     /// requesting client, so their input and results are dropped on close.
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.close_directory_picker();
-        self.window.set_visible(false);
+        if self.window.is_visible() {
+            self.hidden_since.set(Instant::now());
+            self.window.set_visible(false);
+        }
         if self.kind() == Kind::Ai {
             self.release_chat();
         }
