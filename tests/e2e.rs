@@ -1983,7 +1983,16 @@ app = "jotter"
 [[quick.main]]
 key = "n"
 script = "note"
-{extra}"#
+[[quick.main]]
+key = "Alt+p"
+title = "Power"
+command = "{rn} quick power"
+[[quick.main]]
+key = "F5"
+title = "Fresh"
+command = "echo fresh > ~/fresh"
+{extra}"#,
+                rn = common::RN
             ),
         )
         .unwrap();
@@ -2040,12 +2049,24 @@ script = "note"
     // Apps and scripts, under their own names.
     session.rn(&["quick", "main"]);
     let titles = session.wait_titles("main", |t| !t.is_empty());
-    assert_eq!(titles, ["Jotter", "Note"]);
+    assert_eq!(titles, ["Jotter", "Note", "Power", "Fresh"]);
     session.rn(&["press", "j"]);
     assert_eq!(wait_file(&session, "app"), "app\n");
     session.rn(&["quick", "main"]);
     session.rn(&["press", "n"]);
     assert_eq!(wait_file(&session, "script"), "script\n");
+
+    // With text in the field too: Alt and a function key are not text. One
+    // menu opens another.
+    session.rn(&["quick", "main"]);
+    session.rn(&["type", "note"]);
+    session.wait_titles("filtered", |t| t == ["Note"]);
+    assert_eq!(session.rn(&["press", "F5"]).0, "");
+    assert_eq!(wait_file(&session, "fresh"), "fresh\n");
+    session.rn(&["quick", "main"]);
+    session.rn(&["type", "note"]);
+    assert_eq!(session.rn(&["press", "alt+p"]).0, "");
+    session.wait_titles("nested", |t| t.first().is_some_and(|t| t == "Suspend"));
 
     // Root is itself again after a menu, and a reload brings a new one.
     session.rn(&["open", "root", "Jotter"]);

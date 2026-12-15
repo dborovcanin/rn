@@ -754,23 +754,27 @@ impl Launcher {
         }
     }
 
-    /// A key typed in a quick action menu: with the field empty, an action's
-    /// own key runs it. The question about one takes no text, so a key held
+    /// A key typed in a quick action menu: an action's own key runs it, one
+    /// that is text only with the field empty. The question about one takes no text, so a key held
     /// too long cannot answer it. False leaves the key to the field.
     fn quick_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
-        let held = gdk::ModifierType::CONTROL_MASK
-            | gdk::ModifierType::ALT_MASK
-            | gdk::ModifierType::SUPER_MASK;
-        let Some(char) = key.to_unicode().filter(|c| !c.is_control()) else {
+        let held = |modifier| state.contains(modifier);
+        let code = match key.to_unicode().filter(|c| !c.is_control()) {
+            Some(char) => Some(quick::Code::Char(char)),
+            None => key.name().and_then(|name| quick::Code::function(&name)),
+        };
+        let Some(code) = code.filter(|_| !held(gdk::ModifierType::SUPER_MASK)) else {
             return false;
         };
-        if state.intersects(held) {
-            return false;
-        }
-        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let key = quick::Key::pressed(
+            code,
+            held(gdk::ModifierType::CONTROL_MASK),
+            held(gdk::ModifierType::ALT_MASK),
+            held(gdk::ModifierType::SHIFT_MASK),
+        );
         let found = match self.quick.borrow().as_ref() {
             Some(quick) if quick.confirm.is_some() => return true,
-            Some(quick) if self.entry.text().is_empty() => quick.menu.find(char, shift),
+            Some(quick) if !key.types() || self.entry.text().is_empty() => quick.menu.find(key),
             _ => None,
         };
         if let Some(i) = found {
@@ -3366,6 +3370,7 @@ impl Launcher {
             state |= match modifier {
                 "ctrl" => gdk::ModifierType::CONTROL_MASK,
                 "shift" => gdk::ModifierType::SHIFT_MASK,
+                "alt" => gdk::ModifierType::ALT_MASK,
                 _ => return format!("error: no modifier {modifier}"),
             };
             key_name = rest;

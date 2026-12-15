@@ -334,13 +334,29 @@ script = "text"            # ~/.config/rn/scripts/text, see Scripts
 | Key | What it does |
 |---|---|
 | `app`, `script`, `command` | what to run, one of them: a desktop entry's id (`firefox`; `vendor-demo` for `vendor/demo.desktop`), a script's name, or a shell command line |
-| `key` | one character, or `Shift+s` for a letter with Shift; optional |
+| `key` | a character or `F1` to `F12`, after any of `Ctrl+`, `Alt+` and `Shift+`: `s`, `Shift+s`, `Alt+s`, `F5`; optional |
 | `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
 | `confirm` | `true` asks first, with Cancel selected |
 
-With the field empty, an action's key runs it at once; any other text
-filters the menu. Arrows and Return work as everywhere. A command that fails
-shows a notification. `rn check` lists the menus and what is wrong in them.
+A menu has any name you give it: `[[quick.web]]` makes `rn quick web`, titled
+Web. A name with other characters than letters, digits, `-` and `_` needs
+quotes: `[[quick."my menu"]]`. Menus have no prefix and are not in root
+search.
+
+An action's key runs it at once. A key that types something does so only
+with the field empty, as any other text filters the menu; one with Ctrl or
+Alt, or a function key, always does. Arrows and Return work as everywhere.
+
+- A key is used once in a menu; another menu can use it again.
+- With Shift, only letters and function keys: for `!` write `!`.
+- Ctrl with A, C, J, K, N, P, U, V, W, X or Z stays rn's and the field's.
+  Super is not available, and what the compositor binds never reaches rn.
+- `command = "rn quick power"` opens one menu from another.
+- For rows that change, such as networks or windows, write a `list` script
+  (see Scripts) and give it a key here.
+
+A command that fails shows a notification. `rn check` lists the menus and
+what is wrong in them.
 
 Only the compositor can take a key while another window has the focus, so
 bind one to each menu; pressed again, it closes the menu:

@@ -43,12 +43,24 @@ pub enum Target {
     Command(String),
 }
 
-/// The key of an action: a letter, with Shift or without, or any other
-/// character as typed.
+/// Ctrl with these moves in the list or edits the search field.
+const CTRL_TAKEN: &str = "acjknpuvwxz";
+
+/// The key of an action, with the modifiers held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Key {
-    char: char,
+    code: Code,
+    ctrl: bool,
+    alt: bool,
     shift: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Code {
+    /// What the key types; a letter in lower case.
+    Char(char),
+    /// F1 to F12.
+    Function(u8),
 }
 
 /// An action as the config has it.
@@ -65,45 +77,87 @@ struct Entry {
     confirm: bool,
 }
 
+impl Code {
+    /// `F1` to `F12`.
+    pub fn function(name: &str) -> Option<Self> {
+        let number = name.strip_prefix(['F', 'f'])?.parse().ok()?;
+        (1..=12).contains(&number).then_some(Self::Function(number))
+    }
+}
+
 impl Key {
-    /// `s`, `Shift+s` or `S`, `?`.
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let (shift, name) = match text.split_once('+') {
-            Some((modifier, name)) if modifier.eq_ignore_ascii_case("shift") => (true, name),
-            _ => (false, text),
+    /// The key pressed as `code`. Shift tells letters and function keys
+    /// apart; any other character is typed with it or without, by layout.
+    /// Caps Lock makes no difference.
+    pub fn pressed(code: Code, ctrl: bool, alt: bool, shift: bool) -> Self {
+        let (code, shift) = match code {
+            Code::Char(c) => (Code::Char(lower(c)), shift && c.is_alphabetic()),
+            Code::Function(_) => (code, shift),
         };
+        Self {
+            code,
+            ctrl,
+            alt,
+            shift,
+        }
+    }
+
+    /// `s`, `Shift+s` or `S`, `?`, `Ctrl+s`, `Alt+Shift+s`, `F5`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        let mut name = text;
+        while let Some((modifier, rest)) = name.split_once('+').filter(|(_, r)| !r.is_empty()) {
+            match modifier.to_ascii_lowercase().as_str() {
+                "ctrl" => ctrl = true,
+                "alt" => alt = true,
+                "shift" => shift = true,
+                _ => break,
+            }
+            name = rest;
+        }
+        if let Some(code) = Code::function(name) {
+            return Ok(Self::pressed(code, ctrl, alt, shift));
+        }
         let mut chars = name.chars();
         let (Some(char), None) = (chars.next(), chars.next()) else {
-            return Err(format!("key {text:?} is not one character"));
+            return Err(format!(
+                "key {text:?} is not a character or F1 to F12, after any of Ctrl+, Alt+ and Shift+"
+            ));
         };
         if char.is_whitespace() || char.is_control() {
             return Err(format!("key {text:?} cannot be used"));
         }
-        if char.is_alphabetic() {
-            let shift = shift || char.is_uppercase();
-            return Ok(Self {
-                char: lower(char),
-                shift,
-            });
-        }
         // Shift+1 types "!" on one layout and "'" on another.
-        if shift {
+        if shift && !char.is_alphabetic() {
             return Err(format!("key {text:?}: write the character it types"));
         }
-        Ok(Self { char, shift })
+        if ctrl && !alt && CTRL_TAKEN.contains(lower(char)) {
+            return Err(format!("key {text:?} is rn's own or the search field's"));
+        }
+        // Ctrl+S is how Ctrl+s is written everywhere; a bare S is typed.
+        let shift = shift || char.is_uppercase() && !ctrl && !alt;
+        Ok(Self::pressed(Code::Char(char), ctrl, alt, shift))
     }
 
-    /// Whether the key typing `char`, with Shift held or not, is this one.
-    /// Caps Lock makes no difference.
-    pub fn is(&self, char: char, shift: bool) -> bool {
-        self.char == lower(char) && (self.shift == shift || !char.is_alphabetic())
+    /// Whether the key could be text for the search field.
+    pub fn types(&self) -> bool {
+        matches!(self.code, Code::Char(_)) && !self.ctrl && !self.alt
     }
 }
 
 impl std::fmt::Display for Key {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let shift = if self.shift { "Shift+" } else { "" };
-        write!(f, "{shift}{}", self.char)
+        for (held, name) in [
+            (self.ctrl, "Ctrl+"),
+            (self.alt, "Alt+"),
+            (self.shift, "Shift+"),
+        ] {
+            f.write_str(if held { name } else { "" })?;
+        }
+        match self.code {
+            Code::Char(char) => write!(f, "{char}"),
+            Code::Function(number) => write!(f, "F{number}"),
+        }
     }
 }
 
@@ -159,11 +213,9 @@ impl Action {
 }
 
 impl Menu {
-    /// The action of the key typing `char`.
-    pub fn find(&self, char: char, shift: bool) -> Option<usize> {
-        self.actions
-            .iter()
-            .position(|a| a.key.is_some_and(|k| k.is(char, shift)))
+    /// The action of `key`.
+    pub fn find(&self, key: Key) -> Option<usize> {
+        self.actions.iter().position(|a| a.key == Some(key))
     }
 
     /// The name as a title: `power` as `Power`.
@@ -224,23 +276,45 @@ mod tests {
         menus(&crate::config::parse(text).unwrap().quick)
     }
 
+    /// A character typed, with Shift or without.
+    fn typed(char: char, shift: bool) -> Key {
+        Key::pressed(Code::Char(char), false, false, shift)
+    }
+
     #[test]
     fn keys_tell_shift_apart_for_letters_only() {
         let key = |text| Key::parse(text).unwrap();
-        assert!(key("s").is('s', false));
-        assert!(!key("s").is('S', true));
-        assert!(key("Shift+s").is('S', true));
-        assert!(!key("shift+s").is('s', false));
+        assert_eq!(key("s"), typed('s', false));
+        assert_ne!(key("s"), typed('S', true));
+        assert_eq!(key("shift+s"), typed('S', true));
         assert_eq!(key("S"), key("Shift+s"));
         // Caps Lock: the other case, without Shift.
-        assert!(key("s").is('S', false));
-        assert!(key("Shift+s").is('s', true));
-        assert!(key("?").is('?', true));
-        assert!(key("+").is('+', false));
-        assert_eq!(key("S").to_string(), "Shift+s");
-        for bad in ["", "ss", "Shift+", "Shift+1", "Ctrl+s", " "] {
+        assert_eq!(key("s"), typed('S', false));
+        assert_eq!(key("Shift+s"), typed('s', true));
+        assert_eq!(key("?"), typed('?', true));
+        assert_eq!(key("+"), typed('+', false));
+        for bad in ["", "ss", "Shift+", "Shift+1", "Super+s", "F13", "F0", " "] {
             assert!(Key::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn keys_take_ctrl_alt_and_function_keys() {
+        let key = |text| Key::parse(text).unwrap();
+        let s = Code::Char('s');
+        assert_eq!(key("ctrl+s"), Key::pressed(s, true, false, false));
+        assert_eq!(key("Ctrl+S"), key("Ctrl+s"));
+        assert_eq!(key("Shift+Alt+s"), Key::pressed(s, false, true, true));
+        assert_eq!(key("Alt++").to_string(), "Alt++");
+        assert_eq!(key("Shift+alt+s").to_string(), "Alt+Shift+s");
+        assert_eq!(key("shift+f5").to_string(), "Shift+F5");
+        assert_ne!(key("F5"), key("Shift+F5"));
+        assert!(key("s").types() && key("f").types() && key("?").types());
+        assert!(!key("Alt+s").types() && !key("Ctrl+s").types() && !key("F5").types());
+        for taken in ["Ctrl+c", "Ctrl+J", "Ctrl+Shift+z"] {
+            assert!(Key::parse(taken).is_err(), "{taken:?}");
+        }
+        assert!(Key::parse("Ctrl+Alt+c").is_ok());
     }
 
     #[test]
@@ -255,11 +329,11 @@ mod tests {
         let names: Vec<_> = menus.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["main", "power"]);
         assert_eq!(menus[0].actions[0].target, Target::App("firefox".into()));
-        assert_eq!(menus[0].find('t', false), Some(1));
+        assert_eq!(menus[0].find(typed('t', false)), Some(1));
         assert_eq!(menus[1].title(), "Power");
-        assert_eq!(menus[1].find('s', false), Some(0));
-        assert_eq!(menus[1].find('S', true), Some(1));
-        assert_eq!(menus[1].find('x', false), None);
+        assert_eq!(menus[1].find(typed('s', false)), Some(0));
+        assert_eq!(menus[1].find(typed('S', true)), Some(1));
+        assert_eq!(menus[1].find(typed('x', false)), None);
         assert!(menus[1].actions[1].confirm && !menus[1].actions[0].confirm);
     }
 

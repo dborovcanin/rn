@@ -121,8 +121,9 @@ type = "codex"
 # key binding of the compositor can run. In the menu, an action's key runs it
 # at once. Each action has one of app (a desktop entry's id, "firefox"),
 # script (a name as "rn check" lists it) and command (a shell command line,
-# which needs a title). key is a character, or "Shift+s" for a letter; title
-# and icon are optional for an app or a script. confirm = true asks first.
+# which needs a title). key is a character or F1 to F12, after any of
+# Ctrl+, Alt+ and Shift+ ("s", "Shift+s", "Alt+s", "F5"); title and icon are
+# optional for an app or a script. confirm = true asks first.
 #   [[quick.power]]
 #   key = "s"
 #   title = "Suspend"
