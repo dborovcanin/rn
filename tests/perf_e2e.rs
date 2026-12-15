@@ -27,6 +27,9 @@ const BUDGET_QUERY_MS: u64 = 10;
 /// `rn open clipboard <query>` with 2000 entries recorded: client, ranking
 /// and the list updated. Measured 1.3 ms.
 const BUDGET_CLIPBOARD_MS: u64 = 10;
+/// A key typed in a live script that prints 2000 rows: the runs before it
+/// must not hold up the window. Measured 5 ms, 124 ms with a widget a row.
+const BUDGET_LIVE_MS: u64 = 15;
 /// PSS with the apps view listed: 80-120 MB for everything.
 const BUDGET_PSS_MB: f64 = 120.0;
 /// Anonymous memory gained over 40 show and hide cycles after warming up:
@@ -61,6 +64,37 @@ fn typing_a_query_is_fast() {
     let (median, max) = median_max(times);
     eprintln!("perf query: median {median:?}, max {max:?} (budget {BUDGET_QUERY_MS} ms)");
     assert!(median <= Duration::from_millis(BUDGET_QUERY_MS));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn typing_in_a_live_script_is_fast() {
+    let session = Session::start();
+    // Rows in bursts, as rg prints them while it walks.
+    common::add_script(
+        &session,
+        "live",
+        "#!/usr/bin/env bash\n# @title Live\n# @mode live\n\
+         for ((i = 0; i < 2000; i++)); do\n\
+         printf '%s match %s\\tfile%s.rs\\n' \"$1\" $i $i\n\
+         ((i % 100 == 99)) && sleep 0.005\n\
+         done\nexit 0\n",
+    );
+    session.rn(&["run", "live"]);
+    session.wait_titles("live rows", |rows| rows.len() == 2000);
+    let mut times = Vec::new();
+    let text = "needle in text";
+    for _ in 0..3 {
+        for end in 1..=text.len() {
+            times.push(session.rn(&["type", &text[..end]]).1);
+            // Every other key comes after the debounce, so runs overlap keys.
+            let pause = if end % 2 == 0 { 170 } else { 90 };
+            std::thread::sleep(Duration::from_millis(pause));
+        }
+    }
+    let (median, max) = median_max(times);
+    eprintln!("perf live: median {median:?}, max {max:?} (budget {BUDGET_LIVE_MS} ms)");
+    assert!(median <= Duration::from_millis(BUDGET_LIVE_MS));
 }
 
 #[test]

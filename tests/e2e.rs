@@ -6,7 +6,7 @@
 
 mod common;
 
-use common::Session;
+use common::{Session, add_script};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
@@ -829,16 +829,6 @@ fn a_paused_clipboard_records_nothing_until_resumed() {
     );
 }
 
-/// Writes an executable script into the session's scripts folder.
-fn add_script(session: &Session, file: &str, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = session.path("config").join("rn/scripts");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(file);
-    std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 #[test]
 fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
     let Some(session) = Session::try_start() else {
@@ -1139,6 +1129,33 @@ fi
     assert!(session.rn(&["footer"]).0.contains("Next field Tab"));
     session.rn(&["type", "needle"]);
     session.wait_titles("standalone search", |rows| rows == [home.to_str().unwrap()]);
+}
+
+/// Widgets are made a page of rows at a time.
+#[test]
+fn rows_past_the_first_page_are_reached_by_key() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "many",
+        "#!/bin/sh\n# @title Many\n# @mode live\n\
+         if [ \"$1\" = select ]; then echo \"$2\" > \"$HOME/picked\"; exit; fi\n\
+         seq 1 500\n",
+    );
+    session.rn(&["run", "many"]);
+    session.wait_titles("many rows", |rows| rows.len() == 500);
+    for _ in 0..249 {
+        session.rn(&["press", "Down"]);
+    }
+    session.rn(&["press", "Return"]);
+    let picked = session.path("home").join("picked");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::fs::read_to_string(&picked).unwrap_or_default() != "250\n" {
+        assert!(std::time::Instant::now() < deadline, "row 250 not picked");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

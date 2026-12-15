@@ -5,7 +5,7 @@
 //! 10-15 ms per key press here; this costs well under one.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, gio, pango};
+use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::rank::Ranker;
 use rn::theme::Color;
 use std::cell::{Cell, RefCell};
@@ -19,6 +19,12 @@ const ICON_SIZE: i32 = 32;
 const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
 const RETAINED_SLOTS: usize = 100;
+/// Rows given widgets at first, and added each time the selection or the
+/// scroll nears the last of them: GTK lays every one out on each change, so
+/// a list of 2000 held up typing by 100 ms and more.
+const PAGE: usize = 100;
+/// The selection this close to the last row with widgets adds a page.
+const PAGE_AHEAD: usize = 30;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
@@ -142,6 +148,10 @@ pub struct RowList {
     list: gtk::ListBox,
     slots: RefCell<Vec<Slot>>,
     rows: RefCell<Vec<Row>>,
+    /// How many of `rows`, from the first, have a slot filled.
+    filled: Cell<usize>,
+    /// A page is about to be added.
+    growing: Cell<bool>,
     selected: Cell<Option<usize>>,
     favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
@@ -159,15 +169,73 @@ impl RowList {
             .hexpand(true)
             .child(&list)
             .build();
-        Rc::new(Self {
+        let this = Rc::new(Self {
             scroller,
             list,
             slots: RefCell::default(),
             rows: RefCell::default(),
+            filled: Cell::new(0),
+            growing: Cell::new(false),
             selected: Cell::new(None),
             favicons: RefCell::default(),
             on_select: RefCell::default(),
-        })
+        });
+        let adjustment = this.scroller.vadjustment();
+        let me = Rc::downgrade(&this);
+        adjustment.connect_value_changed(move |_| {
+            if let Some(this) = me.upgrade() {
+                this.grow_near_end();
+            }
+        });
+        // The list or the window was laid out at a new height.
+        let me = Rc::downgrade(&this);
+        adjustment.connect_changed(move |_| {
+            if let Some(this) = me.upgrade() {
+                this.grow_near_end();
+            }
+        });
+        this
+    }
+
+    fn needs_page(&self) -> bool {
+        let adjustment = self.scroller.vadjustment();
+        let page = adjustment.page_size();
+        self.filled.get() < self.len()
+            && page > 0.0
+            && adjustment.value() + 2.0 * page >= adjustment.upper()
+    }
+
+    /// Adds a page once less than a screen of rows is left below. Later,
+    /// since this may be called while GTK lays the list out.
+    fn grow_near_end(self: &Rc<Self>) {
+        if !self.needs_page() || self.growing.replace(true) {
+            return;
+        }
+        let me = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(this) = me.upgrade() {
+                this.add_page();
+            }
+        });
+    }
+
+    fn add_page(&self) {
+        self.growing.set(false);
+        // A new query or a scroll back up may have intervened.
+        if self.needs_page() {
+            self.fill_to(self.filled.get() + PAGE);
+        }
+    }
+
+    /// Fills slots for the rows up to `end`, those past `filled` only.
+    fn fill_to(&self, end: usize) {
+        let rows = self.rows.borrow();
+        let (from, end) = (self.filled.get(), end.min(rows.len()));
+        if end <= from {
+            return;
+        }
+        self.fill(&rows, from, end);
+        self.filled.set(end);
     }
 
     /// `activate(i)` on a click on row `i`.
@@ -197,7 +265,7 @@ impl RowList {
     }
 
     pub fn trim_unused(&self) {
-        let keep = self.len().max(RETAINED_SLOTS);
+        let keep = self.filled.get().max(RETAINED_SLOTS);
         let mut slots = self.slots.borrow_mut();
         if slots.len() > keep {
             for slot in slots.drain(keep..) {
@@ -219,6 +287,7 @@ impl RowList {
             .borrow()
             .iter()
             .zip(self.rows.borrow().iter())
+            .take(self.filled.get())
             .filter_map(|(slot, row)| {
                 let Icon::ClipboardLink(id) = row.icon else {
                     return None;
@@ -253,9 +322,11 @@ impl RowList {
             &gtk::glib::Bytes::from_owned(pixels),
             size as usize * 4,
         );
-        self.slots.borrow()[index]
-            .icon
-            .set_paintable(Some(&texture));
+        // A row without a slot yet takes it from the cache when filled.
+        if index < self.filled.get() {
+            let slot = &self.slots.borrow()[index];
+            slot.icon.set_paintable(Some(&texture));
+        }
         favicons.insert(id, texture);
     }
 
@@ -289,14 +360,36 @@ impl RowList {
     /// unless `keep_selection` and the selected row still exists (results
     /// added below what is shown).
     pub fn set(&self, rows: Vec<Row>, keep_selection: bool) {
+        // Rows added below what is shown leave the pages added so far.
+        let end = if keep_selection {
+            self.filled.get().max(PAGE)
+        } else {
+            PAGE
+        }
+        .min(rows.len());
+        self.fill(&rows, 0, end);
+        let filled_before = self.filled.replace(end);
+        for slot in self.slots.borrow().iter().take(filled_before).skip(end) {
+            slot.row.set_visible(false);
+        }
+        let count = rows.len();
+        *self.rows.borrow_mut() = rows;
+        let keep = keep_selection && self.selected.get().is_some_and(|i| i < count);
+        if !keep {
+            self.select(if count == 0 { None } else { Some(0) });
+            self.scroller.vadjustment().set_value(0.0);
+        }
+    }
+
+    /// Shows `rows[from..end]` in their slots, making those missing.
+    fn fill(&self, rows: &[Row], from: usize, end: usize) {
         let mut slots = self.slots.borrow_mut();
-        while slots.len() < rows.len() {
+        while slots.len() < end {
             let slot = self.make_slot();
             self.list.append(&slot.row);
             slots.push(slot);
         }
-        let shown_before = self.rows.borrow().len();
-        for (slot, row) in slots.iter().zip(&rows) {
+        for (slot, row) in slots.iter().zip(rows).take(end).skip(from) {
             slot.row
                 .set_opacity(if matches!(row.action, Action::Unavailable) {
                     0.5
@@ -321,21 +414,6 @@ impl RowList {
             }
             slot.row.set_visible(true);
         }
-        for slot in slots
-            .iter()
-            .skip(rows.len())
-            .take(shown_before.saturating_sub(rows.len()))
-        {
-            slot.row.set_visible(false);
-        }
-        drop(slots);
-        let count = rows.len();
-        *self.rows.borrow_mut() = rows;
-        let keep = keep_selection && self.selected.get().is_some_and(|i| i < count);
-        if !keep {
-            self.select(if count == 0 { None } else { Some(0) });
-            self.scroller.vadjustment().set_value(0.0);
-        }
     }
 
     pub fn highlight_clipboard(&self, query: &str, color: Color, ranker: &mut Ranker) {
@@ -359,6 +437,9 @@ impl RowList {
     }
 
     pub fn select(&self, index: Option<usize>) {
+        if let Some(i) = index.filter(|i| i + PAGE_AHEAD >= self.filled.get()) {
+            self.fill_to(i + PAGE);
+        }
         let slots = self.slots.borrow();
         if let Some(old) = self.selected.get().and_then(|i| slots.get(i)) {
             old.row.remove_css_class("selected");
@@ -649,12 +730,65 @@ mod tests {
         assert!(pango::parse_markup(&expression_markup("<b>&(x"), '\0').is_ok());
     }
 
+    /// One test, since GTK stays on the thread that initialised it.
     #[test]
-    fn reusing_a_hidden_calculator_slot_restores_the_line() {
+    fn slots_are_reused_and_added_by_the_page() {
         if gtk::init().is_err() {
             eprintln!("skipped: GTK row test needs a display");
             return;
         }
+        reusing_a_hidden_calculator_slot_restores_the_line();
+        scrolling_near_the_end_adds_a_page();
+    }
+
+    fn scrolling_near_the_end_adds_a_page() {
+        let list = RowList::new();
+        let row = |i: usize| Row {
+            title: i.to_string(),
+            subtitle: String::new(),
+            icon: Icon::Glyph("x".into()),
+            accessory: String::new(),
+            action: Action::Nothing,
+            card: None,
+        };
+        let visible = || {
+            let slots = list.slots.borrow();
+            slots.iter().filter(|s| s.row.get_visible()).count()
+        };
+        list.set((0..250).map(row).collect(), false);
+        assert_eq!(visible(), PAGE);
+        let adjustment = list.scroller.vadjustment();
+        adjustment.configure(0.0, 0.0, 4000.0, 1.0, 1.0, 500.0);
+        assert!(!list.growing.get());
+        adjustment.set_value(3400.0);
+        assert!(list.growing.get());
+        // Called here, not by the main loop, which other tests share.
+        list.add_page();
+        assert_eq!(visible(), 2 * PAGE);
+        assert_eq!(list.slots.borrow()[150].title.text(), "150");
+        // Rows arriving below keep the pages; a new list starts over.
+        list.set((0..300).map(row).collect(), true);
+        assert_eq!(visible(), 2 * PAGE);
+        list.set((0..300).map(row).collect(), false);
+        assert_eq!(visible(), PAGE);
+        // A pending scroll must not grow a replacement query.
+        adjustment.set_value(3400.0);
+        assert!(list.growing.get());
+        list.set((0..300).map(row).collect(), false);
+        list.add_page();
+        assert_eq!(visible(), PAGE);
+        assert!(!list.growing.get());
+        // Stepping down reaches the last row.
+        for _ in 0..299 {
+            list.step(1);
+        }
+        assert_eq!(list.selected(), Some(299));
+        assert_eq!(visible(), 300);
+        list.set(vec![row(0)], false);
+        assert_eq!(visible(), 1);
+    }
+
+    fn reusing_a_hidden_calculator_slot_restores_the_line() {
         let list = RowList::new();
         list.scroller.set_visible(false);
         let line = Row {

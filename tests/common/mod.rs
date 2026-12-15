@@ -189,6 +189,16 @@ impl Drop for Session {
     }
 }
 
+/// Writes an executable script into the session's scripts folder.
+pub fn add_script(session: &Session, file: &str, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = session.path("config").join("rn/scripts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(file);
+    std::fs::write(&path, text).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn path(dir: &Path, sub: &str) -> String {
     dir.join(sub).to_string_lossy().into_owned()
 }
