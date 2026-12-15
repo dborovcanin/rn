@@ -107,9 +107,11 @@ pub fn search(
 ) -> Vec<&'static Emoji> {
     let list = list();
     // The matcher compares an emoji sequence by its first character, so
-    // 🇺🇸 would find 🇺🇦 first: the emoji typed itself comes first, skin
-    // tone and all.
+    // 🇺🇸 would find 🇺🇦 first, and it ranks 😺 above 🐱 for `cat`: the
+    // emoji typed itself, skin tone and all, or the one whose shortcode is
+    // the query, with or without its colons, comes first.
     let exact = emojis::get(query.trim())
+        .or_else(|| emojis::get_by_shortcode(query.trim().trim_matches(':')))
         .and_then(|e| list.all.iter().find(|entry| entry.emoji == e.as_str()));
     // Shortcodes are shown as `:rocket:`; the colons are not in the haystack.
     let query = query.replace(':', " ");
@@ -149,6 +151,20 @@ mod tests {
         assert!(find("animals cat").contains(&"🐱"));
         assert_eq!(find("🚀").first(), Some(&"🚀"));
         assert_eq!(find(":rocket:").first(), Some(&"🚀"));
+    }
+
+    #[test]
+    fn an_exact_shortcode_comes_first() {
+        for (query, emoji) in [
+            (":heart:", "❤️"),
+            ("cat", "🐱"),
+            (":fire:", "🔥"),
+            ("bee", "🐝"),
+        ] {
+            let found = find(query);
+            assert_eq!(found.first(), Some(&emoji), "{query}");
+            assert_eq!(found.iter().filter(|e| **e == emoji).count(), 1);
+        }
     }
 
     #[test]
