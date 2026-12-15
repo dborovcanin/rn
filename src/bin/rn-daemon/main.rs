@@ -7,6 +7,7 @@ mod calendar;
 mod chat;
 mod copy;
 mod daemon;
+mod dialog;
 mod favicons;
 mod footer;
 mod icons;

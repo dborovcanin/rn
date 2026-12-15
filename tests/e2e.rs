@@ -1974,7 +1974,7 @@ command = "echo suspend >> ~/lower"
 key = "Shift+s"
 title = "Shutdown"
 command = "echo off >> ~/upper"
-confirm = true
+warning = true
 [[quick.power]]
 title = "Broken"
 [[quick.main]]
@@ -2014,29 +2014,42 @@ command = "echo fresh > ~/fresh"
     assert!(session.rows().is_empty(), "hidden after the action");
     assert!(!home.join("upper").exists());
 
-    // The question: Cancel is selected and a held key does not answer it.
+    // The warning opens on Cancel, and a held key does not answer it.
+    let ask = ["Are you sure?", "Cancel", "Shutdown"];
+    let selected = || session.rows().iter().position(|r| r[2].starts_with('*'));
     session.rn(&["quick", "power"]);
     session.rn(&["press", "shift+S"]);
-    let ask = ["Cancel", "Shutdown now"];
-    session.wait_titles("question", |t| t == ask);
+    session.wait_titles("warning", |t| t == ask);
+    assert_eq!(session.rows()[0][1], "echo off >> ~/upper");
     session.rn(&["press", "shift+S"]);
     session.rn(&["press", "s"]);
-    session.rn(&["type", "Shutdown"]);
-    session.wait_titles("still the question", |t| t == ask);
-    assert!(session.rows()[0][2].starts_with('*'));
-    session.rn(&["press", "Return"]);
-    assert!(session.rows().is_empty(), "cancelled");
+    assert!(session.rn(&["type", "x"]).0.contains("a warning is open"));
+    session.wait_titles("still the warning", |t| t == ask);
+    assert_eq!(selected(), Some(1));
+
+    // Return on Cancel, or Escape, goes back to the menu.
+    for key in ["Return", "Escape"] {
+        session.rn(&["press", key]);
+        session.wait_titles("back", |t| t == ["Suspend", "Shutdown"]);
+        session.rn(&["press", "shift+S"]);
+        session.wait_titles("warning", |t| t == ask);
+    }
     std::thread::sleep(Duration::from_millis(300));
     assert!(!home.join("upper").exists(), "cancelled, yet it ran");
 
-    // Reopened, it is the menu again; the action runs when chosen.
+    // Hidden with the warning open, it is the menu again when shown.
+    session.rn(&["press", "Right"]);
+    assert_eq!(selected(), Some(2));
     session.rn(&["quick", "power"]);
-    session.wait_titles("menu again", |t| t.len() == 2 && t[0] == "Suspend");
+    assert!(session.rows().is_empty(), "hidden");
+    session.rn(&["quick", "power"]);
+    session.wait_titles("menu again", |t| t == ["Suspend", "Shutdown"]);
     session.rn(&["press", "shift+S"]);
-    session.wait_titles("question", |t| t == ask);
-    session.rn(&["press", "Down"]);
+    session.wait_titles("warning", |t| t == ask);
+    session.rn(&["press", "Tab"]);
     session.rn(&["press", "Return"]);
     assert_eq!(wait_file(&session, "upper"), "off\n");
+    assert!(session.rows().is_empty(), "hidden after the action");
 
     // With text in the field a key is text, and filters.
     session.rn(&["quick", "power"]);

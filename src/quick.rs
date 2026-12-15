@@ -7,7 +7,7 @@
 //! key = "Shift+s"
 //! title = "Shutdown"
 //! command = "systemctl poweroff"
-//! confirm = true
+//! warning = true
 //! ```
 
 use serde::Deserialize;
@@ -29,8 +29,8 @@ pub struct Action {
     pub title: Option<String>,
     pub icon: Option<String>,
     pub target: Target,
-    /// Asked about once more before it runs.
-    pub confirm: bool,
+    /// A pop-up asks "Are you sure?" before it runs.
+    pub warning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,7 +74,7 @@ struct Entry {
     script: Option<String>,
     command: Option<String>,
     #[serde(default)]
-    confirm: bool,
+    warning: bool,
 }
 
 impl Code {
@@ -202,7 +202,7 @@ impl Action {
             title: entry.title,
             icon: entry.icon,
             target,
-            confirm: entry.confirm,
+            warning: entry.warning,
         })
     }
 
@@ -321,7 +321,7 @@ mod tests {
     fn menus_keep_the_order_and_find_actions_by_key() {
         let (menus, warnings) = read(
             "[[quick.power]]\nkey = \"s\"\ntitle = \"Suspend\"\ncommand = \"suspend\"\n\
-             [[quick.power]]\nkey = \"S\"\ntitle = \"Off\"\ncommand = \"off\"\nconfirm = true\n\
+             [[quick.power]]\nkey = \"S\"\ntitle = \"Off\"\ncommand = \"off\"\nwarning = true\n\
              [[quick.main]]\napp = \"firefox.desktop\"\n\
              [[quick.main]]\nkey = \"t\"\nscript = \"text\"\n",
         );
@@ -334,7 +334,7 @@ mod tests {
         assert_eq!(menus[1].find(typed('s', false)), Some(0));
         assert_eq!(menus[1].find(typed('S', true)), Some(1));
         assert_eq!(menus[1].find(typed('x', false)), None);
-        assert!(menus[1].actions[1].confirm && !menus[1].actions[0].confirm);
+        assert!(menus[1].actions[1].warning && !menus[1].actions[0].warning);
     }
 
     #[test]
@@ -346,7 +346,7 @@ mod tests {
              [[quick.a]]\napp = \"x\"\nscript = \"y\"\n\
              [[quick.a]]\ncommand = \"untitled\"\n\
              [[quick.a]]\ntitle = \"Typo\"\ncomand = \"true\"\n\
-             [[quick.a]]\ntitle = \"Type\"\ncommand = \"true\"\nconfirm = \"yes\"\n\
+             [[quick.a]]\ntitle = \"Type\"\ncommand = \"true\"\nwarning = \"yes\"\n\
              [[quick.a]]\nkey = \"g\"\ntitle = \"Good\"\ncommand = \"true\"\n\
              [[quick.a]]\nkey = \"g\"\ntitle = \"Second\"\ncommand = \"true\"\n",
         );

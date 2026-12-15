@@ -26,6 +26,8 @@ pub struct Colors {
     pub accent_foreground: Color,
     /// Matched characters in the clipboard list and preview.
     pub clipboard_match: Color,
+    /// Errors, and the button that goes ahead in a warning.
+    pub danger: Color,
 }
 
 impl Default for Colors {
@@ -37,6 +39,7 @@ impl Default for Colors {
             accent: Color(0x89b4fa),
             accent_foreground: Color(0x1e1e2e),
             clipboard_match: Color(0xff6b6b),
+            danger: Color(0xf38ba8),
         }
     }
 }
@@ -121,6 +124,7 @@ impl Theme {
             border,
             accent,
             accent_foreground,
+            danger,
             ..
         } = self.colors;
         let w = &self.window;
@@ -277,7 +281,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .greeting-help {{ opacity: 0.6; }}
 .messages {{ padding: 12px 6px; }}
 .message-user {{ background: {pill}; border-radius: {card_radius}px; padding: 6px 10px; }}
-.message-error {{ color: #f38ba8; }}
+.message-error {{ color: {danger_hex}; }}
 @keyframes pulse {{ from {{ opacity: 0.3; }} to {{ opacity: 0.9; }} }}
 .pending {{ animation: pulse 0.9s ease-in-out infinite alternate; }}
 .code-block {{ background: {card}; border-radius: {item}px; }}
@@ -306,8 +310,38 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .frame popover listview > row:hover {{ background: {hover}; }}
 .frame popover listview > row:selected {{ background: {selected}; color: inherit; }}
 .chat-input entry selection, .messages label selection {{ background: {entry_selection}; }}
+@keyframes appear {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
+.dialog-shade {{
+  background: {shade}; margin: {bw}px; border-radius: {inner_radius}px;
+  animation: appear 120ms ease-out;
+}}
+.dialog {{
+  background: {solid}; color: {fg_hex}; font-family: "{family}"; font-size: {base};
+  border: 1px solid {danger_line}; border-radius: {radius}px; padding: 24px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}}
+.dialog-icon {{ background: {danger_soft}; border-radius: 999px; padding: 14px; }}
+.dialog-title {{ font-size: {entry}; font-weight: bold; margin-top: 16px; }}
+.dialog-text {{ opacity: 0.6; font-size: {small}; margin-top: 6px; }}
+.dialog button {{
+  background: {pill}; color: inherit; box-shadow: none; outline: none;
+  border: 2px solid transparent; border-radius: {item}px;
+  min-height: 36px; padding: 0 12px; margin-top: 22px;
+}}
+.dialog button:hover {{ background: {line}; }}
+.dialog button.selected {{ border-color: {accent_hex}; font-weight: bold; }}
+.dialog button.dialog-run {{ background: {danger_soft}; color: {danger_hex}; }}
+.dialog button.dialog-run:hover {{ background: {danger_line}; }}
+.dialog button.dialog-run.selected {{
+  background: {danger_hex}; color: {solid}; border-color: {danger_hex};
+}}
 "#,
             placeholder = fg.alpha(0.5),
+            danger_hex = danger.hex(),
+            danger_soft = danger.alpha(0.15),
+            danger_line = danger.alpha(0.35),
+            shade = background.alpha(0.70),
+            inner_radius = radius.saturating_sub(bw),
             solid = background.hex(),
             entry_selection = accent.alpha(0.4),
             card = fg.alpha(0.05),

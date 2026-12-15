@@ -66,10 +66,8 @@ pub enum Action {
     /// Root: opens `f:` for the query. `f:`: lists the next page of files.
     MoreFiles,
     /// Runs the `i`th action of the quick action menu shown, after asking
-    /// when it wants that and is not `confirmed`.
-    Quick { i: usize, confirmed: bool },
-    /// Closes the window.
-    Cancel,
+    /// when it has a `warning`.
+    Quick(usize),
     /// Shown only, as a calculator error.
     Nothing,
 }

@@ -320,7 +320,7 @@ key = "Shift+s"
 title = "Shutdown"
 icon = "system-shutdown"
 command = "systemctl poweroff"
-confirm = true
+warning = true
 
 [[quick.main]]
 key = "f"
@@ -336,7 +336,7 @@ script = "text"            # ~/.config/rn/scripts/text, see Scripts
 | `app`, `script`, `command` | what to run, one of them: a desktop entry's id (`firefox`; `vendor-demo` for `vendor/demo.desktop`), a script's name, or a shell command line |
 | `key` | a character or `F1` to `F12`, after any of `Ctrl+`, `Alt+` and `Shift+`: `s`, `Shift+s`, `Alt+s`, `F5`; optional |
 | `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
-| `confirm` | `true` asks first, with Cancel selected |
+| `warning` | `true` asks "Are you sure?" in a pop-up first |
 
 A menu has any name you give it: `[[quick.web]]` makes `rn quick web`, titled
 Web. A name with other characters than letters, digits, `-` and `_` needs
@@ -354,6 +354,10 @@ Alt, or a function key, always does. Arrows and Return work as everywhere.
 - `command = "rn quick power"` opens one menu from another.
 - For rows that change, such as networks or windows, write a `list` script
   (see Scripts) and give it a key here.
+
+The pop-up of a `warning` action opens on Cancel. Left, Right and Tab move
+between its buttons and Return takes one; Escape, or a click beside it, goes
+back to the menu.
 
 A command that fails shows a notification. `rn check` lists the menus and
 what is wrong in them.
@@ -413,6 +417,7 @@ border = "#89b4fa"         # the frame
 accent = "#89b4fa"         # the view's chip and the selected row
 accent_foreground = "#1e1e2e"
 clipboard_match = "#ff6b6b" # matching text in the clipboard list and preview
+danger = "#f38ba8"         # errors, and the button that goes ahead in a warning
 
 [font]
 family = "JetBrainsMonoNL NF"

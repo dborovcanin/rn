@@ -123,7 +123,8 @@ type = "codex"
 # script (a name as "rn check" lists it) and command (a shell command line,
 # which needs a title). key is a character or F1 to F12, after any of
 # Ctrl+, Alt+ and Shift+ ("s", "Shift+s", "Alt+s", "F5"); title and icon are
-# optional for an app or a script. confirm = true asks first.
+# optional for an app or a script. warning = true asks "Are you sure?"
+# in a pop-up first.
 #   [[quick.power]]
 #   key = "s"
 #   title = "Suspend"
@@ -135,7 +136,7 @@ type = "codex"
 #   title = "Shutdown"
 #   icon = "system-shutdown"
 #   command = "systemctl poweroff"
-#   confirm = true
+#   warning = true
 #
 #   [[quick.main]]
 #   key = "f"

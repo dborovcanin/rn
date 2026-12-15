@@ -8,6 +8,7 @@ use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
 use crate::copy::{Completion, Copies, CopyRequest};
 use crate::daemon;
+use crate::dialog::Dialog;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
 use crate::icons;
@@ -144,6 +145,8 @@ pub struct Launcher {
     calendar: OnceCell<Calendar>,
     output: Output,
     footer: Footer,
+    /// Asks before a quick action with a `warning`.
+    dialog: Rc<Dialog>,
     loader: Rc<Loader>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
@@ -234,10 +237,10 @@ pub struct Launcher {
     background: RefCell<Option<Rc<Background>>>,
 }
 
-/// A quick action menu as shown, and the action it asks about.
+/// A quick action menu as shown, and the action its warning is about.
 struct QuickView {
     menu: quick::Menu,
-    confirm: Option<usize>,
+    asked: Option<usize>,
 }
 
 impl Launcher {
@@ -330,10 +333,12 @@ impl Launcher {
         );
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
-        window.set_child(Some(&frame));
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&frame));
+        window.set_child(Some(&overlay));
 
         let (files, found) = FileSearch::new(rn::index::path());
-        let launcher = Rc::new_cyclic(|me| Self {
+        let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
             css,
             clipboard_match: Cell::new(clipboard_match),
@@ -367,6 +372,14 @@ impl Launcher {
             calendar: OnceCell::new(),
             output,
             footer,
+            dialog: {
+                let me = me.clone();
+                Dialog::new(move |run| {
+                    if let Some(this) = me.upgrade() {
+                        this.answer_warning(run);
+                    }
+                })
+            },
             loader,
             view: Cell::new(0),
             compact: Cell::new(config.window.compact),
@@ -425,6 +438,7 @@ impl Launcher {
             favicon_wait: RefCell::default(),
             background: RefCell::default(),
         });
+        overlay.add_overlay(&launcher.dialog.root);
         launcher.connect();
         launcher.set_engines(config.web);
         launcher.set_quick_menus(&config.quick);
@@ -687,10 +701,7 @@ impl Launcher {
         self.ask.set_visible(false);
         self.chip.set_text(&menu.title());
         self.chip.set_visible(true);
-        *self.quick.borrow_mut() = Some(QuickView {
-            menu,
-            confirm: None,
-        });
+        *self.quick.borrow_mut() = Some(QuickView { menu, asked: None });
         self.set_query("");
         self.refresh();
         self.show_hints();
@@ -698,35 +709,20 @@ impl Launcher {
         String::new()
     }
 
-    /// The menu's actions `query` finds, or the question about one.
+    /// The menu's actions `query` finds.
     fn quick_rows(&self, query: &str) -> Vec<Row> {
         let quick = self.quick.borrow();
-        let Some(QuickView { menu, confirm }) = quick.as_ref() else {
+        let Some(QuickView { menu, .. }) = quick.as_ref() else {
             return Vec::new();
         };
-        if let Some(i) = *confirm {
-            // Cancel is selected, so a second Return changes nothing.
-            let cancel = Row {
-                title: "Cancel".into(),
-                subtitle: String::new(),
-                icon: Icon::Name("window-close".into()),
-                accessory: String::new(),
-                action: Action::Cancel,
-                card: None,
-            };
-            let mut run = self.quick_row(&menu.actions[i], i, true);
-            run.title.push_str(" now");
-            run.accessory.clear();
-            return vec![cancel, run];
-        }
         let rows = menu.actions.iter().enumerate();
-        let rows: Vec<Row> = rows.map(|(i, a)| self.quick_row(a, i, false)).collect();
+        let rows: Vec<Row> = rows.map(|(i, a)| self.quick_row(a, i)).collect();
         let found = self.ranker.borrow_mut().rank(&rows, query, usize::MAX);
         found.into_iter().map(|i| rows[i].clone()).collect()
     }
 
     /// An action's row, as its app or script looks unless it says otherwise.
-    fn quick_row(&self, action: &quick::Action, i: usize, confirmed: bool) -> Row {
+    fn quick_row(&self, action: &quick::Action, i: usize) -> Row {
         let scripts = self.scripts.borrow();
         let (name, subtitle, own_icon) = match &action.target {
             quick::Target::App(id) => match self.apps.iter().find(|a| a.id() == id) {
@@ -749,14 +745,14 @@ impl Launcher {
                 Icon::Name(icon.into())
             },
             accessory: action.key.map(|k| k.to_string()).unwrap_or_default(),
-            action: Action::Quick { i, confirmed },
+            action: Action::Quick(i),
             card: None,
         }
     }
 
     /// A key typed in a quick action menu: an action's own key runs it, one
-    /// that is text only with the field empty. The question about one takes no text, so a key held
-    /// too long cannot answer it. False leaves the key to the field.
+    /// that is text only with the field empty. False leaves the key to the
+    /// field.
     fn quick_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         let held = |modifier| state.contains(modifier);
         let code = match key.to_unicode().filter(|c| !c.is_control()) {
@@ -773,34 +769,60 @@ impl Launcher {
             held(gdk::ModifierType::SHIFT_MASK),
         );
         let found = match self.quick.borrow().as_ref() {
-            Some(quick) if quick.confirm.is_some() => return true,
             Some(quick) if !key.types() || self.entry.text().is_empty() => quick.menu.find(key),
             _ => None,
         };
         if let Some(i) = found {
-            self.run_quick(i, false);
+            self.pick_quick(i);
         }
         found.is_some()
     }
 
-    /// Runs the `i`th action of the menu shown, or asks about it first.
-    fn run_quick(self: &Rc<Self>, i: usize, confirmed: bool) {
-        let action = match self.quick.borrow_mut().as_mut() {
-            Some(quick) => {
-                let action = quick.menu.actions[i].clone();
-                if action.confirm && !confirmed {
-                    quick.confirm = Some(i);
-                }
-                action
-            }
-            None => return,
-        };
-        if action.confirm && !confirmed {
-            self.set_query("");
-            self.refresh();
-            self.show_hints();
-            return;
+    /// The keys of an open warning; every other is swallowed, so that a key
+    /// held too long, or typed on, cannot answer it.
+    fn dialog_key(self: &Rc<Self>, key: gdk::Key) {
+        use gdk::Key;
+        match key {
+            Key::Escape => self.answer_warning(false),
+            Key::Return | Key::KP_Enter => self.answer_warning(self.dialog.on_run()),
+            Key::Left => self.dialog.select(false),
+            Key::Right => self.dialog.select(true),
+            Key::Tab | Key::ISO_Left_Tab => self.dialog.select(!self.dialog.on_run()),
+            _ => {}
         }
+    }
+
+    /// Closes the warning: its action runs, or the menu is back.
+    fn answer_warning(self: &Rc<Self>, run: bool) {
+        self.dialog.close();
+        let asked = self
+            .quick
+            .borrow_mut()
+            .as_mut()
+            .and_then(|q| q.asked.take());
+        if let Some(i) = asked.filter(|_| run) {
+            self.run_quick(i);
+        }
+    }
+
+    /// Runs the `i`th action of the menu shown, or warns about it first.
+    fn pick_quick(self: &Rc<Self>, i: usize) {
+        let mut quick = self.quick.borrow_mut();
+        let Some(shown) = quick.as_mut().filter(|q| q.menu.actions[i].warning) else {
+            drop(quick);
+            return self.run_quick(i);
+        };
+        shown.asked = Some(i);
+        let row = self.quick_row(&shown.menu.actions[i], i);
+        self.dialog.ask(&row.title, &row.subtitle, &row.icon);
+    }
+
+    fn run_quick(self: &Rc<Self>, i: usize) {
+        let quick = self.quick.borrow();
+        let Some(action) = quick.as_ref().map(|q| q.menu.actions[i].clone()) else {
+            return;
+        };
+        drop(quick);
         match action.target {
             quick::Target::App(id) => {
                 if let Some(i) = self.apps.iter().position(|a| a.id() == id) {
@@ -2127,6 +2149,7 @@ impl Launcher {
         self.stop_run();
         self.engine.set(None);
         self.quick.take();
+        self.dialog.close();
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
             self.script_rows.take();
@@ -2940,6 +2963,10 @@ impl Launcher {
     }
 
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
+        if self.dialog.is_open() {
+            self.dialog_key(key);
+            return glib::Propagation::Stop;
+        }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let clipboard = self.kind() == Kind::Clipboard;
@@ -3167,8 +3194,7 @@ impl Launcher {
                 self.copy_and_hide(CopyRequest::Text(text));
             }
             Action::Script(name) => self.run_script_row(&name),
-            Action::Quick { i, confirmed } => self.run_quick(i, confirmed),
-            Action::Cancel => self.hide(),
+            Action::Quick(i) => self.pick_quick(i),
             Action::Select(value) => self.select(value),
             Action::OpenUrl(url) => {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
@@ -3341,6 +3367,9 @@ impl Launcher {
         if !self.window.is_visible() {
             return Vec::new();
         }
+        if self.dialog.is_open() {
+            return self.dialog.texts();
+        }
         if self.kind() == Kind::Ai {
             return self.chat.texts();
         }
@@ -3398,6 +3427,9 @@ impl Launcher {
     pub fn type_text(&self, text: &str) -> String {
         if !self.window.is_visible() {
             return "error: the window is hidden".into();
+        }
+        if self.dialog.is_open() {
+            return "error: a warning is open".into();
         }
         let field = match self.focused_field() {
             _ if self.kind() == Kind::Ai => self.chat.input.clone(),
@@ -3545,8 +3577,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
-        Action::Quick { .. } => vec![hint("Run", RETURN)],
-        Action::Cancel => vec![hint("Cancel", RETURN)],
+        Action::Quick(_) => vec![hint("Run", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
         Action::Nothing => Vec::new(),
     }
