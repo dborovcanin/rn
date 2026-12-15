@@ -31,6 +31,8 @@ pub enum Icon {
     Path(String),
     /// A file or directory found by search: its type's icon.
     File { path: String, is_dir: bool },
+    /// Text drawn at icon size: an emoji.
+    Glyph(String),
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +45,8 @@ pub enum Action {
     OpenPath { path: String, is_dir: bool },
     /// Copies clipboard entry `id` back.
     Clip(i64),
+    /// Copies this emoji and counts the pick.
+    Emoji(String),
     /// Copies `main`, or `alt` with Ctrl.
     Copy { main: String, alt: String },
     /// Runs the script of this name.
@@ -105,6 +109,8 @@ struct Slot {
     line: gtk::Box,
     card: RefCell<Option<CardSlot>>,
     icon: gtk::Image,
+    /// Shown in place of `icon` for `Icon::Glyph`.
+    glyph: gtk::Label,
     title: gtk::Label,
     subtitle: gtk::Label,
     accessory: gtk::Label,
@@ -163,7 +169,7 @@ impl RowList {
     /// Shows the rows' icons again, from a new icon theme.
     pub fn reload_icons(&self) {
         for (slot, row) in self.slots.borrow().iter().zip(self.rows.borrow().iter()) {
-            self.set_icon(&slot.icon, &row.icon);
+            self.set_icon(slot, &row.icon);
             *slot.shown_icon.borrow_mut() = Some(row.icon.clone());
         }
         for slot in self.slots.borrow().iter().skip(self.rows.borrow().len()) {
@@ -285,7 +291,7 @@ impl RowList {
             slot.subtitle.set_visible(!row.subtitle.is_empty());
             slot.set_accessory(row);
             if slot.shown_icon.borrow().as_ref() != Some(&row.icon) {
-                self.set_icon(&slot.icon, &row.icon);
+                self.set_icon(slot, &row.icon);
                 *slot.shown_icon.borrow_mut() = Some(row.icon.clone());
             }
             slot.row.set_visible(true);
@@ -373,6 +379,10 @@ impl RowList {
     fn make_slot(&self) -> Slot {
         let icon = gtk::Image::new();
         icon.set_pixel_size(ICON_SIZE);
+        let glyph = gtk::Label::new(None);
+        glyph.add_css_class("glyph");
+        glyph.set_size_request(ICON_SIZE, ICON_SIZE);
+        glyph.set_visible(false);
         let label = |class: &str| {
             let label = gtk::Label::new(None);
             label.set_xalign(0.0);
@@ -390,6 +400,7 @@ impl RowList {
         text.append(&subtitle);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         content.append(&icon);
+        content.append(&glyph);
         content.append(&text);
         content.append(&accessory);
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -402,6 +413,7 @@ impl RowList {
             line: content,
             card: RefCell::new(None),
             icon,
+            glyph,
             title,
             subtitle,
             accessory,
@@ -410,8 +422,13 @@ impl RowList {
         }
     }
 
-    fn set_icon(&self, image: &gtk::Image, icon: &Icon) {
+    fn set_icon(&self, slot: &Slot, icon: &Icon) {
+        let glyph = matches!(icon, Icon::Glyph(_));
+        slot.icon.set_visible(!glyph);
+        slot.glyph.set_visible(glyph);
+        let image = &slot.icon;
         match icon {
+            Icon::Glyph(text) => set_text(&slot.glyph, text),
             Icon::Name(name) => icons::set(image, &[name]),
             Icon::ClipboardLink(id) => {
                 if let Some(texture) = self.favicons.borrow().get(id) {

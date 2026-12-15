@@ -578,6 +578,35 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
 }
 
 #[test]
+fn emoji_prefix_finds_by_name_copies_and_lists_the_last_pick_first() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "e: rocket"]);
+    session.wait_titles("rocket", |titles| {
+        titles.first().map(String::as_str) == Some("Rocket")
+    });
+    assert_eq!(
+        session.rows()[0][2],
+        "*:rocket:",
+        "selected, with its shortcode"
+    );
+    session.rn(&["press", "Return"]);
+    let clipboard = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(clipboard.stdout).unwrap(), "🚀");
+    session.rn(&["open", "emoji", ""]);
+    session.wait_titles("rocket first", |titles| {
+        titles.first().map(String::as_str) == Some("Rocket")
+    });
+    assert!(session.rows().len() > 100, "the whole list, not only picks");
+}
+
+#[test]
 fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     let Some(session) = Session::try_start() else {
         return;

@@ -24,6 +24,7 @@ use rn::calc::{self, Answer};
 use rn::calendar;
 use rn::clipboard::{self, Edit as ClipEdit, History as ClipHistory, Kind as ClipKind};
 use rn::config::Engine;
+use rn::emoji;
 use rn::files::{self, CANDIDATES_PER_RESULT};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
@@ -48,6 +49,8 @@ const MAX_APPS: usize = 50;
 const ROOT_FILES: usize = 10;
 const ROOT_COMMANDS: usize = 10;
 const FILES_LIMIT: usize = 100;
+/// Emoji listed at once; typing narrows the rest.
+const MAX_EMOJI: usize = 200;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
 /// How often `@every` scripts are checked for being due.
@@ -1852,11 +1855,11 @@ impl Launcher {
             self.files.reload_if_changed();
             self.reload_scripts_if_changed();
         }
-        // The clipboard, today's date and root's most used rows can change
-        // while hidden.
+        // The clipboard, today's date, the emoji last picked and root's most
+        // used rows can change while hidden.
         let stale = !shown
             && match VIEWS[view].kind {
-                Kind::Clipboard | Kind::Calendar => true,
+                Kind::Clipboard | Kind::Calendar | Kind::Emoji => true,
                 Kind::Root => query.is_empty() && !self.compact.get(),
                 _ => false,
             };
@@ -1979,6 +1982,7 @@ impl Launcher {
         let command = match VIEWS[view].kind {
             Kind::Weather if self.weather.borrow().enabled => RootCommand::Weather,
             Kind::Calendar => RootCommand::Calendar,
+            Kind::Emoji => RootCommand::Emoji,
             _ => return,
         };
         self.frecency
@@ -2229,6 +2233,10 @@ impl Launcher {
                 self.files.cancel(generation);
                 self.rows.set(self.app_rows(&text, MAX_APPS), false);
             }
+            Kind::Emoji => {
+                self.files.cancel(generation);
+                self.rows.set(self.emoji_rows(&text), false);
+            }
             Kind::Files if text.trim().is_empty() => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
@@ -2392,6 +2400,25 @@ impl Launcher {
     }
 
     /// Apps by match and use; by use, then name, when nothing is typed.
+    fn emoji_rows(&self, query: &str) -> Vec<Row> {
+        let now = clipboard::now();
+        let frecency = self.frecency.borrow();
+        let found = emoji::search(&mut self.ranker.borrow_mut(), query, MAX_EMOJI, |e| {
+            rank::boost(&frecency.signals(&e.key()), Weights::APPS, now)
+        });
+        found
+            .into_iter()
+            .map(|e| Row {
+                title: e.title(),
+                subtitle: e.group.into(),
+                icon: Icon::Glyph(e.emoji.into()),
+                accessory: e.shortcode.clone(),
+                action: Action::Emoji(e.emoji.into()),
+                card: None,
+            })
+            .collect()
+    }
+
     fn app_rows(&self, query: &str, limit: usize) -> Vec<Row> {
         let found = self.rank_apps(query, limit);
         self.rows_for_apps(found)
@@ -2436,7 +2463,7 @@ impl Launcher {
             .filter(|script| script.root)
             .map(RootCommand::Script)
             .chain(weather)
-            .chain(std::iter::once(RootCommand::Calendar))
+            .chain([RootCommand::Calendar, RootCommand::Emoji])
     }
 
     /// Root's scripts and built-in commands, with name matches first.
@@ -2923,6 +2950,12 @@ impl Launcher {
                 let text = if second { alt } else { main };
                 self.copy_and_hide(CopyRequest::Text(text));
             }
+            Action::Emoji(text) => {
+                self.frecency
+                    .borrow_mut()
+                    .record(&format!("emoji:{text}"), now);
+                self.copy_and_hide(CopyRequest::Text(text));
+            }
             Action::Script(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
                 let query = match self.kind() {
@@ -3261,6 +3294,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
             hint("Copy path", &["Ctrl", "C"]),
         ],
         Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],
+        Action::Emoji(_) => vec![hint("Copy", RETURN)],
         Action::Copy { .. } => vec![
             hint("Copy", RETURN),
             hint("Copy with expression", CTRL_RETURN),
@@ -3392,6 +3426,7 @@ enum RootCommand<'a> {
     Script(&'a Script),
     Weather,
     Calendar,
+    Emoji,
 }
 
 impl RootCommand<'_> {
@@ -3400,6 +3435,7 @@ impl RootCommand<'_> {
             Self::Script(script) => Cow::Owned(script.key()),
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
+            Self::Emoji => Cow::Borrowed("view:emoji"),
         }
     }
 
@@ -3415,6 +3451,14 @@ impl RootCommand<'_> {
                 action: Action::OpenView(views::index("calendar").expect("calendar view")),
                 card: None,
             }),
+            Self::Emoji => Some(Row {
+                title: "Emoji".into(),
+                subtitle: "Copy an emoji by name".into(),
+                icon: Icon::Glyph("😀".into()),
+                accessory: "e:".into(),
+                action: Action::OpenView(views::index("emoji").expect("emoji view")),
+                card: None,
+            }),
         }
     }
 }
@@ -3425,6 +3469,7 @@ impl rank::Item for RootCommand<'_> {
             Self::Script(script) => rank::Item::name(*script),
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
+            Self::Emoji => "Emoji",
         }
     }
 
@@ -3433,6 +3478,7 @@ impl rank::Item for RootCommand<'_> {
             Self::Script(script) => rank::Item::haystack(*script),
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
+            Self::Emoji => "emoticon smiley symbol picker",
         }
     }
 }

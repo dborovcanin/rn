@@ -14,6 +14,7 @@ diagnostics = []
 [dependencies]
 async-channel = "2.5.0"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+emojis = "0.9"
 fend-core = "1.5.9"
 glib-unix = "0.22"
 gtk4 = { version = "0.11", features = ["v4_12"] }

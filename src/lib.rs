@@ -12,6 +12,7 @@ pub mod clipboard;
 pub mod codex;
 pub mod config;
 pub mod dirs;
+pub mod emoji;
 pub mod files;
 pub mod frecency;
 pub mod icons;

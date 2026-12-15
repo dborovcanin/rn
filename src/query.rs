@@ -9,7 +9,7 @@ use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
 use crate::rank::{self, Ranker, Weights};
 use crate::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
-use crate::{apps, calc, calendar, weather, web};
+use crate::{apps, calc, calendar, emoji, weather, web};
 use serde::Serialize;
 use std::path::Path;
 
@@ -20,10 +20,11 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub icon: String,
-    /// `app`, `file`, `calc`, `weather`, `calendar`, `web` or `clipboard`.
+    /// `app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web` or
+    /// `clipboard`.
     pub kind: &'static str,
     /// What to act on: a desktop-entry id, an absolute path, a result, a
-    /// reading, a URL, or a clipboard entry's id.
+    /// reading, an emoji, a URL, or a clipboard entry's id.
     pub value: String,
 }
 
@@ -109,6 +110,7 @@ pub fn search(
         Some(Kind::Calc) => search.calc(true),
         Some(Kind::Weather) => search.weather(),
         Some(Kind::Calendar) => search.calendar(),
+        Some(Kind::Emoji) => search.emoji(),
         _ => return Err(format!("no view {view:?} to search")),
     }
     search.items.truncate(limit);
@@ -271,6 +273,18 @@ impl Search<'_> {
         }
     }
 
+    fn emoji(&mut self) {
+        let now = clipboard::now();
+        let frecency = &self.frecency;
+        let found = emoji::search(&mut self.ranker, self.query, self.limit, |e| {
+            rank::boost(&frecency.signals(&e.key()), Weights::APPS, now)
+        });
+        for e in found {
+            let parts = [e.title(), e.group.into(), e.emoji.into(), e.emoji.into()];
+            self.push("emoji", "emoji", parts);
+        }
+    }
+
     fn web(&mut self, engine: usize) {
         if self.query.is_empty() {
             return;
@@ -303,6 +317,12 @@ mod tests {
         let calc = search(&config, &dir, "root", "= 2^10", 5).unwrap();
         assert_eq!((calc[0].view.as_str(), calc[0].kind), ("calc", "calc"));
         assert_eq!(calc[0].value, "1024");
+        let emoji = search(&config, &dir, "root", "e: rocket", 5).unwrap();
+        assert_eq!((emoji[0].view.as_str(), emoji[0].kind), ("emoji", "emoji"));
+        assert_eq!(
+            (emoji[0].title.as_str(), emoji[0].value.as_str()),
+            ("Rocket", "🚀")
+        );
         let web = search(&config, &dir, "root", "gh: gtk4 layer", 5).unwrap();
         assert_eq!((web[0].view.as_str(), web[0].kind), ("gh", "web"));
         assert!(

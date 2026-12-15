@@ -23,6 +23,8 @@ pub enum Kind {
     /// The forecast: home, or the place typed.
     Weather,
     Calendar,
+    /// The emoji picker.
+    Emoji,
     /// The AI chat, in place of the search field and the list.
     Ai,
     /// A script's own view; not in `VIEWS`, opened by running the script.
@@ -100,6 +102,13 @@ pub const VIEWS: &[View] = &[
         prefix: Some("cal"),
         lists_when_empty: true,
         kind: Kind::Calendar,
+    },
+    View {
+        name: "emoji",
+        title: "Emoji",
+        prefix: Some("e"),
+        lists_when_empty: true,
+        kind: Kind::Emoji,
     },
     View {
         name: "ai",

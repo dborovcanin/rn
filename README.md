@@ -16,7 +16,7 @@ Rust on GTK4 and `gtk4-layer-shell`, with no extension runtime.
 
 The goal is to cover what a launcher like vicinae is used for day to day
 (applications, files, live text search, clipboard history, calculator and
-conversions, weather, web search, AI chat and custom scripts) in about
+conversions, weather, emoji, web search, AI chat and custom scripts) in about
 100 MB of memory, with view prefixes typed straight into the field (`f:`,
 `c:`, `=`) and a read-only API for other programs.
 
@@ -54,6 +54,11 @@ Usable day to day:
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, and Enter copies the selected ISO date.
   Click Today or press Ctrl+Home to return to today.
+- **Emoji**: `e:` lists every emoji in Unicode 18, by name, with its
+  GitHub shortcode. A name, a shortcode (`joy`), a group (`animals`) or the
+  emoji itself finds it; Return copies it. The ones you pick come first.
+  Skin-tone variants show when the query says `skin` or `tone`
+  (`thumbs up dark skin`).
 - **Web search**: `web: query` opens DuckDuckGo, and each engine in the
   config has its own prefix (`gh:`, `aw:`, `rs:` by default).
 - **AI chat** through the AI command-line tools you have installed and
@@ -135,7 +140,7 @@ and publishes the release.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, calendar, ai
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, calendar, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
@@ -162,7 +167,7 @@ on stdout, every request with `"version": 1`.
 | `{"version":1,"op":"list","query":"","before":null}` | a page of 50 clipboard entries, newest first, and `next_before` for the next page |
 | `{"version":1,"op":"get","id":42}` | the entry's text, or `{"result":"png","bytes":N}` and the PNG |
 | `{"version":1,"op":"thumbnail","id":42,"max_size":480}` | an image entry scaled to fit `max_size` |
-| `{"version":1,"op":"search","view":"files","query":"report","limit":20}` | the view's best items, each with a `value` to act on: a path, a desktop-entry id, a URL, a result |
+| `{"version":1,"op":"search","view":"files","query":"report","limit":20}` | the view's best items, each with a `value` to act on: a path, a desktop-entry id, an emoji, a URL, a result |
 | `{"version":1,"op":"views"}` | the views and web search engines a search can name |
 
 The clipboard operations follow the clipboard-history protocol of the
@@ -177,7 +182,8 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `width` and `height`. Pass `next_before` back as `before`, unread; it is
   `null` on the last page. `get` gives a file copy as paths, one a line.
 - **Search items:** `view`, `provider`, `title`, `subtitle`, `icon`,
-  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `web`, `clipboard`) and
+  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web`,
+  `clipboard`) and
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
   only; nothing is ever fetched. Calendar returns the ISO date for the

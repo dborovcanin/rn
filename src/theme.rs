@@ -217,6 +217,7 @@ list.rows > row.card.selected .calc {{ background: {selected}; }}
   padding: 1px 8px; font-size: {small}; opacity: 0.8;
 }}
 .accessory {{ opacity: 0.6; font-size: {small}; margin-left: 8px; }}
+.glyph {{ font-size: 24px; }}
 .accessory .pinned-star {{ transform: translateY(-2px); }}
 .preview {{ margin-left: 12px; padding-left: 12px; border-left: 1px solid {line}; }}
 .preview separator {{ background: {line}; min-height: 1px; }}
