@@ -1991,6 +1991,10 @@ command = "{rn} quick power"
 key = "F5"
 title = "Fresh"
 command = "echo fresh > ~/fresh"
+[[quick.main]]
+key = "Ctrl+Alt+w"
+title = "Wide"
+command = "echo wide >> ~/wide"
 {extra}"#,
                 rn = common::RN
             ),
@@ -2062,7 +2066,7 @@ command = "echo fresh > ~/fresh"
     // Apps and scripts, under their own names.
     session.rn(&["quick", "main"]);
     let titles = session.wait_titles("main", |t| !t.is_empty());
-    assert_eq!(titles, ["Jotter", "Note", "Power", "Fresh"]);
+    assert_eq!(titles, ["Jotter", "Note", "Power", "Fresh", "Wide"]);
     session.rn(&["press", "j"]);
     assert_eq!(wait_file(&session, "app"), "app\n");
     session.rn(&["quick", "main"]);
@@ -2080,6 +2084,13 @@ command = "echo fresh > ~/fresh"
     session.rn(&["type", "note"]);
     assert_eq!(session.rn(&["press", "alt+p"]).0, "");
     session.wait_titles("nested", |t| t.first().is_some_and(|t| t == "Suspend"));
+
+    // Ctrl+W deletes a word; with Alt too it is a key like any other.
+    session.rn(&["quick", "main"]);
+    session.rn(&["type", "note"]);
+    session.wait_titles("filtered", |t| t == ["Note"]);
+    assert_eq!(session.rn(&["press", "ctrl+alt+w"]).0, "");
+    assert_eq!(wait_file(&session, "wide"), "wide\n");
 
     // Root is itself again after a menu, and a reload brings a new one.
     session.rn(&["open", "root", "Jotter"]);
@@ -2157,6 +2168,16 @@ command = "true"
     session.rn(&["open", "root", "zorbl"]);
     let titles = session.wait_titles("a used script", |t| t.len() >= 3);
     assert_eq!(titles[..3], ["Zorblu", "Zorbla", "Zorble"]);
+
+    // Disabled while root lists it, it leaves the list.
+    let path = config.join("config.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replace("[quick.zorbla]", "[quick.zorbla]\nenabled = false");
+    std::fs::write(&path, text).unwrap();
+    session.rn(&["reload"]);
+    session.wait_titles("without the menu", |t| {
+        t.starts_with(&["Zorblu".into(), "Zorble".into()]) && !t.contains(&"Zorbla".into())
+    });
 
     // Out of the search, yet there.
     session.rn(&["quick", "zorblock"]);

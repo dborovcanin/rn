@@ -647,7 +647,9 @@ impl Launcher {
         {
             self.center_on(&monitor);
         }
-        if self.compact.replace(config.window.compact) != config.window.compact {
+        // Root may list a menu, a script, an engine or the weather as it was.
+        let compact = config.window.compact;
+        if self.compact.replace(compact) != compact || self.kind() == Kind::Root {
             self.refresh();
         }
     }
@@ -2956,7 +2958,11 @@ impl Launcher {
                 })
         {
             self.open_directory_picker(&field);
-        } else if ctrl && !shift && (key == gdk::Key::w || key == gdk::Key::W) {
+        } else if ctrl
+            && !shift
+            && !state.contains(gdk::ModifierType::ALT_MASK)
+            && (key == gdk::Key::w || key == gdk::Key::W)
+        {
             // In whichever field has the cursor: search, a script's, the chat's.
             if let Some(field) = gtk::prelude::GtkWindowExt::focus(&self.window)
                 .and_then(|f| f.downcast::<gtk::Editable>().ok())
@@ -3157,7 +3163,7 @@ impl Launcher {
             Action::Quick(i) => self.pick_quick(i),
             Action::OpenQuick(name) => {
                 let menus = self.quick_menus.borrow();
-                let menu = menus.iter().find(|m| m.name == name).cloned();
+                let menu = menus.iter().find(|m| m.enabled && m.name == name).cloned();
                 drop(menus);
                 if let Some(menu) = menu {
                     // Only picks here count: a menu's own key binding would
