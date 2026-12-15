@@ -70,6 +70,8 @@ pub enum Action {
     /// Runs the `i`th action of the quick action menu shown, after asking
     /// when it has a `warning`.
     Quick(usize),
+    /// A quick action whose app or script is missing.
+    Unavailable,
     /// Shown only, as a calculator error.
     Nothing,
 }
@@ -295,6 +297,12 @@ impl RowList {
         }
         let shown_before = self.rows.borrow().len();
         for (slot, row) in slots.iter().zip(&rows) {
+            slot.row
+                .set_opacity(if matches!(row.action, Action::Unavailable) {
+                    0.5
+                } else {
+                    1.0
+                });
             slot.show_card(row.card.as_ref());
             if row.card.is_some() {
                 slot.row.set_visible(true);

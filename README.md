@@ -375,6 +375,9 @@ The pop-up of a `warning` action opens on Cancel. Left, Right and Tab move
 between its buttons and Return takes one; Escape, or a click beside it, goes
 back to the menu.
 
+Missing apps and scripts appear dimmed with their shortcuts disabled. Menus
+with no valid actions are omitted and reported by `rn check`.
+
 A command that fails shows a notification. `rn check` lists the menus and
 what is wrong in them.
 

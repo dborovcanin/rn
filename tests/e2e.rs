@@ -2183,3 +2183,64 @@ command = "true"
     session.rn(&["quick", "zorblock"]);
     session.wait_titles("disabled", |t| t == ["Secret"]);
 }
+
+#[test]
+fn quick_menus_use_display_titles_and_skip_unavailable_actions() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("vendor.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Quuxify\nExec=true\n",
+    )
+    .unwrap();
+    add_script(&session, "helper", "#!/bin/sh\n# @title Frobnicate\n");
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        r#"
+[quick.emptytest]
+[[quick.toolbox]]
+app = "vendor"
+[[quick.toolbox]]
+script = "helper"
+[[quick.toolbox]]
+app = "missing-app"
+key = "x"
+warning = true
+[[quick.toolbox]]
+script = "missing-script"
+key = "y"
+warning = true
+"#,
+    )
+    .unwrap();
+    for query in ["Quuxify", "Frobnicate"] {
+        session.rn(&["open", "root", query]);
+        session.wait_titles("menu by action title", |t| t.iter().any(|v| v == "Toolbox"));
+        let row = session
+            .rows()
+            .into_iter()
+            .find(|r| r[0] == "Toolbox")
+            .unwrap();
+        assert!(row[1].starts_with("Quuxify, Frobnicate"), "{row:?}");
+    }
+    assert!(session.rn(&["quick", "emptytest"]).0.contains("no menu"));
+    session.rn(&["quick", "toolbox"]);
+    let titles = session.wait_titles("toolbox", |t| t.len() == 4);
+    for (i, key) in [(2, "x"), (3, "y")] {
+        assert!(session.rows()[i][2].is_empty());
+        assert!(session.rn(&["press", key]).0.contains("does nothing here"));
+        session.rn(&["type", &titles[i]]);
+        session.wait_titles("missing target", |t| t == [titles[i].clone()]);
+        session.rn(&["press", "Return"]);
+        assert_eq!(session.rows()[0][0], titles[i]);
+        session.rn(&["type", ""]);
+        session.wait_titles("all actions", |t| t == titles);
+    }
+    add_script(&session, "helper", "#!/bin/sh\n# @title RenamedHelper\n");
+    session.rn(&["reload"]);
+    session.rn(&["open", "root", "RenamedHelper"]);
+    session.wait_titles("updated title", |t| t.iter().any(|v| v == "Toolbox"));
+}

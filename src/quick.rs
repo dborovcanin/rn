@@ -220,12 +220,6 @@ impl Action {
         })
     }
 
-    /// Its title, or the app or script it is for.
-    fn label(&self) -> &str {
-        let (Target::App(name) | Target::Script(name) | Target::Command(name)) = &self.target;
-        self.title.as_deref().unwrap_or(name)
-    }
-
     /// The icon to show, with `own` the app's or the script's.
     pub fn icon<'a>(&'a self, own: Option<&'a str>) -> &'a str {
         self.icon.as_deref().or(own).unwrap_or(COMMAND_ICON)
@@ -332,8 +326,12 @@ pub fn menus(table: &toml::Table) -> (Vec<Menu>, Vec<String>) {
                 Err(error) => warn(format!("{error}; it is left out")),
             }
         }
-        let titles: Vec<&str> = menu.actions.iter().map(Action::label).collect();
-        menu.summary = titles.join(", ");
+        if menu.actions.is_empty() {
+            warnings.push(format!(
+                "quick.{name}: no valid actions; the menu is left out"
+            ));
+            continue;
+        }
         menus.push(menu);
     }
     (menus, warnings)
@@ -451,7 +449,6 @@ mod tests {
             (full.icon.as_str(), full.enabled),
             ("system-shutdown", false)
         );
-        assert_eq!(full.summary, "Off, firefox");
         assert_eq!((short.icon.as_str(), short.enabled), (MENU_ICON, true));
         // Mistakes in the settings keep their defaults, and the actions.
         assert_eq!((wrong.icon.as_str(), wrong.enabled), (MENU_ICON, true));
@@ -469,8 +466,9 @@ mod tests {
              [[quick.a]]\nscript = \"\"\n\
              [[quick.a]]\napp = \"x\"\nicon = \"\"\n",
         );
-        assert!(menus[0].actions.is_empty(), "{menus:?}");
-        assert_eq!(warnings.len(), 6, "{warnings:?}");
+        assert!(menus.is_empty(), "{menus:?}");
+        assert!(warnings.last().unwrap().contains("no valid actions"));
+        assert_eq!(warnings.len(), 7, "{warnings:?}");
         assert_eq!(
             warnings[0],
             "quick.a: action 1: title is empty; it is left out"

@@ -242,6 +242,13 @@ struct QuickView {
     asked: Option<usize>,
 }
 
+struct QuickDetails<'a> {
+    title: &'a str,
+    subtitle: &'a str,
+    icon: &'a str,
+    available: bool,
+}
+
 impl Launcher {
     pub fn new() -> Rc<Self> {
         let display = gdk::Display::default().expect("GTK is initialised");
@@ -674,6 +681,19 @@ impl Launcher {
             eprintln!("rn: {warning}");
         }
         *self.quick_menus.borrow_mut() = menus;
+        self.update_menu_summaries();
+    }
+
+    fn update_menu_summaries(&self) {
+        let scripts = self.scripts.borrow();
+        for menu in self.quick_menus.borrow_mut().iter_mut() {
+            menu.summary = menu
+                .actions
+                .iter()
+                .map(|action| self.quick_details(action, &scripts).title)
+                .collect::<Vec<_>>()
+                .join(", ");
+        }
     }
 
     /// `rn quick <menu>`: shows the menu, or hides the window when it shows
@@ -726,27 +746,54 @@ impl Launcher {
         found.into_iter().map(|i| rows[i].clone()).collect()
     }
 
-    /// An action's row, as its app or script looks unless it says otherwise.
+    /// Resolve the same title and availability for root, the menu and shortcuts.
+    fn quick_details<'a>(
+        &'a self,
+        action: &'a quick::Action,
+        scripts: &'a Scripts,
+    ) -> QuickDetails<'a> {
+        let (name, subtitle, icon, available): (&str, &str, Option<&str>, bool) =
+            match &action.target {
+                quick::Target::App(id) => match self.apps.iter().find(|a| a.id() == id) {
+                    Some(app) => (&app.name, &app.subtitle, Some(&app.icon), true),
+                    None => (id, "This application is not installed", None, false),
+                },
+                quick::Target::Script(name) => match scripts.get(name) {
+                    Some(s) => (&s.title, &s.subtitle, Some(&s.icon), true),
+                    None => (name, "There is no such script", None, false),
+                },
+                quick::Target::Command(line) => (line, line, None, true),
+            };
+        QuickDetails {
+            title: action.title.as_deref().unwrap_or(name),
+            subtitle,
+            icon: action.icon(icon),
+            available,
+        }
+    }
+
     fn quick_row(&self, action: &quick::Action, i: usize) -> Row {
         let scripts = self.scripts.borrow();
-        let (name, subtitle, own_icon) = match &action.target {
-            quick::Target::App(id) => match self.apps.iter().find(|a| a.id() == id) {
-                Some(app) => (&app.name, app.subtitle.clone(), Some(app.icon.as_str())),
-                None => (id, "This application is not installed".into(), None),
-            },
-            quick::Target::Script(name) => match scripts.get(name) {
-                Some(s) => (&s.title, s.subtitle.clone(), Some(s.icon.as_str())),
-                None => (name, "There is no such script".into(), None),
-            },
-            quick::Target::Command(line) => (line, line.clone(), None),
-        };
-        let icon = action.icon(own_icon);
-        Row {
-            title: action.title.as_ref().unwrap_or(name).clone(),
+        let QuickDetails {
+            title,
             subtitle,
+            icon,
+            available,
+        } = self.quick_details(action, &scripts);
+        Row {
+            title: title.into(),
+            subtitle: subtitle.into(),
             icon: named_icon(icon),
-            accessory: action.key.map(|k| k.to_string()).unwrap_or_default(),
-            action: Action::Quick(i),
+            accessory: action
+                .key
+                .filter(|_| available)
+                .map(|k| k.to_string())
+                .unwrap_or_default(),
+            action: if available {
+                Action::Quick(i)
+            } else {
+                Action::Unavailable
+            },
             card: None,
         }
     }
@@ -770,7 +817,12 @@ impl Launcher {
             held(gdk::ModifierType::SHIFT_MASK),
         );
         let found = match self.quick.borrow().as_ref() {
-            Some(quick) if !key.types() || self.entry.text().is_empty() => quick.menu.find(key),
+            Some(quick) if !key.types() || self.entry.text().is_empty() => {
+                quick.menu.find(key).filter(|&i| {
+                    self.quick_details(&quick.menu.actions[i], &self.scripts.borrow())
+                        .available
+                })
+            }
             _ => None,
         };
         if let Some(i) = found {
@@ -1153,6 +1205,10 @@ impl Launcher {
                 eprintln!("rn: {warning}");
             }
             *self.scripts.borrow_mut() = scripts;
+            self.update_menu_summaries();
+            if self.kind() == Kind::Quick {
+                self.refresh();
+            }
         }
     }
 
@@ -3190,7 +3246,7 @@ impl Launcher {
                 self.entry.set_position(-1);
             }
             Action::MoreFiles => self.more_files(),
-            Action::Nothing => {}
+            Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
     }
@@ -3557,7 +3613,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         Action::OpenQuick(_) => vec![hint("Open menu", RETURN)],
         Action::Quick(_) => vec![hint("Run", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
-        Action::Nothing => Vec::new(),
+        Action::Unavailable | Action::Nothing => Vec::new(),
     }
 }
 
