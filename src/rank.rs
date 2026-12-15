@@ -23,6 +23,7 @@ pub trait Item {
 pub struct Ranker {
     matcher: Matcher,
     buf: Vec<char>,
+    indices: Vec<u32>,
 }
 
 impl Default for Ranker {
@@ -30,6 +31,7 @@ impl Default for Ranker {
         Self {
             matcher: Matcher::new(Config::DEFAULT),
             buf: Vec::new(),
+            indices: Vec::new(),
         }
     }
 }
@@ -153,14 +155,56 @@ impl Ranker {
                 let name = pattern
                     .score(Utf32Str::new(item.name(), &mut self.buf), &mut self.matcher)
                     .map(|s| s.saturating_mul(2));
-                let rest = pattern.score(
+                let rest = tight_score(
+                    &pattern,
                     Utf32Str::new(item.haystack(), &mut self.buf),
                     &mut self.matcher,
+                    &mut self.indices,
                 );
                 name.max(rest).map(|score| (score, i))
             })
             .collect()
     }
+}
+
+/// Matched characters this many in a row count even inside a word.
+const TIGHT_RUN: usize = 3;
+
+/// `pattern`'s score in `text` when the match is tight: every run of
+/// matched characters starts a word or is `TIGHT_RUN` long. Letters picked
+/// one by one out of long text ("magistrala" across "file manager written
+/// in Rust…") are noise, while "fm" for "file manager" is not.
+fn tight_score(
+    pattern: &Pattern,
+    text: Utf32Str,
+    matcher: &mut Matcher,
+    indices: &mut Vec<u32>,
+) -> Option<u32> {
+    indices.clear();
+    let score = pattern.indices(text, matcher, indices)?;
+    indices.sort_unstable();
+    indices.dedup();
+    let starts_word = |i: u32| {
+        let c = text.get(i);
+        i == 0 || {
+            let before = text.get(i - 1);
+            !before.is_alphanumeric() || before.is_lowercase() && c.is_uppercase()
+        }
+    };
+    let mut k = 0;
+    while k < indices.len() {
+        let start = indices[k];
+        let run = indices[k..]
+            .iter()
+            .zip(start..)
+            .take_while(|(i, expected)| **i == *expected)
+            .count();
+        if run < TIGHT_RUN && !starts_word(start) {
+            return None;
+        }
+        k += run;
+    }
+    Some(score)
 }
 
 /// What an item's boost is made of. Times are Unix seconds.
@@ -277,6 +321,25 @@ mod tests {
         assert_eq!(found.first(), Some(&1));
         assert!(found.contains(&3));
         assert!(!found.contains(&2));
+    }
+
+    #[test]
+    fn haystack_matches_must_be_tight() {
+        const APPS: &[It] = &[
+            It(
+                "Yazi File Manager",
+                "Blazing fast terminal file manager written in Rust, based on async I/O",
+            ),
+            It("LibreOffice Calc", "Spreadsheet LibreOffice"),
+        ];
+        let mut ranker = Ranker::default();
+        // Letters picked one by one across the description.
+        assert!(ranker.rank(APPS, "magistrala", 10).is_empty());
+        // Word starts, a run inside a word, and a camel-case start.
+        assert_eq!(ranker.rank(APPS, "fama", 10), [0]);
+        assert_eq!(ranker.rank(APPS, "anag", 10), [0]);
+        assert_eq!(ranker.rank(APPS, "sheet", 10), [1]);
+        assert_eq!(ranker.rank(APPS, "o", 10), [1, 0]);
     }
 
     #[test]
