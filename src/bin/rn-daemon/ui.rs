@@ -656,8 +656,15 @@ impl Launcher {
         }
         // Root may list a menu, a script, an engine or the weather as it was.
         let compact = config.window.compact;
-        if self.compact.replace(compact) != compact || self.kind() == Kind::Root {
-            self.refresh();
+        let changed = self.compact.replace(compact) != compact;
+        if changed || self.kind() == Kind::Root {
+            if self.window.is_visible() {
+                self.refresh();
+            } else {
+                // Listed again when shown: a file search now would keep the
+                // index mapped until the next hide.
+                self.settled.set(false);
+            }
         }
     }
 

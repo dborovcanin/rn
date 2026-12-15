@@ -2179,6 +2179,25 @@ command = "true"
         t.starts_with(&["Zorblu".into(), "Zorble".into()]) && !t.contains(&"Zorbla".into())
     });
 
+    // The same with the window hidden, and the query still in the field.
+    let write_enabled = |enabled: bool| {
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (old, new) = (
+            format!("enabled = {}", !enabled),
+            format!("enabled = {enabled}"),
+        );
+        std::fs::write(&path, text.replacen(&old, &new, 1)).unwrap();
+        session.rn(&["reload"]);
+    };
+    write_enabled(true);
+    session.wait_titles("the menu is back", |t| t.contains(&"Zorbla".into()));
+    session.rn(&["press", "Escape"]);
+    write_enabled(false);
+    session.rn(&["open", "root", "zorbl"]);
+    session.wait_titles("hidden, without the menu", |t| {
+        t.contains(&"Zorble".into()) && !t.contains(&"Zorbla".into())
+    });
+
     // Out of the search, yet there.
     session.rn(&["quick", "zorblock"]);
     session.wait_titles("disabled", |t| t == ["Secret"]);
