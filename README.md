@@ -12,7 +12,7 @@
 A small launcher for sway: one window, one search field, one list. Written in
 Rust on GTK4 and `gtk4-layer-shell`, with no extension runtime.
 
-<p align="center"><img src="assets/screenshot.png" alt="rn showing apps and files for the query re" width="640"></p>
+<p align="center"><img src="assets/demo.gif" alt="rn searching apps and files, converting feet to centimeters, and finding an emoji" width="640"></p>
 
 The goal is to cover what a launcher like vicinae is used for day to day
 (applications, files, live text search, clipboard history, calculator and
@@ -465,6 +465,7 @@ Each follows its XDG variable when set.
 
 ```sh
 make test             # unit tests and end-to-end tests in a headless sway
+python3 scripts/demo.py # regenerate assets/demo.gif with stock Sway, swaybg, grim and ImageMagick 7
 make perf             # speed and memory against their budgets (release build)
 make fuzz             # every fuzz target for FUZZ_TIME seconds (nightly, cargo-fuzz)
 ```
