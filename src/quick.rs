@@ -113,10 +113,16 @@ fn lower(char: char) -> char {
 
 impl Action {
     fn parse(value: &toml::Value) -> Result<Self, String> {
-        let entry: Entry = value
+        let mut entry: Entry = value
             .clone()
             .try_into()
             .map_err(|e: toml::de::Error| e.message().to_string())?;
+        // First, so that ".desktop" alone is seen to be empty.
+        if let Some(app) = &mut entry.app
+            && let Some(id) = app.strip_suffix(".desktop")
+        {
+            *app = id.into();
+        }
         for (field, value) in [
             ("title", &entry.title),
             ("icon", &entry.icon),
@@ -129,9 +135,7 @@ impl Action {
             }
         }
         let target = match (entry.app, entry.script, entry.command) {
-            (Some(app), None, None) => {
-                Target::App(app.strip_suffix(".desktop").unwrap_or(&app).into())
-            }
+            (Some(app), None, None) => Target::App(app),
             (None, Some(script), None) => Target::Script(script),
             (None, None, Some(command)) => Target::Command(command),
             _ => return Err("give one of app, script and command".into()),
@@ -291,11 +295,12 @@ mod tests {
             "[[quick.a]]\ntitle = \"\"\ncommand = \"true\"\n\
              [[quick.a]]\ntitle = \"Blank\"\ncommand = \"  \"\n\
              [[quick.a]]\napp = \"\"\n\
+             [[quick.a]]\napp = \".desktop\"\n\
              [[quick.a]]\nscript = \"\"\n\
              [[quick.a]]\napp = \"x\"\nicon = \"\"\n",
         );
         assert!(menus[0].actions.is_empty(), "{menus:?}");
-        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert_eq!(warnings.len(), 6, "{warnings:?}");
         assert_eq!(
             warnings[0],
             "quick.a: action 1: title is empty; it is left out"
