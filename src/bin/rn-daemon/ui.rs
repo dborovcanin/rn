@@ -46,9 +46,10 @@ const FOOTER_HEIGHT: i32 = 32;
 const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
-const ROOT_FILES: usize = 10;
+const ROOT_FILES: usize = 100;
 const ROOT_COMMANDS: usize = 10;
-const FILES_LIMIT: usize = 100;
+/// Files listed in `f:` at first, and added by each "Show more".
+const FILES_LIMIT: usize = 1000;
 /// Emoji listed at once; typing narrows the rest.
 const MAX_EMOJI: usize = 100;
 /// Rows a list or live script may print in one run.
@@ -210,6 +211,9 @@ pub struct Launcher {
     /// Whether the apps of the newest root query are shown yet.
     root_apps_shown: Cell<bool>,
     root_files_pending: Cell<bool>,
+    /// Files `f:` lists for the query: `FILES_LIMIT` more each time its
+    /// last row is picked, back to `FILES_LIMIT` with every new query.
+    files_shown: Cell<usize>,
     /// Whether every result of the newest query is listed: a window hidden
     /// before its files came lists the query again when shown.
     settled: Cell<bool>,
@@ -397,6 +401,7 @@ impl Launcher {
             root_wait: RefCell::default(),
             root_apps_shown: Cell::new(false),
             root_files_pending: Cell::new(false),
+            files_shown: Cell::new(FILES_LIMIT),
             settled: Cell::new(true),
             listed: Cell::new(Kind::Root),
             me: me.clone(),
@@ -2129,6 +2134,7 @@ impl Launcher {
         self.calc_pending.borrow_mut().take();
         self.calculating.set(false);
         self.root_files_pending.set(false);
+        self.files_shown.set(FILES_LIMIT);
         self.stop_root_wait();
         let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
@@ -2532,8 +2538,10 @@ impl Launcher {
         let limit = if kind == Kind::Root {
             ROOT_FILES
         } else {
-            FILES_LIMIT
+            self.files_shown.get()
         };
+        // Past `limit` the index found more than are listed.
+        let more = found.candidates.len() > limit;
         let now = clipboard::now();
         let ranked = files::rank_with_history(
             found.candidates,
@@ -2542,7 +2550,7 @@ impl Launcher {
             now,
             limit,
         );
-        let files: Vec<Row> = ranked
+        let mut files: Vec<Row> = ranked
             .into_iter()
             .map(|c| {
                 let path = c.hit.path;
@@ -2570,6 +2578,9 @@ impl Launcher {
                 }
             })
             .collect();
+        if more {
+            files.push(more_files_row(kind, &found.query));
+        }
         if kind == Kind::Root {
             let apps = self.root_apps.borrow();
             let split = self.root_split.get().min(apps.len());
@@ -2582,8 +2593,30 @@ impl Launcher {
             self.root_apps_shown.set(true);
             self.rows.set(rows, keep);
         } else {
-            self.rows.set(files, false);
+            // A page added: the selection stays on its first row, where
+            // "Show more" was.
+            self.rows.set(files, self.files_shown.get() > FILES_LIMIT);
         }
+    }
+
+    /// Root: `f:` for the same query. `f:`: the next `FILES_LIMIT` files,
+    /// searched again with the bigger limit.
+    fn more_files(&self) {
+        let query = self.entry.text().to_string();
+        if self.kind() == Kind::Root {
+            self.set_view(views::index("files").expect("files view"));
+            self.set_query(&query);
+            self.entry.set_position(-1);
+            self.refresh();
+            return;
+        }
+        let shown = self.files_shown.get() + FILES_LIMIT;
+        self.files_shown.set(shown);
+        let generation = self.next_generation();
+        self.files
+            .request(generation, query, shown * CANDIDATES_PER_RESULT);
+        self.loader.set_loading(true);
+        self.settled.set(false);
     }
 
     fn set_clip_rows(&self, query: &str) {
@@ -2992,6 +3025,7 @@ impl Launcher {
                 self.entry.set_text(&name);
                 self.entry.set_position(-1);
             }
+            Action::MoreFiles => self.more_files(),
             Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
@@ -3306,7 +3340,31 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
+        Action::MoreFiles => vec![hint("Show more", RETURN)],
         Action::Nothing => Vec::new(),
+    }
+}
+
+/// The row after the files listed when the index found more.
+fn more_files_row(kind: Kind, query: &str) -> Row {
+    let (title, subtitle) = if kind == Kind::Root {
+        (
+            "More files".to_string(),
+            format!("Every file matching “{query}”"),
+        )
+    } else {
+        (
+            "Show more".to_string(),
+            format!("The next {FILES_LIMIT} files"),
+        )
+    };
+    Row {
+        title,
+        subtitle,
+        icon: Icon::Name("view-more".into()),
+        accessory: String::new(),
+        action: Action::MoreFiles,
+        card: None,
     }
 }
 

@@ -63,6 +63,8 @@ pub enum Action {
     WeatherPlace(usize),
     /// Shows the forecast for this place, typed into `w:`.
     ShowPlace(String),
+    /// Root: opens `f:` for the query. `f:`: lists the next page of files.
+    MoreFiles,
     /// Shown only, as a calculator error.
     Nothing,
 }
