@@ -4,9 +4,9 @@
 pub const ROOT: &str = "root";
 /// Root considers files starting at this many characters of input.
 pub const ROOT_FILES_FROM: usize = 2;
-/// Results whose app names match get this many slots before file results.
+/// Apps, menus and scripts whose names match get this many slots before file results.
 pub const ROOT_APPS_FIRST: usize = 6;
-/// Maximum number of app matches considered for the root view.
+/// Maximum number of apps, menus and scripts considered for the root view.
 pub const ROOT_APP_CANDIDATES: usize = 50;
 
 /// What a view lists.

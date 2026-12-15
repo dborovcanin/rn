@@ -49,7 +49,6 @@ const CLIP_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
 const ROOT_FILES: usize = 100;
-const ROOT_COMMANDS: usize = 10;
 /// Files listed in `f:` at first, and added by each "Show more".
 const FILES_LIMIT: usize = 1000;
 /// Emoji listed at once; typing narrows the rest.
@@ -697,16 +696,20 @@ impl Launcher {
             );
         };
         drop(menus);
+        self.show_quick(menu);
+        String::new()
+    }
+
+    fn show_quick(&self, menu: quick::Menu) {
         self.set_view(0);
         self.ask.set_visible(false);
-        self.chip.set_text(&menu.title());
+        self.chip.set_text(&menu.title);
         self.chip.set_visible(true);
         *self.quick.borrow_mut() = Some(QuickView { menu, asked: None });
         self.set_query("");
         self.refresh();
         self.show_hints();
         self.present();
-        String::new()
     }
 
     /// The menu's actions `query` finds.
@@ -739,11 +742,7 @@ impl Launcher {
         Row {
             title: action.title.as_ref().unwrap_or(name).clone(),
             subtitle,
-            icon: if icon.starts_with('/') {
-                Icon::Path(icon.into())
-            } else {
-                Icon::Name(icon.into())
-            },
+            icon: named_icon(icon),
             accessory: action.key.map(|k| k.to_string()).unwrap_or_default(),
             action: Action::Quick(i),
             card: None,
@@ -2189,9 +2188,9 @@ impl Launcher {
 
     fn record_view_use(&self, view: usize) {
         let command = match VIEWS[view].kind {
-            Kind::Weather if self.weather.borrow().enabled => RootCommand::Weather,
-            Kind::Calendar => RootCommand::Calendar,
-            Kind::Emoji => RootCommand::Emoji,
+            Kind::Weather if self.weather.borrow().enabled => RootItem::Weather,
+            Kind::Calendar => RootItem::Calendar,
+            Kind::Emoji => RootItem::Emoji,
             _ => return,
         };
         self.frecency
@@ -2404,18 +2403,13 @@ impl Launcher {
                 self.rows.set(rows, false);
             }
             Kind::Root => {
-                // Calculator; apps and commands whose names match; files;
-                // the rest.
+                // Calculator; apps, menus and commands whose names match;
+                // files; the rest.
                 let mut rows = self.start_calculation(&text, false, generation);
-                let (apps, by_name) = self.root_app_rows(&text);
-                let (commands, commands_by_name) = self.root_command_rows(&text);
-                let mut apps = apps.into_iter();
-                let mut commands = commands.into_iter();
-                rows.extend(apps.by_ref().take(by_name.min(ROOT_APPS_FIRST)));
-                rows.extend(commands.by_ref().take(commands_by_name));
-                self.root_split.set(rows.len());
-                rows.extend(apps);
-                rows.extend(commands);
+                let (items, by_name) = self.root_item_rows(&text);
+                let first = rows.len() + by_name.min(ROOT_APPS_FIRST);
+                self.root_split.set(first);
+                rows.extend(items);
                 *self.root_apps.borrow_mut() = rows;
                 // Typing in a shown list: one change a key, apps and files
                 // together, instead of the files dropping out and back in.
@@ -2581,36 +2575,24 @@ impl Launcher {
         }
     }
 
-    /// Root before anything is typed, when not compact: the apps and
-    /// scripts used most, then apps by name to fill the rows.
+    /// Root before anything is typed, when not compact: what is used most,
+    /// then apps by name to fill the rows.
     fn top_rows(&self) -> Vec<Row> {
-        enum Top<'a> {
-            App(usize),
-            Command(RootCommand<'a>),
-        }
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
-        let boost = |key: &str| rank::boost(&frecency.signals(key), Weights::APPS, now);
-        let scripts = self.scripts.borrow();
-        let apps = self
-            .apps
-            .iter()
-            .enumerate()
-            .map(|(i, app)| (boost(&app.key()), Top::App(i)));
-        let commands = self
-            .root_commands(&scripts)
-            .map(|command| (boost(&command.key()), Top::Command(command)))
-            .filter(|(b, _)| *b > 0.0);
-        let mut top: Vec<_> = apps.chain(commands).collect();
+        let (scripts, menus) = (self.scripts.borrow(), self.quick_menus.borrow());
+        let mut top: Vec<_> = self
+            .root_items(&scripts, &menus)
+            .map(|item| {
+                let signals = frecency.signals(&item.key());
+                (rank::boost(&signals, Weights::APPS, now), item)
+            })
+            .filter(|(boost, item)| *boost > 0.0 || matches!(item, RootItem::App(..)))
+            .collect();
         // Stable: unused apps stay in name order.
         top.sort_by(|a, b| b.0.total_cmp(&a.0));
         top.truncate(ROOT_TOP);
-        top.into_iter()
-            .filter_map(|(_, top)| match top {
-                Top::App(i) => Some(self.rows_for_apps(vec![i]).remove(0)),
-                Top::Command(command) => command.row(self),
-            })
-            .collect()
+        top.iter().filter_map(|(_, item)| item.row(self)).collect()
     }
 
     /// Apps by match and use; by use, then name, when nothing is typed.
@@ -2638,20 +2620,6 @@ impl Launcher {
         self.rows_for_apps(found)
     }
 
-    /// Root's apps: those whose name matches first, then those matched
-    /// only by their description or keywords; and how many are the first.
-    fn root_app_rows(&self, query: &str) -> (Vec<Row>, usize) {
-        if query.is_empty() {
-            return (Vec::new(), 0);
-        }
-        let found = self.rank_apps(query, ROOT_APP_CANDIDATES);
-        let (found, count) = self
-            .ranker
-            .borrow_mut()
-            .names_first(&self.apps, query, found);
-        (self.rows_for_apps(found), count)
-    }
-
     fn rank_apps(&self, query: &str, limit: usize) -> Vec<usize> {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
@@ -2662,41 +2630,47 @@ impl Launcher {
             })
     }
 
-    fn root_commands<'a>(
-        &self,
+    fn root_items<'a>(
+        &'a self,
         scripts: &'a Scripts,
-    ) -> impl Iterator<Item = RootCommand<'a>> + use<'a> {
-        let weather = self
-            .weather
-            .borrow()
-            .enabled
-            .then_some(RootCommand::Weather);
-        scripts
-            .list
-            .iter()
-            .filter(|script| script.root)
-            .map(RootCommand::Script)
+        menus: &'a [quick::Menu],
+    ) -> impl Iterator<Item = RootItem<'a>> {
+        let apps = self.apps.iter().enumerate();
+        let menus = menus.iter().filter(|menu| menu.enabled);
+        let scripts = scripts.list.iter().filter(|script| script.root);
+        let weather = self.weather.borrow().enabled.then_some(RootItem::Weather);
+        apps.map(|(i, app)| RootItem::App(i, app))
+            .chain(menus.map(RootItem::Menu))
+            .chain(scripts.map(RootItem::Script))
             .chain(weather)
-            .chain([RootCommand::Calendar, RootCommand::Emoji])
+            .chain([RootItem::Calendar, RootItem::Emoji])
     }
 
-    /// Root's scripts and built-in commands, with name matches first.
-    fn root_command_rows(&self, query: &str) -> (Vec<Row>, usize) {
+    /// Root's items: those whose name matches first, then those matched only
+    /// by their description or keywords; and how many are the first.
+    fn root_item_rows(&self, query: &str) -> (Vec<Row>, usize) {
         if query.trim().is_empty() {
             return (Vec::new(), 0);
         }
-        let scripts = self.scripts.borrow();
-        let commands: Vec<_> = self.root_commands(&scripts).collect();
+        let (scripts, menus) = (self.scripts.borrow(), self.quick_menus.borrow());
+        let items: Vec<_> = self.root_items(&scripts, &menus).collect();
         let now = clipboard::now();
-        let history = self.frecency.borrow();
+        let frecency = self.frecency.borrow();
         let mut ranker = self.ranker.borrow_mut();
-        let found = ranker.rank_by(&commands, query, ROOT_COMMANDS, |i| {
-            rank::boost(&history.signals(&commands[i].key()), Weights::APPS, now)
+        let found = ranker.rank_by(&items, query, ROOT_APP_CANDIDATES, |i| {
+            rank::boost(&frecency.signals(&items[i].key()), Weights::APPS, now)
         });
-        let (found, count) = ranker.names_first(&commands, query, found);
+        let (found, by_name) = ranker.names_first(&items, query, found);
+        // Weather without a forecast has no row.
+        let mut count = 0;
         let rows = found
             .into_iter()
-            .filter_map(|i| commands[i].row(self))
+            .enumerate()
+            .filter_map(|(at, i)| {
+                let row = items[i].row(self)?;
+                count += usize::from(at < by_name);
+                Some(row)
+            })
             .collect();
         (rows, count)
     }
@@ -2714,21 +2688,7 @@ impl Launcher {
     fn rows_for_apps(&self, found: Vec<usize>) -> Vec<Row> {
         found
             .into_iter()
-            .map(|i| {
-                let app = &self.apps[i];
-                Row {
-                    title: app.name.clone(),
-                    subtitle: app.subtitle.clone(),
-                    icon: if app.icon.starts_with('/') {
-                        Icon::Path(app.icon.clone())
-                    } else {
-                        Icon::Name(app.icon.clone())
-                    },
-                    accessory: String::new(),
-                    action: Action::Launch(i),
-                    card: None,
-                }
-            })
+            .filter_map(|i| RootItem::App(i, &self.apps[i]).row(self))
             .collect()
     }
 
@@ -3195,6 +3155,17 @@ impl Launcher {
             }
             Action::Script(name) => self.run_script_row(&name),
             Action::Quick(i) => self.pick_quick(i),
+            Action::OpenQuick(name) => {
+                let menus = self.quick_menus.borrow();
+                let menu = menus.iter().find(|m| m.name == name).cloned();
+                drop(menus);
+                if let Some(menu) = menu {
+                    // Only picks here count: a menu's own key binding would
+                    // lift it over every app.
+                    self.frecency.borrow_mut().record(&menu.key(), now);
+                    self.show_quick(menu);
+                }
+            }
             Action::Select(value) => self.select(value),
             Action::OpenUrl(url) => {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
@@ -3577,6 +3548,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
+        Action::OpenQuick(_) => vec![hint("Open menu", RETURN)],
         Action::Quick(_) => vec![hint("Run", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
         Action::Nothing => Vec::new(),
@@ -3606,6 +3578,15 @@ fn more_files_row(kind: Kind, query: &str) -> Row {
     }
 }
 
+/// An icon as entries, scripts and the config give it: a file or a name.
+fn named_icon(icon: &str) -> Icon {
+    if icon.starts_with('/') {
+        Icon::Path(icon.into())
+    } else {
+        Icon::Name(icon.into())
+    }
+}
+
 /// A script's row; in root, marked as a script.
 fn script_row(script: &Script, root: bool) -> Row {
     Row {
@@ -3615,11 +3596,7 @@ fn script_row(script: &Script, root: bool) -> Row {
         } else {
             script.subtitle.clone()
         },
-        icon: if script.icon.starts_with('/') {
-            Icon::Path(script.icon.clone())
-        } else {
-            Icon::Name(script.icon.clone())
-        },
+        icon: named_icon(&script.icon),
         accessory: if root {
             "Script".into()
         } else {
@@ -3712,17 +3689,23 @@ fn failure(outcome: Outcome) -> Option<String> {
 /// What `w: <place>` found: the first match's forecast and every match.
 type PlaceLookup = Result<(Forecast, Vec<Place>), String>;
 
+/// What root lists besides files and calculations, all in one ranking.
 #[derive(Clone, Copy)]
-enum RootCommand<'a> {
+enum RootItem<'a> {
+    /// An app and its index.
+    App(usize, &'a App),
+    Menu(&'a quick::Menu),
     Script(&'a Script),
     Weather,
     Calendar,
     Emoji,
 }
 
-impl RootCommand<'_> {
+impl RootItem<'_> {
     fn key(&self) -> Cow<'_, str> {
         match self {
+            Self::App(_, app) => Cow::Owned(app.key()),
+            Self::Menu(menu) => Cow::Owned(menu.key()),
             Self::Script(script) => Cow::Owned(script.key()),
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
@@ -3732,6 +3715,22 @@ impl RootCommand<'_> {
 
     fn row(&self, launcher: &Launcher) -> Option<Row> {
         match self {
+            Self::App(i, app) => Some(Row {
+                title: app.name.clone(),
+                subtitle: app.subtitle.clone(),
+                icon: named_icon(&app.icon),
+                accessory: String::new(),
+                action: Action::Launch(*i),
+                card: None,
+            }),
+            Self::Menu(menu) => Some(Row {
+                title: menu.title.clone(),
+                subtitle: menu.summary.clone(),
+                icon: named_icon(&menu.icon),
+                accessory: "Menu".into(),
+                action: Action::OpenQuick(menu.name.clone()),
+                card: None,
+            }),
             Self::Script(script) => Some(script_row(script, true)),
             Self::Weather => launcher.weather_row(),
             Self::Calendar => Some(Row {
@@ -3754,9 +3753,11 @@ impl RootCommand<'_> {
     }
 }
 
-impl rank::Item for RootCommand<'_> {
+impl rank::Item for RootItem<'_> {
     fn name(&self) -> &str {
         match self {
+            Self::App(_, app) => rank::Item::name(*app),
+            Self::Menu(menu) => rank::Item::name(*menu),
             Self::Script(script) => rank::Item::name(*script),
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
@@ -3766,6 +3767,8 @@ impl rank::Item for RootCommand<'_> {
 
     fn haystack(&self) -> &str {
         match self {
+            Self::App(_, app) => rank::Item::haystack(*app),
+            Self::Menu(menu) => rank::Item::haystack(*menu),
             Self::Script(script) => rank::Item::haystack(*script),
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
@@ -3843,11 +3846,7 @@ fn list_row(script: &Script, row: &ScriptRow) -> Row {
     Row {
         title: row.label.clone(),
         subtitle: row.subtitle.clone(),
-        icon: if icon.starts_with('/') {
-            Icon::Path(icon.clone())
-        } else {
-            Icon::Name(icon.clone())
-        },
+        icon: named_icon(icon),
         accessory: String::new(),
         action: Action::Select(row.value.clone()),
         card: None,

@@ -3,22 +3,36 @@
 //! key of an action runs it:
 //!
 //! ```toml
-//! [[quick.power]]
+//! [quick.power]
+//! icon = "system-shutdown"
+//!
+//! [[quick.power.actions]]
 //! key = "Shift+s"
 //! title = "Shutdown"
 //! command = "systemctl poweroff"
 //! warning = true
 //! ```
+//!
+//! A menu with no settings of its own can be written as `[[quick.power]]`.
 
 use serde::Deserialize;
 
 /// The icon of a command that names none.
 const COMMAND_ICON: &str = "system-run";
+/// The icon of a menu that names none.
+const MENU_ICON: &str = "view-list-symbolic";
 
 /// A menu: its name in the config, and its actions in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Menu {
     pub name: String,
+    /// The name as a title: `power` as `Power`.
+    pub title: String,
+    pub icon: String,
+    /// Listed in root search; `rn quick` opens it either way.
+    pub enabled: bool,
+    /// What its actions are called, to find it by and shown under its title.
+    pub summary: String,
     pub actions: Vec<Action>,
 }
 
@@ -206,6 +220,12 @@ impl Action {
         })
     }
 
+    /// Its title, or the app or script it is for.
+    fn label(&self) -> &str {
+        let (Target::App(name) | Target::Script(name) | Target::Command(name)) = &self.target;
+        self.title.as_deref().unwrap_or(name)
+    }
+
     /// The icon to show, with `own` the app's or the script's.
     pub fn icon<'a>(&'a self, own: Option<&'a str>) -> &'a str {
         self.icon.as_deref().or(own).unwrap_or(COMMAND_ICON)
@@ -218,13 +238,59 @@ impl Menu {
         self.actions.iter().position(|a| a.key == Some(key))
     }
 
-    /// The name as a title: `power` as `Power`.
-    pub fn title(&self) -> String {
-        let mut chars = self.name.chars();
-        chars
-            .next()
-            .map(|first| first.to_uppercase().chain(chars).collect())
-            .unwrap_or_default()
+    /// The key its uses are counted under.
+    pub fn key(&self) -> String {
+        format!("quick:{}", self.name)
+    }
+
+    /// The menu `name` before its actions are read.
+    fn new(name: &str) -> Self {
+        let mut chars = name.chars();
+        let first = chars.next().into_iter().flat_map(char::to_uppercase);
+        Self {
+            name: name.into(),
+            title: first.chain(chars).collect(),
+            icon: MENU_ICON.into(),
+            enabled: true,
+            summary: String::new(),
+            actions: Vec::new(),
+        }
+    }
+
+    /// Takes the settings in `table` and returns its actions; a setting that
+    /// cannot be used is told to `warn` and keeps its default.
+    fn settings<'a>(
+        &mut self,
+        table: &'a toml::Table,
+        mut warn: impl FnMut(String),
+    ) -> &'a [toml::Value] {
+        let mut actions: &[toml::Value] = &[];
+        for (field, value) in table {
+            match (field.as_str(), value) {
+                ("icon", toml::Value::String(icon)) if !icon.trim().is_empty() => {
+                    self.icon = icon.clone();
+                }
+                ("enabled", toml::Value::Boolean(enabled)) => self.enabled = *enabled,
+                ("actions", toml::Value::Array(list)) => actions = list,
+                ("icon" | "enabled" | "actions", _) => {
+                    warn(format!("{field} cannot be {value}; it is ignored"));
+                }
+                _ => warn(format!("there is no setting {field}; it is ignored")),
+            }
+        }
+        actions
+    }
+}
+
+impl crate::rank::Item for Menu {
+    /// The title, which is what a row shows; `Menu::name` is the config's.
+    #[allow(clippy::misnamed_getters)]
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn haystack(&self) -> &str {
+        &self.summary
     }
 }
 
@@ -233,13 +299,16 @@ impl Menu {
 pub fn menus(table: &toml::Table) -> (Vec<Menu>, Vec<String>) {
     let (mut menus, mut warnings) = (Vec::new(), Vec::new());
     for (name, value) in table {
-        let Some(entries) = value.as_array() else {
-            warnings.push(format!("quick.{name}: write it as [[quick.{name}]]"));
-            continue;
-        };
-        let mut menu = Menu {
-            name: name.clone(),
-            actions: Vec::new(),
+        let mut menu = Menu::new(name);
+        let entries = match value {
+            toml::Value::Array(entries) => entries.as_slice(),
+            toml::Value::Table(table) => {
+                menu.settings(table, |text| warnings.push(format!("quick.{name}: {text}")))
+            }
+            _ => {
+                warnings.push(format!("quick.{name}: write it as [quick.{name}]"));
+                continue;
+            }
         };
         for (i, entry) in entries.iter().enumerate() {
             let mut warn = |text: String| {
@@ -263,6 +332,8 @@ pub fn menus(table: &toml::Table) -> (Vec<Menu>, Vec<String>) {
                 Err(error) => warn(format!("{error}; it is left out")),
             }
         }
+        let titles: Vec<&str> = menu.actions.iter().map(Action::label).collect();
+        menu.summary = titles.join(", ");
         menus.push(menu);
     }
     (menus, warnings)
@@ -330,7 +401,7 @@ mod tests {
         assert_eq!(names, ["main", "power"]);
         assert_eq!(menus[0].actions[0].target, Target::App("firefox".into()));
         assert_eq!(menus[0].find(typed('t', false)), Some(1));
-        assert_eq!(menus[1].title(), "Power");
+        assert_eq!(menus[1].title, "Power");
         assert_eq!(menus[1].find(typed('s', false)), Some(0));
         assert_eq!(menus[1].find(typed('S', true)), Some(1));
         assert_eq!(menus[1].find(typed('x', false)), None);
@@ -361,6 +432,31 @@ mod tests {
             .collect();
         assert_eq!(titles, ["Good", "Second"]);
         assert_eq!(menus[0].actions[1].key, None);
+    }
+
+    #[test]
+    fn a_menu_has_settings_of_its_own() {
+        let (menus, warnings) = read(
+            "[quick.full]\nicon = \"system-shutdown\"\nenabled = false\n\
+             [[quick.full.actions]]\ntitle = \"Off\"\ncommand = \"off\"\n\
+             [[quick.full.actions]]\napp = \"firefox\"\n\
+             [[quick.short]]\nscript = \"text\"\n\
+             [quick.wrong]\nicon = 1\nenabled = \"no\"\ncolour = \"red\"\n\
+             [[quick.wrong.actions]]\nscript = \"text\"\n",
+        );
+        let [full, short, wrong] = menus.as_slice() else {
+            panic!("{menus:?}");
+        };
+        assert_eq!(
+            (full.icon.as_str(), full.enabled),
+            ("system-shutdown", false)
+        );
+        assert_eq!(full.summary, "Off, firefox");
+        assert_eq!((short.icon.as_str(), short.enabled), (MENU_ICON, true));
+        // Mistakes in the settings keep their defaults, and the actions.
+        assert_eq!((wrong.icon.as_str(), wrong.enabled), (MENU_ICON, true));
+        assert_eq!(wrong.actions.len(), 1);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 
     #[test]

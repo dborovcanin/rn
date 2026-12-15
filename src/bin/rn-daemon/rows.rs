@@ -65,6 +65,8 @@ pub enum Action {
     ShowPlace(String),
     /// Root: opens `f:` for the query. `f:`: lists the next page of files.
     MoreFiles,
+    /// Shows the quick action menu of this name.
+    OpenQuick(String),
     /// Runs the `i`th action of the quick action menu shown, after asking
     /// when it has a `warning`.
     Quick(usize),

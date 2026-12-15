@@ -2091,3 +2091,74 @@ command = "echo fresh > ~/fresh"
     session.rn(&["quick", "new"]);
     session.wait_titles("new", |t| t == ["New"]);
 }
+
+#[test]
+fn quick_menus_and_scripts_rank_with_the_apps_in_root() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = session.path("config/rn");
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("zorble.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Zorble\nExec=true\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        r#"
+[quick.zorbla]
+icon = "system-shutdown"
+[[quick.zorbla.actions]]
+key = "q"
+title = "Quuxify"
+command = "echo ran > ~/ran"
+[quick.zorblock]
+enabled = false
+[[quick.zorblock.actions]]
+title = "Secret"
+command = "true"
+"#,
+    )
+    .unwrap();
+    let menu_first = || {
+        session.rn(&["open", "root", "zorbl"]);
+        let titles = session.wait_titles("root", |t| t.len() >= 2);
+        assert!(!titles.contains(&"Zorblock".to_string()), "{titles:?}");
+        assert!(titles.contains(&"Zorble".to_string()), "{titles:?}");
+        titles[0] == "Zorbla"
+    };
+
+    // Alike matches, so the app, listed first, leads. Opened by its key the
+    // menu gains nothing; picked here, it leads.
+    assert!(!menu_first());
+    session.rn(&["quick", "zorbla"]);
+    session.rn(&["press", "Escape"]);
+    assert!(!menu_first());
+    session.rn(&["open", "root", "quuxify"]);
+    session.wait_titles("by its action", |t| {
+        t.first().is_some_and(|t| t == "Zorbla")
+    });
+    let row = session.rows().remove(0);
+    assert_eq!(row, ["Zorbla", "Quuxify", "*Menu"]);
+    session.rn(&["press", "Return"]);
+    session.wait_titles("the menu", |t| t == ["Quuxify"]);
+    assert_eq!(session.rn(&["press", "q"]).0, "");
+    assert_eq!(wait_file(&session, "ran"), "ran\n");
+    assert!(menu_first());
+
+    // A script the same: used more, it leads the menu and the app.
+    add_script(&session, "zorblu", "#!/bin/sh\n# @title Zorblu\n");
+    for _ in 0..3 {
+        session.rn(&["run", "zorblu"]);
+    }
+    session.rn(&["open", "root", "zorbl"]);
+    let titles = session.wait_titles("a used script", |t| t.len() >= 3);
+    assert_eq!(titles[..3], ["Zorblu", "Zorbla", "Zorble"]);
+
+    // Out of the search, yet there.
+    session.rn(&["quick", "zorblock"]);
+    session.wait_titles("disabled", |t| t == ["Secret"]);
+}

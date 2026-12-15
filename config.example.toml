@@ -125,13 +125,21 @@ type = "codex"
 # Ctrl+, Alt+ and Shift+ ("s", "Shift+s", "Alt+s", "F5"); title and icon are
 # optional for an app or a script. warning = true asks "Are you sure?"
 # in a pop-up first.
-#   [[quick.power]]
+#
+# A menu is also in root search, ranked as an app is; enabled = false keeps it
+# out, and icon is for its row there. Without these two, a menu can be written
+# as main is below.
+#   [quick.power]
+#   icon = "system-shutdown"
+#   enabled = true
+#
+#   [[quick.power.actions]]
 #   key = "s"
 #   title = "Suspend"
 #   icon = "system-suspend"
 #   command = "systemctl suspend"
 #
-#   [[quick.power]]
+#   [[quick.power.actions]]
 #   key = "Shift+s"
 #   title = "Shutdown"
 #   icon = "system-shutdown"

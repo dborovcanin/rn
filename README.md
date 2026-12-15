@@ -43,7 +43,7 @@ Usable day to day:
   anything.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
   name or coordinates: the first, home, by the clock and as a Weather row
-  in root, ranked alongside Calendar and scripts by match and use. Open
+  in root, ranked with the apps by match and use. Open
   `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
@@ -213,7 +213,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations, apps whose name matches, files (from 2 characters), other apps |
+| | root | calculations; apps, quick action menus, scripts, Weather, Calendar and Emoji whose name matches, in one ranking; files (from 2 characters); the same matched by description |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories |
 | `c:` | Clipboard | the history, newest first, with a preview |
@@ -309,19 +309,23 @@ A quick action is a key for an app, a script or a command. They are grouped
 in menus, under `[quick]` in the config, and `rn quick <menu>` shows one:
 
 ```toml
-[[quick.power]]
+[quick.power]
+icon = "system-shutdown"
+
+[[quick.power.actions]]
 key = "s"
 title = "Suspend"
 icon = "system-suspend"
 command = "systemctl suspend"
 
-[[quick.power]]
+[[quick.power.actions]]
 key = "Shift+s"
 title = "Shutdown"
 icon = "system-shutdown"
 command = "systemctl poweroff"
 warning = true
 
+# Without settings of its own, a menu is only its actions:
 [[quick.main]]
 key = "f"
 app = "firefox"
@@ -338,10 +342,18 @@ script = "text"            # ~/.config/rn/scripts/text, see Scripts
 | `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
 | `warning` | `true` asks "Are you sure?" in a pop-up first |
 
-A menu has any name you give it: `[[quick.web]]` makes `rn quick web`, titled
+A menu has any name you give it: `[quick.web]` makes `rn quick web`, titled
 Web. A name with other characters than letters, digits, `-` and `_` needs
-quotes: `[[quick."my menu"]]`. Menus have no prefix and are not in root
-search.
+quotes: `[quick."my menu"]`. Its own settings, all optional:
+
+| Key | What it does |
+|---|---|
+| `icon` | the menu's row in root search |
+| `enabled` | `false` keeps it out of root search; `rn quick` still opens it |
+
+Root search lists the menus among the apps, found by name or by an action's
+title (`reboot` finds Power) and ranked with them. Only opening one from
+there counts as use, so its key binding does not lift it over the apps.
 
 An action's key runs it at once. A key that types something does so only
 with the field empty, as any other text filters the menu; one with Ctrl or
