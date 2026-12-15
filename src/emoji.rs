@@ -107,12 +107,20 @@ pub fn search(
 ) -> Vec<&'static Emoji> {
     let list = list();
     // The matcher compares an emoji sequence by its first character, so
-    // 🇺🇸 would find 🇺🇦 first, and it ranks 😺 above 🐱 for `cat`: the
-    // emoji typed itself, skin tone and all, or the one whose shortcode is
-    // the query, with or without its colons, comes first.
-    let exact = emojis::get(query.trim())
-        .or_else(|| emojis::get_by_shortcode(query.trim().trim_matches(':')))
-        .and_then(|e| list.all.iter().find(|entry| entry.emoji == e.as_str()));
+    // 🇺🇸 would find 🇺🇦 first, and it ranks 😺 above 🐱 for `cat`. The
+    // emoji typed itself, skin tone and all, or the one named by `:code:`,
+    // comes first. A bare code of 3 letters or more comes first too, below
+    // the emoji already picked that the query finds: `a` or `up` would
+    // otherwise always put 🅰️ or 🆙 on top.
+    let typed = query.trim();
+    let code = typed.trim_matches(':').to_lowercase();
+    let wrapped = typed.len() > 2 && typed.starts_with(':') && typed.ends_with(':');
+    let (exact, explicit) = match emojis::get(typed) {
+        Some(e) => (Some(e), true),
+        None if wrapped || code.chars().count() >= 3 => (emojis::get_by_shortcode(&code), wrapped),
+        None => (None, false),
+    };
+    let exact = exact.and_then(|e| list.all.iter().find(|entry| entry.emoji == e.as_str()));
     // Shortcodes are shown as `:rocket:`; the colons are not in the haystack.
     let query = query.replace(':', " ");
     let items = if wants_tones(&query) {
@@ -120,17 +128,22 @@ pub fn search(
     } else {
         &list.all[..list.base]
     };
-    let found = ranker.rank_by(items, &query, limit, |i| boost(&items[i]));
-    exact
+    let mut found: Vec<&'static Emoji> = ranker
+        .rank_by(items, &query, limit, |i| boost(&items[i]))
         .into_iter()
-        .chain(
-            found
-                .into_iter()
-                .map(|i| &items[i])
-                .filter(|e| exact.is_none_or(|x| x.emoji != e.emoji)),
-        )
-        .take(limit)
-        .collect()
+        .map(|i| &items[i])
+        .filter(|e| exact.is_none_or(|x| x.emoji != e.emoji))
+        .collect();
+    if let Some(exact) = exact {
+        let at = if explicit {
+            0
+        } else {
+            found.iter().take_while(|e| boost(e) > 0.0).count()
+        };
+        found.insert(at, exact);
+    }
+    found.truncate(limit);
+    found
 }
 
 #[cfg(test)]
@@ -160,11 +173,29 @@ mod tests {
             ("cat", "🐱"),
             (":fire:", "🔥"),
             ("bee", "🐝"),
+            ("Cat", "🐱"),
+            (":UP:", "🆙"),
         ] {
             let found = find(query);
             assert_eq!(found.first(), Some(&emoji), "{query}");
             assert_eq!(found.iter().filter(|e| **e == emoji).count(), 1);
         }
+    }
+
+    #[test]
+    fn a_short_or_bare_code_leaves_the_ranking_to_match_and_use() {
+        assert_ne!(find("a").first(), Some(&"🅰️"));
+        assert_ne!(find("up").first(), Some(&"🆙"));
+        let used = |query| {
+            search(&mut Ranker::default(), query, 3, |e| {
+                if e.emoji == "😺" { 1.0 } else { 0.0 }
+            })
+            .into_iter()
+            .map(|e| e.emoji)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(used("cat")[..2], ["😺", "🐱"]);
+        assert_eq!(used(":cat:")[0], "🐱");
     }
 
     #[test]
