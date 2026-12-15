@@ -159,14 +159,10 @@ rn quit               # stop the daemon
 ```
 
 The daemon starts on the first `rn` command when it is not running.
-Linux can swap out parts of the daemon while the window is hidden. To
-reduce stalls on the next redraw, rn checks for swapped memory when you
-open the window after at least 60 seconds hidden. Before the first open,
-that time starts when the launcher is created.
 
-If at least 1 MiB is in swap, rn asks Linux to prefetch pages from its
-readable, writable mappings with `MADV_WILLNEED`. This skips the read-only
-file index. Quick reopens skip the swap check and the scan of `/proc/self/maps`.
+Linux can swap out parts of the daemon while the window is hidden. When you
+open it after a minute or more, rn has them read back in one go, so that a
+long break does not make the window slow to appear.
 
 ### API
 

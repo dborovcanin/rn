@@ -14,6 +14,7 @@ use crate::footer::{Footer, Hint, hint};
 use crate::icons;
 use crate::loader::Loader;
 use crate::output::Output;
+use crate::prefault;
 use crate::preview::Preview;
 use crate::rows::{Action, Card, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
@@ -99,7 +100,8 @@ struct Menu {
 
 pub struct Launcher {
     window: gtk::Window,
-    hidden_since: Cell<Instant>,
+    /// When the window was hidden, as `prefault::since_boot`.
+    hidden_since: Cell<Duration>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
     entry: gtk::Entry,
@@ -347,7 +349,7 @@ impl Launcher {
         let (files, found) = FileSearch::new(rn::index::path());
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
-            hidden_since: Cell::new(Instant::now()),
+            hidden_since: Cell::new(prefault::since_boot()),
             css,
             clipboard_match: Cell::new(clipboard_match),
             entry,
@@ -2110,8 +2112,10 @@ impl Launcher {
         }
     }
 
+    /// How long the window has been hidden; `None` while shown.
     pub fn hidden_for(&self) -> Option<Duration> {
-        (!self.window.is_visible()).then(|| self.hidden_since.get().elapsed())
+        (!self.window.is_visible())
+            .then(|| prefault::since_boot().saturating_sub(self.hidden_since.get()))
     }
 
     /// Shows `view`, or hides the window when it shows that view already.
@@ -2178,7 +2182,7 @@ impl Launcher {
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.close_directory_picker();
         if self.window.is_visible() {
-            self.hidden_since.set(Instant::now());
+            self.hidden_since.set(prefault::since_boot());
             self.window.set_visible(false);
         }
         if self.kind() == Kind::Ai {
