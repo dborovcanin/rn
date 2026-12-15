@@ -65,6 +65,11 @@ pub enum Action {
     ShowPlace(String),
     /// Root: opens `f:` for the query. `f:`: lists the next page of files.
     MoreFiles,
+    /// Runs the `i`th action of the quick action menu shown, after asking
+    /// when it wants that and is not `confirmed`.
+    Quick { i: usize, confirmed: bool },
+    /// Closes the window.
+    Cancel,
     /// Shown only, as a calculator error.
     Nothing,
 }
@@ -80,6 +85,16 @@ pub struct Row {
     /// Drawn as a card instead of a line; title and subtitle stay for
     /// `rn rows`.
     pub card: Option<Card>,
+}
+
+impl rn::rank::Item for Row {
+    fn name(&self) -> &str {
+        &self.title
+    }
+
+    fn haystack(&self) -> &str {
+        &self.subtitle
+    }
 }
 
 /// A calculation: `from` on the left, `to` on the right, an arrow between.

@@ -174,6 +174,7 @@ async fn serve(
         Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
         Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
         Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
+        Ok(Request::Quick { menu }) => launcher.toggle_quick(&menu),
         // Answered when the menu closes.
         Ok(Request::Dmenu {
             rows,

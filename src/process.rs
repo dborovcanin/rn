@@ -201,6 +201,40 @@ pub fn stream(
     running
 }
 
+/// Runs a shell command line detached, in the home directory, without the
+/// variables in `unset`; a failure is notified under `title`. It may go on
+/// for long and outlive the daemon, as a screen lock does, so it has no
+/// timeout and nothing of it is piped here.
+pub fn run_command(title: String, line: String, unset: Vec<&'static str>) {
+    std::thread::spawn(move || {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", &line])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(home) = std::env::var_os("HOME") {
+            command.current_dir(home);
+        }
+        for name in unset {
+            command.env_remove(name);
+        }
+        // SAFETY: setsid is async-signal-safe.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        match command.status().map(|s| s.code()) {
+            // None: killed, as closing an app's window may do.
+            Ok(Some(0) | None) => {}
+            Ok(Some(code)) => notify(&format!("{title} failed with exit code {code}"), &line),
+            Err(error) => notify(&format!("{title} did not start"), &error.to_string()),
+        }
+    });
+}
+
 fn run_to_end(
     script: &Script,
     phase: Phase,
@@ -339,9 +373,13 @@ fn notify_failure(script: &Script, outcome: &Outcome) {
         Outcome::NotStarted(error) => (format!("{} did not start", script.title), error.clone()),
         Outcome::Stopped => return,
     };
+    notify(&summary, &body);
+}
+
+fn notify(summary: &str, body: &str) {
     eprintln!("rn: {summary}: {body}");
     let _ = Command::new("notify-send")
-        .args(["--app-name=rn", "--icon=rn", "--", &summary, &body])
+        .args(["--app-name=rn", "--icon=rn", "--", summary, body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

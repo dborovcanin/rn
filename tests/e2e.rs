@@ -1940,3 +1940,120 @@ exit 7
     assert!(reply.contains("wl-copy exited"), "{reply}");
     assert_eq!(fs::read(session.path("home/copied")).unwrap(), b"42");
 }
+
+#[test]
+fn quick_actions_run_by_key_and_ask_when_told_to() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = session.path("config/rn");
+    let home = session.path("home");
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("jotter.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Jotter\nExec=sh -c \"echo app > app\"\n",
+    )
+    .unwrap();
+    add_script(
+        &session,
+        "note",
+        "#!/bin/sh\n# @title Note\necho script > \"$HOME/script\"\n",
+    );
+    let write_config = |extra: &str| {
+        std::fs::write(
+            config.join("config.toml"),
+            format!(
+                r#"
+[[quick.power]]
+key = "s"
+title = "Suspend"
+command = "echo suspend >> ~/lower"
+[[quick.power]]
+key = "Shift+s"
+title = "Shutdown"
+command = "echo off >> ~/upper"
+confirm = true
+[[quick.power]]
+title = "Broken"
+[[quick.main]]
+key = "j"
+app = "jotter"
+[[quick.main]]
+key = "n"
+script = "note"
+{extra}"#
+            ),
+        )
+        .unwrap();
+    };
+    write_config("");
+
+    // In the config's order, the bad action left out; again closes it.
+    session.rn(&["quick", "power"]);
+    let titles = session.wait_titles("power", |t| !t.is_empty());
+    assert_eq!(titles, ["Suspend", "Shutdown"]);
+    assert_eq!(session.rows()[1][2], "Shift+s");
+    session.rn(&["quick", "power"]);
+    assert!(session.rows().is_empty(), "hidden by the second run");
+
+    // A key runs its action, and only its own.
+    session.rn(&["quick", "power"]);
+    assert_eq!(session.rn(&["press", "s"]).0, "");
+    assert_eq!(wait_file(&session, "lower"), "suspend\n");
+    assert!(session.rows().is_empty(), "hidden after the action");
+    assert!(!home.join("upper").exists());
+
+    // The question: Cancel is selected and a held key does not answer it.
+    session.rn(&["quick", "power"]);
+    session.rn(&["press", "shift+S"]);
+    let ask = ["Cancel", "Shutdown now"];
+    session.wait_titles("question", |t| t == ask);
+    session.rn(&["press", "shift+S"]);
+    session.rn(&["press", "s"]);
+    session.rn(&["type", "Shutdown"]);
+    session.wait_titles("still the question", |t| t == ask);
+    assert!(session.rows()[0][2].starts_with('*'));
+    session.rn(&["press", "Return"]);
+    assert!(session.rows().is_empty(), "cancelled");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!home.join("upper").exists(), "cancelled, yet it ran");
+
+    // Reopened, it is the menu again; the action runs when chosen.
+    session.rn(&["quick", "power"]);
+    session.wait_titles("menu again", |t| t.len() == 2 && t[0] == "Suspend");
+    session.rn(&["press", "shift+S"]);
+    session.wait_titles("question", |t| t == ask);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "upper"), "off\n");
+
+    // With text in the field a key is text, and filters.
+    session.rn(&["quick", "power"]);
+    session.rn(&["type", "shut"]);
+    session.wait_titles("filtered", |t| t == ["Shutdown"]);
+    assert!(session.rn(&["press", "s"]).0.contains("does nothing here"));
+    session.rn(&["press", "Escape"]);
+    assert_eq!(wait_file(&session, "lower"), "suspend\n");
+
+    // Apps and scripts, under their own names.
+    session.rn(&["quick", "main"]);
+    let titles = session.wait_titles("main", |t| !t.is_empty());
+    assert_eq!(titles, ["Jotter", "Note"]);
+    session.rn(&["press", "j"]);
+    assert_eq!(wait_file(&session, "app"), "app\n");
+    session.rn(&["quick", "main"]);
+    session.rn(&["press", "n"]);
+    assert_eq!(wait_file(&session, "script"), "script\n");
+
+    // Root is itself again after a menu, and a reload brings a new one.
+    session.rn(&["open", "root", "Jotter"]);
+    session.wait_titles("root", |t| t.first().is_some_and(|t| t == "Jotter"));
+    let error = session.rn(&["quick", "new"]).0;
+    assert!(error.contains("the menus are main, power"), "{error}");
+    write_config("[[quick.new]]\ntitle = \"New\"\ncommand = \"true\"\n");
+    session.rn(&["reload"]);
+    session.rn(&["quick", "new"]);
+    session.wait_titles("new", |t| t == ["New"]);
+}

@@ -31,6 +31,8 @@ pub enum Kind {
     Script,
     /// A web search engine's view; not in `VIEWS`, opened by its prefix.
     Web,
+    /// A quick action menu; not in `VIEWS`, opened by `rn quick`.
+    Quick,
 }
 
 pub struct View {

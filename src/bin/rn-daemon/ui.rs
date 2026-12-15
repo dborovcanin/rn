@@ -29,6 +29,7 @@ use rn::files::{self, CANDIDATES_PER_RESULT};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Outcome, Phase, Running};
+use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::theme::Color;
@@ -170,6 +171,9 @@ pub struct Launcher {
     engine_prefixes: RefCell<Vec<(String, usize)>>,
     /// The web search engine whose view is shown, over `view`.
     engine: Cell<Option<usize>>,
+    /// `[quick]`'s menus, and the one shown, over `view`.
+    quick_menus: RefCell<Vec<quick::Menu>>,
+    quick: RefCell<Option<QuickView>>,
     /// `[weather]`, the home forecast fetched last and why the last fetch
     /// failed; when a fetch last started, in unix seconds.
     weather: RefCell<rn::config::Weather>,
@@ -228,6 +232,12 @@ pub struct Launcher {
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
+}
+
+/// A quick action menu as shown, and the action it asks about.
+struct QuickView {
+    menu: quick::Menu,
+    confirm: Option<usize>,
 }
 
 impl Launcher {
@@ -376,6 +386,8 @@ impl Launcher {
             engines: RefCell::default(),
             engine_prefixes: RefCell::default(),
             engine: Cell::new(None),
+            quick_menus: RefCell::default(),
+            quick: RefCell::default(),
             forecast: RefCell::new(weather::cached()),
             place_forecasts: RefCell::new(weather::cached_places()),
             weather: RefCell::new(config.weather),
@@ -415,6 +427,7 @@ impl Launcher {
         });
         launcher.connect();
         launcher.set_engines(config.web);
+        launcher.set_quick_menus(&config.quick);
         launcher.reload_scripts_if_changed();
         launcher.run_due_scripts();
         launcher.show_home_weather();
@@ -583,6 +596,7 @@ impl Launcher {
             self.update_calendar_date_text(self.parse_calendar_date(&self.entry.text()).is_some());
         }
         self.set_engines(config.web);
+        self.set_quick_menus(&config.quick);
         *self.terminal.borrow_mut() = config.files.terminal;
         let ai = format!("{:?}", config.ai);
         if format!("{:?}", self.ai_config.borrow()) != ai {
@@ -636,6 +650,166 @@ impl Launcher {
         }
         *self.engine_prefixes.borrow_mut() = prefixes;
         *self.engines.borrow_mut() = web.engines;
+    }
+
+    /// Takes `[quick]`'s menus; one already shown stays as it is.
+    fn set_quick_menus(&self, table: &toml::Table) {
+        let (menus, warnings) = quick::menus(table);
+        for warning in &warnings {
+            eprintln!("rn: {warning}");
+        }
+        *self.quick_menus.borrow_mut() = menus;
+    }
+
+    /// `rn quick <menu>`: shows the menu, or hides the window when it shows
+    /// that menu already.
+    pub fn toggle_quick(self: &Rc<Self>, name: &str) -> String {
+        let shown = self.quick.borrow().as_ref().map(|q| q.menu.name == name);
+        if self.window.is_visible() && shown == Some(true) {
+            self.hide();
+            return String::new();
+        }
+        self.reload_scripts_if_changed();
+        let menus = self.quick_menus.borrow();
+        let Some(menu) = menus.iter().find(|m| m.name == name).cloned() else {
+            let names: Vec<&str> = menus.iter().map(|m| m.name.as_str()).collect();
+            return format!(
+                "error: no menu {name} in [quick] of the config; the menus are {}",
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            );
+        };
+        drop(menus);
+        self.set_view(0);
+        self.ask.set_visible(false);
+        self.chip.set_text(&menu.title());
+        self.chip.set_visible(true);
+        *self.quick.borrow_mut() = Some(QuickView {
+            menu,
+            confirm: None,
+        });
+        self.set_query("");
+        self.refresh();
+        self.show_hints();
+        self.present();
+        String::new()
+    }
+
+    /// The menu's actions `query` finds, or the question about one.
+    fn quick_rows(&self, query: &str) -> Vec<Row> {
+        let quick = self.quick.borrow();
+        let Some(QuickView { menu, confirm }) = quick.as_ref() else {
+            return Vec::new();
+        };
+        if let Some(i) = *confirm {
+            // Cancel is selected, so a second Return changes nothing.
+            let cancel = Row {
+                title: "Cancel".into(),
+                subtitle: String::new(),
+                icon: Icon::Name("window-close".into()),
+                accessory: String::new(),
+                action: Action::Cancel,
+                card: None,
+            };
+            let mut run = self.quick_row(&menu.actions[i], i, true);
+            run.title.push_str(" now");
+            run.accessory.clear();
+            return vec![cancel, run];
+        }
+        let rows = menu.actions.iter().enumerate();
+        let rows: Vec<Row> = rows.map(|(i, a)| self.quick_row(a, i, false)).collect();
+        let found = self.ranker.borrow_mut().rank(&rows, query, usize::MAX);
+        found.into_iter().map(|i| rows[i].clone()).collect()
+    }
+
+    /// An action's row, as its app or script looks unless it says otherwise.
+    fn quick_row(&self, action: &quick::Action, i: usize, confirmed: bool) -> Row {
+        let scripts = self.scripts.borrow();
+        let (name, subtitle, own_icon) = match &action.target {
+            quick::Target::App(id) => match self.apps.iter().find(|a| a.id() == id) {
+                Some(app) => (&app.name, app.subtitle.clone(), Some(app.icon.as_str())),
+                None => (id, "This application is not installed".into(), None),
+            },
+            quick::Target::Script(name) => match scripts.get(name) {
+                Some(s) => (&s.title, s.subtitle.clone(), Some(s.icon.as_str())),
+                None => (name, "There is no such script".into(), None),
+            },
+            quick::Target::Command(line) => (line, line.clone(), None),
+        };
+        let icon = action.icon(own_icon);
+        Row {
+            title: action.title.as_ref().unwrap_or(name).clone(),
+            subtitle,
+            icon: if icon.starts_with('/') {
+                Icon::Path(icon.into())
+            } else {
+                Icon::Name(icon.into())
+            },
+            accessory: action.key.map(|k| k.to_string()).unwrap_or_default(),
+            action: Action::Quick { i, confirmed },
+            card: None,
+        }
+    }
+
+    /// A key typed in a quick action menu: with the field empty, an action's
+    /// own key runs it. The question about one takes no text, so a key held
+    /// too long cannot answer it. False leaves the key to the field.
+    fn quick_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        let held = gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK;
+        let Some(char) = key.to_unicode().filter(|c| !c.is_control()) else {
+            return false;
+        };
+        if state.intersects(held) {
+            return false;
+        }
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let found = match self.quick.borrow().as_ref() {
+            Some(quick) if quick.confirm.is_some() => return true,
+            Some(quick) if self.entry.text().is_empty() => quick.menu.find(char, shift),
+            _ => None,
+        };
+        if let Some(i) = found {
+            self.run_quick(i, false);
+        }
+        found.is_some()
+    }
+
+    /// Runs the `i`th action of the menu shown, or asks about it first.
+    fn run_quick(self: &Rc<Self>, i: usize, confirmed: bool) {
+        let action = match self.quick.borrow_mut().as_mut() {
+            Some(quick) => {
+                let action = quick.menu.actions[i].clone();
+                if action.confirm && !confirmed {
+                    quick.confirm = Some(i);
+                }
+                action
+            }
+            None => return,
+        };
+        if action.confirm && !confirmed {
+            self.set_query("");
+            self.refresh();
+            self.show_hints();
+            return;
+        }
+        match action.target {
+            quick::Target::App(id) => {
+                if let Some(i) = self.apps.iter().position(|a| a.id() == id) {
+                    self.launch_app(i);
+                }
+            }
+            quick::Target::Script(name) => self.run_script_row(&name),
+            quick::Target::Command(line) => {
+                let title = action.title.unwrap_or_default();
+                process::run_command(title, line, unset_for_children().to_vec());
+                self.hide();
+            }
+        }
     }
 
     /// Shows web search engine `i`'s view with `query` typed.
@@ -1257,6 +1431,8 @@ impl Launcher {
             Kind::Script
         } else if self.engine.get().is_some() {
             Kind::Web
+        } else if self.quick.borrow().is_some() {
+            Kind::Quick
         } else {
             VIEWS[self.view.get()].kind
         }
@@ -1946,6 +2122,7 @@ impl Launcher {
         self.answer_dmenu(None);
         self.stop_run();
         self.engine.set(None);
+        self.quick.take();
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
             self.script_rows.take();
@@ -2144,7 +2321,7 @@ impl Launcher {
         let kind = self.kind();
         let full = !text.is_empty()
             || view.lists_when_empty
-            || matches!(kind, Kind::Script | Kind::Web)
+            || matches!(kind, Kind::Script | Kind::Web | Kind::Quick)
             || kind == Kind::Root && !self.compact.get();
         if self.body.get_visible() != full {
             self.body.set_visible(full);
@@ -2185,6 +2362,10 @@ impl Launcher {
                 self.files.cancel(generation);
                 let i = self.engine.get().unwrap_or_default();
                 self.rows.set(self.engine_rows(i, &text), false);
+            }
+            Kind::Quick => {
+                self.files.cancel(generation);
+                self.rows.set(self.quick_rows(&text), false);
             }
             Kind::Root if text.is_empty() => {
                 self.files.cancel(generation);
@@ -2794,7 +2975,9 @@ impl Launcher {
             }
         } else if self.kind() == Kind::Ai {
             return self.chat_key(key, ctrl);
-        } else if self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift) {
+        } else if self.kind() == Kind::Quick && self.quick_key(key, state)
+            || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
+        {
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && self.kind() == Kind::Root
             && self.dmenu.borrow().is_none()
@@ -2933,17 +3116,7 @@ impl Launcher {
         let now = clipboard::now();
         match action {
             Action::Launch(i) => {
-                let app = &self.apps[i];
-                if let Err(error) = app.launch(if daemon::renderer_was_chosen() {
-                    // The renderer chosen for this window is not the app's.
-                    &["GSK_RENDERER"]
-                } else {
-                    &[]
-                }) {
-                    eprintln!("rn: cannot start {}: {error}", app.name);
-                }
-                self.frecency.borrow_mut().record(&app.key(), now);
-                self.hide();
+                self.launch_app(i);
             }
             Action::OpenScript(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
@@ -2989,25 +3162,9 @@ impl Launcher {
                     .record(&format!("emoji:{text}"), now);
                 self.copy_and_hide(CopyRequest::Text(text));
             }
-            Action::Script(name) => {
-                let script = self.scripts.borrow().get(&name).cloned();
-                let query = match self.kind() {
-                    Kind::Script => self.entry.text().to_string(),
-                    _ => String::new(),
-                };
-                match script {
-                    // Its fields first, outside its own view.
-                    Some(script)
-                        if self.kind() != Kind::Script
-                            && !script.args.is_empty()
-                            && matches!(script.mode, Mode::Silent | Mode::Output) =>
-                    {
-                        self.open_script_view(script, "", None);
-                    }
-                    Some(script) => self.start_script(&script, Vec::new(), &query),
-                    None => {}
-                }
-            }
+            Action::Script(name) => self.run_script_row(&name),
+            Action::Quick { i, confirmed } => self.run_quick(i, confirmed),
+            Action::Cancel => self.hide(),
             Action::Select(value) => self.select(value),
             Action::OpenUrl(url) => {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
@@ -3028,6 +3185,39 @@ impl Launcher {
             Action::MoreFiles => self.more_files(),
             Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
+        }
+    }
+
+    /// Starts `apps[i]`, counts the use and hides the window.
+    fn launch_app(self: &Rc<Self>, i: usize) {
+        let app = &self.apps[i];
+        if let Err(error) = app.launch(unset_for_children()) {
+            eprintln!("rn: cannot start {}: {error}", app.name);
+        }
+        self.frecency
+            .borrow_mut()
+            .record(&app.key(), clipboard::now());
+        self.hide();
+    }
+
+    /// Return on a script's row.
+    fn run_script_row(self: &Rc<Self>, name: &str) {
+        let script = self.scripts.borrow().get(name).cloned();
+        let query = match self.kind() {
+            Kind::Script => self.entry.text().to_string(),
+            _ => String::new(),
+        };
+        match script {
+            // Its fields first, outside its own view.
+            Some(script)
+                if self.kind() != Kind::Script
+                    && !script.args.is_empty()
+                    && matches!(script.mode, Mode::Silent | Mode::Output) =>
+            {
+                self.open_script_view(script, "", None);
+            }
+            Some(script) => self.start_script(&script, Vec::new(), &query),
+            None => {}
         }
     }
 
@@ -3298,6 +3488,16 @@ fn delete_word_back(field: &gtk::Editable) {
     field.delete_text(start as i32, end as i32);
 }
 
+/// The daemon's own variables that what it starts must not inherit: the
+/// renderer chosen for this window is not theirs.
+fn unset_for_children() -> &'static [&'static str] {
+    if daemon::renderer_was_chosen() {
+        &["GSK_RENDERER"]
+    } else {
+        &[]
+    }
+}
+
 /// What the keys do to a row with `action`: Return first.
 fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
     const RETURN: &[&str] = &["↵"];
@@ -3340,6 +3540,8 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
+        Action::Quick { .. } => vec![hint("Run", RETURN)],
+        Action::Cancel => vec![hint("Cancel", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
         Action::Nothing => Vec::new(),
     }
@@ -3450,12 +3652,7 @@ fn script_input(script: &Script, args: Vec<String>, values: &[String], query: &s
         args,
         named,
         query: query.into(),
-        // The renderer chosen for this window is not the script's.
-        unset: if daemon::renderer_was_chosen() {
-            vec!["GSK_RENDERER"]
-        } else {
-            Vec::new()
-        },
+        unset: unset_for_children().to_vec(),
     }
 }
 

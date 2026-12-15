@@ -69,6 +69,9 @@ Usable day to day:
 - **Scripts**: any executable in `~/.config/rn/scripts` becomes a row, a
   view with its own prefix, a live search or a background job, described by
   a few comment lines (see Scripts below).
+- **Quick actions**: menus of shortcuts to apps, scripts and commands, one
+  key each, for a power menu or the apps you start most (see Quick actions
+  below).
 - **`rn dmenu`**: rows from stdin, the picked one on stdout, for shell menus.
 - **A read-only API** (`rn api`, `rn query`) for other programs: the
   clipboard history and every view's search, without changing anything.
@@ -143,6 +146,7 @@ rn                    # show or hide the window on root search
 rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, calendar, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
+rn quick power        # a menu of your own shortcuts, one key each (Quick actions below)
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
 rn clip pause         # stop recording the clipboard; resume, toggle, status
 rn index              # rebuild the file index now
@@ -299,6 +303,48 @@ prints what was typed. `-p` sets the field's placeholder, `-n` the label
 beside it, as in `vicinae dmenu`. A menu accepts up to 100,000 rows within
 the daemon's 16 MiB limit on the encoded request.
 
+### Quick actions
+
+A quick action is a key for an app, a script or a command. They are grouped
+in menus, under `[quick]` in the config, and `rn quick <menu>` shows one:
+
+```toml
+[[quick.power]]
+key = "s"
+title = "Suspend"
+icon = "system-suspend"
+command = "systemctl suspend"
+
+[[quick.power]]
+key = "Shift+s"
+title = "Shutdown"
+icon = "system-shutdown"
+command = "systemctl poweroff"
+confirm = true
+
+[[quick.main]]
+key = "f"
+app = "firefox"
+```
+
+| Key | What it does |
+|---|---|
+| `app`, `script`, `command` | what to run, one of them: a desktop entry's name, a script's name, or a shell command line |
+| `key` | one character, or `Shift+s` for a letter with Shift; optional |
+| `title`, `icon` | the row; an app's or a script's own by default, and a command needs a title |
+| `confirm` | `true` asks first, with Cancel selected |
+
+With the field empty, an action's key runs it at once; any other text
+filters the menu. Arrows and Return work as everywhere. A command that fails
+shows a notification. `rn check` lists the menus and what is wrong in them.
+
+Only the compositor can take a key while another window has the focus, so
+bind one to each menu; pressed again, it closes the menu:
+
+```
+bindsym $mod+Escape exec rn quick power
+```
+
 ### Config
 
 `~/.config/rn/config.toml`, every key optional.
@@ -317,6 +363,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
+| `[quick]` | the quick action menus |
 | `[ai]` | the default AI tool, and each one's model and effort |
 
 Set `[window]` `width` and `height` in logical pixels. The defaults are

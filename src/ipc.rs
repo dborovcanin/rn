@@ -30,6 +30,10 @@ pub enum Request {
         script: String,
         args: Vec<String>,
     },
+    /// Show the quick action menu `menu`; hide it when already shown.
+    Quick {
+        menu: String,
+    },
     /// `rn dmenu`: pick one of `rows`, lines as a list script prints them.
     /// The reply comes once the window closes: the picked row's value as a
     /// JSON string, or `null` when nothing was picked.
