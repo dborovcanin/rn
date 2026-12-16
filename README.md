@@ -259,7 +259,8 @@ bindsym $mod+c exec rn toggle clipboard
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
 
-Type a prefix in root to switch, Backspace on an empty field to go back.
+Type a view prefix in root to switch. Backspace on an empty field goes back.
+The `!` command stays in the root field until you run it.
 The engines and their prefixes are `[web]` in the config.
 
 ### Keys
@@ -267,17 +268,18 @@ The engines and their prefixes are `[web]` in the config.
 | Key | Does |
 |---|---|
 | Up, Down, Ctrl+J, Ctrl+K | move |
-| Return | launch, open, copy back the clipboard entry, or copy a result |
-| Ctrl+Return | search text in a selected folder (with the `text` script below); open a file's folder; copy `query = result` (a temperature: the bare number) |
-| Shift+Return | a terminal (`[files] terminal`) in a folder, or in a file's folder |
-| Ctrl+C | copy the selected file or folder's path, or copy selected text in the input field |
+| Return | activate the selected result or run a `!` command and show its output |
+| Alt+Return | open [actions for the selected result](#actions-on-a-result) |
+| Ctrl+Return | run a `!` command silently, search text in a folder, open a file's folder, or copy a calculation with its expression (just the number for temperatures) |
+| Shift+Return | run a `!` command in the configured terminal or open the terminal in the selected folder or a file's parent folder |
+| Ctrl+C | copy selected text, a file or folder path, or finished command output |
 | Ctrl+W | delete the word before the cursor, in any field |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
 | Delete | remove a clipboard entry (with the cursor at the end of the field) |
-| Tab | in root: ask AI what was typed |
+| Tab | ask AI about the root query, except for `!` commands |
 | Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
 | Return | in the chat: send; with the input empty, stop the reply |
-| Escape | hide |
+| Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 
 ### Bash commands
 
@@ -295,10 +297,21 @@ the terminal configured under `[files]`. rn keeps no command history.
 
 ### Actions on a result
 
-Press Alt+Return on a file, folder, application, web search or calculator
-result with an alternate copy format. Use Up and Down, then Return to choose
-an action. Escape returns to the results. For example, a file offers its
-containing folder, a terminal, and copies of its path or filename.
+Press Alt+Return when the footer shows **Actions**. Use Up and Down to
+choose an action, then Return to run it. Escape restores the result list.
+
+| Selected result | Available actions |
+|---|---|
+| File | Open, open containing folder, open terminal, copy path, copy filename, run a file action script |
+| Folder | Open, search text, open terminal, copy path, copy folder name, run a file action script |
+| Application | Open application, copy application name, copy desktop ID |
+| Web search | Open in browser, copy URL |
+| Calculation with an alternate copy format | Copy result, copy with expression |
+
+**Search text** requires the [live script named `text`](#scripts) with a
+directory argument. For temperatures, **Copy with expression** copies the
+bare number. Colors and calendar conversions have no alternate copy format.
+Select the format you want and press Return.
 
 A script with `@action file` appears only in the actions for files and
 directories. It receives the selected path as both `$1` and `$RN_PATH`.
@@ -555,6 +568,27 @@ set:
 | Cold start to shown | 70 ms | 300 ms |
 | Memory with apps shown | 58 MB | 120 MB |
 | Memory growth over 40 show and hide cycles | 0 MB | 4 MB |
+
+### Release benchmark results
+
+The table above records the original measurements used to set the budgets.
+At `84a5010`, the release tests under headless Sway measured a 96 ms cold
+start, 2.3 ms median toggle, 5.1 ms median search and 4.9 ms median live
+script input. Memory rose from 48.7 to 48.8 MB PSS over 40 more show/hide cycles
+and reached 49.8 MB with apps shown. The calculator test measured 4.5 µs
+median and 0.44 ms worst per key. A runaway query stopped after 101 ms.
+
+**Clipboard search exceeded the 10 ms budget** with 2,000 entries.
+The first two runs measured 20.1 and 24.3 ms median. Three alternating
+runs gave medians of 19.7, 23.2 and 4.6 ms at `84a5010`, and 21.6, 21.5
+and 22.6 ms at its parent `0f38739`. Both revisions missed the target.
+These runs leave the cause unresolved.
+
+To repeat the clipboard check on a system with Sway installed, run
+
+```sh
+cargo test --release --features diagnostics --test perf_e2e searching_a_full_clipboard_history_is_fast -- --nocapture
+```
 
 ## License
 
