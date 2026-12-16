@@ -1,0 +1,198 @@
+//! Offline timezone and Unix conversions. Only calendar queries reach this module.
+use super::{Answer, ResultView, parse};
+use chrono::{DateTime, Local, NaiveTime};
+use jiff::{Timestamp, tz::TimeZone};
+
+fn zone(name: &str) -> Option<TimeZone> {
+    let name = name.trim();
+    match name {
+        "local" | "" => return TimeZone::try_system().ok(),
+        "utc" => return Some(TimeZone::UTC),
+        _ => {}
+    }
+    let key = name.replace(' ', "_");
+    if key.contains('/') {
+        return TimeZone::get(&key).ok();
+    }
+    // Accept a city only when it identifies one zone. Avoid abbreviations like CST.
+    let mut cities = jiff::tz::db().available().filter(|id| {
+        id.as_str()
+            .rsplit_once('/')
+            .is_some_and(|(region, city)| region != "Etc" && city.eq_ignore_ascii_case(&key))
+    });
+    let id = cities.next()?;
+    if cities.next().is_some() {
+        return None;
+    }
+    TimeZone::get(id.as_str()).ok()
+}
+
+fn clock(s: &str) -> Option<NaiveTime> {
+    ["%H:%M", "%H:%M:%S", "%I:%M%P"]
+        .iter()
+        .find_map(|fmt| NaiveTime::parse_from_str(s, fmt).ok())
+        .or_else(|| {
+            let h = s
+                .strip_suffix("am")
+                .or_else(|| s.strip_suffix("pm"))?
+                .parse::<u32>()
+                .ok()?;
+            if !(1..=12).contains(&h) {
+                return None;
+            }
+            NaiveTime::from_hms_opt(h % 12 + if s.ends_with("pm") { 12 } else { 0 }, 0, 0)
+        })
+}
+
+fn display(ts: Timestamp, tz: TimeZone, label: &str) -> Answer {
+    let z = ts.to_zoned(tz);
+    Answer {
+        value: z.strftime("%F %T%.f").to_string(),
+        description: format!("{label} · {}", z.strftime("%Z %:z")),
+    }
+}
+
+pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
+    let epoch = q.strip_suffix(" to date").unwrap_or(q);
+    let number = epoch.strip_suffix(" ms").unwrap_or(epoch);
+    if let Ok(n) = number.parse::<i64>() {
+        let digits = number.trim_start_matches('-').len();
+        let ts = if number != epoch || digits == 13 {
+            Timestamp::from_millisecond(n)
+        } else if digits == 10 || epoch != q {
+            Timestamp::from_second(n)
+        } else {
+            return None;
+        }
+        .ok()?;
+        return Some(ResultView::Rows(vec![
+            display(ts, TimeZone::UTC, "UTC"),
+            display(ts, zone("local")?, "Local"),
+        ]));
+    }
+
+    let (source, target) = q.split_once(" to ").or_else(|| q.split_once(" in "))?;
+    if target.trim().is_empty() {
+        return None;
+    }
+    let current = Timestamp::from_second(now.timestamp()).ok()?;
+    let mut origin = None;
+    let ts = if source == "now" {
+        current
+    } else {
+        let mut words = source.split_whitespace().peekable();
+        let first = words.next()?;
+        let date = parse(first, now, format);
+        let time = if date.is_some() {
+            words
+                .next_if(|s| clock(s).is_some())
+                .and_then(clock)
+                .unwrap_or(NaiveTime::MIN)
+        } else {
+            clock(first)?
+        };
+        let name = words.collect::<Vec<_>>().join(" ");
+        let tz = zone(&name)?;
+        // Relative days refer to the source city even across midnight.
+        let today = current.to_zoned(tz.clone()).date();
+        let day = match first {
+            "tomorrow" => today.tomorrow().ok()?.to_string(),
+            "yesterday" => today.yesterday().ok()?.to_string(),
+            "today" => today.to_string(),
+            _ => date.map_or_else(|| today.to_string(), |d| d.to_string()),
+        };
+        let civil = format!("{day}T{time}").parse().ok()?;
+        let Ok(zoned) = tz.to_ambiguous_zoned(civil).unambiguous() else {
+            return Some(ResultView::InvalidTime);
+        };
+        let instant = zoned.timestamp();
+        origin = Some((
+            tz,
+            if name.is_empty() {
+                "Local".into()
+            } else {
+                name
+            },
+        ));
+        instant
+    };
+    if target == "unix" {
+        return Some(ResultView::Rows(vec![Answer {
+            value: ts.as_second().to_string(),
+            description: "Unix seconds".into(),
+        }]));
+    }
+    let mut rows = vec![display(ts, zone(target)?, target)];
+    if let Some((tz, name)) = origin {
+        rows.push(display(ts, tz, &name));
+    }
+    if target != "utc" && !source.ends_with(" utc") {
+        rows.push(display(ts, TimeZone::UTC, "UTC"));
+    }
+    Some(ResultView::Rows(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calendar::evaluate;
+    use chrono::TimeZone as _;
+
+    fn run(query: &str) -> Option<ResultView> {
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
+        evaluate(query, now, "")
+    }
+
+    #[test]
+    fn calendar_grid_and_conversions() {
+        for (query, expected) in [
+            ("today + 30 days", "2027-01-15"),
+            ("week 42", "2026-10-12"),
+            ("2024-03-31 - 1 month", "2024-02-29"),
+            ("2027-01-01 - today", "16 days"),
+            ("days until tomorrow", "1 day"),
+            ("2026-12-16 15:00 Belgrade to Tokyo", "2026-12-16 23:00:00"),
+            (
+                "2026-07-01 15:00 Europe/Belgrade to Asia/Tokyo",
+                "2026-07-01 22:00:00",
+            ),
+            ("2026-01-01 10am New York in London", "2026-01-01 15:00:00"),
+            ("2026-01-01 11:30pm UTC to Tokyo", "2026-01-02 08:30:00"),
+            ("1700000000", "2023-11-14 22:13:20"),
+            ("1700000000000 ms to date", "2023-11-14 22:13:20"),
+            ("1700000000123", "2023-11-14 22:13:20.123"),
+            ("0 to date", "1970-01-01 00:00:00"),
+            ("2027-01-01 UTC to unix", "1798761600"),
+        ] {
+            let value = match run(query) {
+                Some(ResultView::Date(d)) => d.to_string(),
+                Some(ResultView::Rows(rows)) => rows[0].value.clone(),
+                _ => panic!("{query}"),
+            };
+            assert_eq!(value, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn reject_uncertain_times_and_invalid_inputs() {
+        for query in [
+            "2026-03-29 02:30 Belgrade to UTC",
+            "2026-10-25 02:30 Belgrade to UTC",
+        ] {
+            assert!(
+                matches!(run(query), Some(ResultView::InvalidTime)),
+                "{query}"
+            );
+        }
+        for query in [
+            "now in CST",
+            "now in nowhere",
+            "week 54",
+            "today + 4294967295 years",
+            "9999-12-31 + 1 day",
+            "25:00 UTC to Tokyo",
+        ] {
+            assert!(run(query).is_none(), "{query}");
+        }
+    }
+}

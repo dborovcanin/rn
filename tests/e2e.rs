@@ -2280,3 +2280,42 @@ warning = true
     session.rn(&["open", "root", "RenamedHelper"]);
     session.wait_titles("updated title", |t| t.iter().any(|v| v == "Toolbox"));
 }
+
+#[test]
+fn calendar_conversions_switch_between_grid_and_copyable_rows() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "calendar", "2024-01-31 + 1 month"]);
+    assert!(session.rn(&["footer"]).0.contains("Feb 29, 2024"));
+    let query = "2026-12-16 15:00 Belgrade to Tokyo";
+    session.rn(&["type", query]);
+    let expected = [
+        "2026-12-16 23:00:00",
+        "2026-12-16 15:00:00",
+        "2026-12-16 14:00:00",
+    ];
+    session.wait_titles("timezone results", |rows| rows == expected);
+    let cli = session.rn(&["query", "calendar", query]).0;
+    assert_eq!(
+        cli.lines()
+            .map(|line| line.split('\t').next_back().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    session.rn(&["press", "ctrl+Home"]);
+    assert!(session.rows().is_empty());
+    session.rn(&["type", "2026-03-29 02:30 Belgrade to UTC"]);
+    assert!(session.rn(&["footer"]).0.contains("nonexistent"));
+    session.rn(&["press", "Return"]);
+    session.rn(&["type", query]);
+    session.wait_titles("timezone results", |rows| rows == expected);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    let paste = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert_eq!(paste.stdout, expected[1].as_bytes());
+}

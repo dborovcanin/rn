@@ -258,18 +258,35 @@ impl Search<'_> {
     }
 
     fn calendar(&mut self) {
-        if let Some(date) = calendar::parse(
+        match calendar::evaluate(
             self.query,
             chrono::Local::now(),
             &self.config.footer.date_format,
         ) {
-            let parts = [
-                date.format("%A, %B %-d, %Y").to_string(),
-                String::new(),
-                calendar::ICON.into(),
-                date.to_string(),
-            ];
-            self.push("calendar", "calendar", parts);
+            Some(calendar::ResultView::Rows(rows)) => {
+                for row in rows {
+                    self.push(
+                        "calendar",
+                        "calendar",
+                        [
+                            row.value.clone(),
+                            row.description,
+                            calendar::ICON.into(),
+                            row.value,
+                        ],
+                    );
+                }
+            }
+            Some(calendar::ResultView::Date(date)) => {
+                let parts = [
+                    date.format("%A, %B %-d, %Y").to_string(),
+                    String::new(),
+                    calendar::ICON.into(),
+                    date.to_string(),
+                ];
+                self.push("calendar", "calendar", parts);
+            }
+            _ => {}
         }
     }
 

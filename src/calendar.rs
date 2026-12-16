@@ -1,5 +1,7 @@
 //! Dates for the calendar view and its command-line query.
 
+mod datetime;
+
 use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, TimeDelta};
 
 /// Six weeks, Monday first, including the days beside the shown month.
@@ -29,6 +31,57 @@ pub fn parse(query: &str, now: DateTime<Local>, format: &str) -> Option<NaiveDat
     supported(date).then_some(date)
 }
 
+pub enum ResultView {
+    Date(NaiveDate),
+    Rows(Vec<Answer>),
+    InvalidTime,
+}
+
+pub struct Answer {
+    pub value: String,
+    pub description: String,
+}
+
+pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
+    let date = |s| parse(s, now, format);
+    if let Some(day) = date(query) {
+        return Some(ResultView::Date(day));
+    }
+    let lower = query.trim().to_ascii_lowercase();
+    let q = lower.as_str();
+    if let Some(week) = q.strip_prefix("week ") {
+        let day = NaiveDate::from_isoywd_opt(
+            now.iso_week().year(),
+            week.trim().parse().ok()?,
+            chrono::Weekday::Mon,
+        )?;
+        return Some(ResultView::Date(day));
+    }
+    let difference = |a: NaiveDate, b: NaiveDate| {
+        let days = (a - b).num_days();
+        ResultView::Rows(vec![Answer {
+            value: format!("{days} {}", if days.abs() == 1 { "day" } else { "days" }),
+            description: format!("{b} → {a}"),
+        }])
+    };
+    if let Some(end) = q.strip_prefix("days until ") {
+        return Some(difference(date(end)?, now.date_naive()));
+    }
+    for (op, sign) in [(" + ", 1), (" - ", -1)] {
+        if let Some((left, right)) = q.split_once(op) {
+            let start = date(left)?;
+            if sign < 0
+                && let Some(end) = date(right)
+            {
+                return Some(difference(start, end));
+            }
+            let day = offset_date(start, right.trim(), sign, None)?;
+            return supported(day).then_some(ResultView::Date(day));
+        }
+    }
+    datetime::convert(q, now, format)
+}
+
 fn absolute(query: &str) -> Option<NaiveDate> {
     let bytes = query.as_bytes();
     if !matches!(bytes.len(), 7 | 10)
@@ -55,18 +108,26 @@ fn relative(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
     } else {
         (query.strip_suffix(" ago")?.trim_end(), -1)
     };
+    offset_date(now.date_naive(), offset, direction, Some(now))
+}
+
+fn offset_date(
+    date: NaiveDate,
+    offset: &str,
+    direction: i64,
+    now: Option<DateTime<Local>>,
+) -> Option<NaiveDate> {
     let unit_start = offset.find(|c: char| !c.is_ascii_digit())?;
     let (number, unit) = offset.split_at(unit_start);
     let amount = number.parse::<u32>().ok()?;
     let signed = i64::from(amount) * direction;
-    let date = now.date_naive();
     match unit.trim() {
         "m" | "min" | "mins" | "minute" | "minutes" => Some(
-            now.checked_add_signed(TimeDelta::minutes(signed))?
+            now?.checked_add_signed(TimeDelta::minutes(signed))?
                 .date_naive(),
         ),
         "h" | "hr" | "hrs" | "hour" | "hours" => Some(
-            now.checked_add_signed(TimeDelta::hours(signed))?
+            now?.checked_add_signed(TimeDelta::hours(signed))?
                 .date_naive(),
         ),
         "d" | "day" | "days" => date.checked_add_signed(TimeDelta::days(signed)),

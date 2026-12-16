@@ -54,6 +54,26 @@ Usable day to day:
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, and Enter copies the selected ISO date.
   Click Today or press Ctrl+Home to return to today.
+  Date arithmetic such as `today + 30 days` or `2024-03-31 - 1 month` selects
+  the resulting date. `week 42` selects Monday of that ISO week in the current
+  ISO week-year. Other queries show results instead of the grid. Use Up and
+  Down to select a result and Enter to copy it. The same queries work in
+  `rn query calendar`.
+
+  | After `cal:` | Result |
+  |---|---|
+  | `2027-01-01 - today`, `days until 2027-01-01` | Signed day count |
+  | `now in Tokyo`, `15:00 Belgrade to Tokyo` | Converted date and time |
+  | `2026-07-01 10am New York to Europe/Belgrade` | Conversion on a specific date |
+  | `now to unix`, `2027-01-01 UTC to unix` | Unix seconds |
+  | `1700000000`, `1700000000123`, `0 to date`, `123 ms to date` | UTC and local time |
+
+  Conversions use the system timezone database offline. Use an IANA zone,
+  an unambiguous city name, `UTC` or `local`. The source defaults to local
+  time, a missing date to today in the source zone, and a date without a
+  clock time to midnight. Repeated or skipped times at daylight-saving
+  transitions are rejected. Bare timestamps use 10 digits for seconds or
+  13 for milliseconds. For other lengths use `to date` or `ms to date`.
 - **Emoji**: `e:` lists every emoji in Unicode 18, by name, with its
   GitHub shortcode. A name, a shortcode (`joy`), a group (`animals`) or the
   emoji itself finds it; Return copies it. The ones you pick come first.
