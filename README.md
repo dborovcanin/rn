@@ -51,10 +51,13 @@ Usable day to day:
   `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
-- **Calendar**: `cal:` opens an offline month grid. Enter a date in your
+- **Calendar**: `cal:` opens an offline month grid. Below the grid, the
+  selected date sits beside a live clock showing local time. Enter a date in your
   configured format, `YYYY-MM`, or `YYYY-MM-DD`. Relative inputs include
-  `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. Hours
-  and minutes select the local date at that elapsed time. Click a date to
+  `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. For hour and
+  minute offsets, the grid selects the resulting date and the calendar
+  clock highlights the calculated time in the accent color. At 17:54, `in 5h` shows 22:54
+  while the clock at the left of the footer still shows 17:54. Click a date to
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, and Enter copies the selected ISO date.
   Click Today or press Ctrl+Home to return to today.
@@ -66,11 +69,17 @@ Usable day to day:
 
   | After `cal:` | Result |
   |---|---|
+  | `now`, `now + 45m` | Local time at query time, including seconds |
+  | `14:30 + 2h`, `11:45pm - 15 minutes` | Local time after an elapsed offset |
   | `2027-01-01 - today`, `days until 2027-01-01` | Signed day count |
   | `now in Tokyo`, `15:00 Belgrade to Tokyo` | Converted date and time |
   | `2026-07-01 10am New York to Europe/Belgrade` | Conversion on a specific date |
   | `now to unix`, `2027-01-01 UTC to unix` | Unix seconds |
   | `1700000000`, `1700000000123`, `0 to date`, `123 ms to date` | UTC and local time |
+
+  Standalone time results show the date and UTC offset below the time.
+  Return copies just the time in 24-hour format. The result stays fixed
+  while you select it. Use spaces around `+` and `-`.
 
   Conversions use the system timezone database offline. Use an IANA zone,
   an unambiguous city name, `UTC` or `local`. The source defaults to local
@@ -479,7 +488,7 @@ cp config.example.toml ~/.config/rn/config.toml
 |---|---|
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, the terminal |
 | `[clipboard]` | recording, retention, and link favicons |
-| `[footer]` | `time_format` for the clock and `date_format` for the calendar's selected date, in strftime-style codes. An empty format hides that value in the footer. |
+| `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. |
 | `[window]` | width, full height, compact mode, animations |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |

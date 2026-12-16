@@ -2369,6 +2369,15 @@ impl Launcher {
                     this.move_calendar(direction);
                 }
             });
+            let me = self.me.clone();
+            self.footer.on_clock_tick(move || {
+                if let Some(this) = me.upgrade()
+                    && this.kind() == Kind::Calendar
+                    && this.calendar().root.get_visible()
+                {
+                    this.update_calendar_clock();
+                }
+            });
             calendar.fit_window(self.window_size.get());
             calendar.show(calendar.date());
             self.body.append(&calendar.root);
@@ -2389,7 +2398,32 @@ impl Launcher {
             date.to_string()
         };
         self.entry
-            .set_placeholder_text(Some(&format!("{sample} or in 3w")));
+            .set_placeholder_text(Some(&format!("{sample}, now, or 14:30 + 2h")));
+    }
+
+    fn update_calendar_clock(&self) {
+        let calendar = self.calendar();
+        let now = chrono::Local::now();
+        let target = calendar::relative_time(&self.entry.text(), now);
+        let time = self.footer.local_time(target.unwrap_or(now));
+        calendar.clock.set_visible(!time.is_empty());
+        calendar.clock.set_text(&time);
+        if target.is_some() {
+            calendar.clock.add_css_class("calculated");
+        } else {
+            calendar.clock.remove_css_class("calculated");
+        }
+        calendar.clock.set_tooltip_text(Some(if target.is_some() {
+            "Calculated local time"
+        } else {
+            "Current local time"
+        }));
+        if let Some(target) = target
+            && calendar.date() != target.date_naive()
+        {
+            calendar.show(target.date_naive());
+            self.update_calendar_date_text(true);
+        }
     }
 
     fn update_calendar_date_text(&self, valid: bool) {
@@ -2402,9 +2436,9 @@ impl Launcher {
             calendar.set_date_label(&formatted);
         }
         self.footer.set_status(if valid {
-            &formatted
+            ""
         } else {
-            "Enter a valid date or relative offset"
+            "Enter a date, time or relative offset"
         });
     }
 
@@ -2417,7 +2451,10 @@ impl Launcher {
             self.rows.set(Vec::new(), false);
         }
         match result {
-            Some(calendar::ResultView::Date(day)) => self.show_calendar_date(day),
+            Some(calendar::ResultView::Date(day)) => {
+                self.calendar().show(day);
+                self.update_calendar_date_text(true);
+            }
             Some(calendar::ResultView::Rows(answers)) => {
                 self.footer.set_status("");
                 self.rows.set(
@@ -2443,17 +2480,17 @@ impl Launcher {
                 .set_status("Ambiguous or nonexistent time in source zone"),
             None => self.update_calendar_date_text(false),
         }
-    }
-
-    fn show_calendar_date(&self, date: chrono::NaiveDate) {
-        self.calendar().show(date);
-        self.update_calendar_date_text(true);
+        if grid {
+            self.update_calendar_clock();
+        }
     }
 
     fn move_calendar(&self, direction: CalendarMove) {
         if let Some(date) = self.calendar().destination(direction) {
             self.set_query("");
-            self.show_calendar_date(date);
+            self.calendar().show(date);
+            self.update_calendar_date_text(true);
+            self.update_calendar_clock();
         }
     }
 
@@ -3761,6 +3798,9 @@ impl Launcher {
         }
         if self.dialog.is_open() {
             return self.dialog.texts();
+        }
+        if self.kind() == Kind::Calendar && self.calendar().root.get_visible() {
+            return vec![self.calendar().selection_texts()];
         }
         if self.kind() == Kind::Ai {
             return self.chat.texts();

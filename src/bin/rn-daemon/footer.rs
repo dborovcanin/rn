@@ -103,6 +103,16 @@ impl Footer {
         }
     }
 
+    pub fn on_clock_tick(&self, update: impl Fn() + 'static) {
+        self.clock.connect_label_notify(move |_| update());
+    }
+
+    pub fn local_time(&self, time: chrono::DateTime<chrono::Local>) -> String {
+        glib::DateTime::from_unix_local(time.timestamp())
+            .map(|t| format_time(&t, &self.format.borrow()))
+            .unwrap_or_default()
+    }
+
     pub fn date_format(&self) -> Ref<'_, str> {
         Ref::map(self.date_format.borrow(), String::as_str)
     }

@@ -21,6 +21,8 @@ pub struct Calendar {
     heading: gtk::Button,
     month: gtk::Label,
     selected_date: gtk::Label,
+    selection: gtk::Box,
+    pub clock: gtk::Label,
     days: [gtk::Button; GRID_DAYS],
 }
 
@@ -51,30 +53,38 @@ impl Calendar {
         let selection = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         selection.add_css_class("calendar-selection");
         selection.append(&selected_date);
+        let clock = gtk::Label::new(None);
+        clock.set_tooltip_text(Some("Current local time"));
+        clock.set_single_line_mode(true);
+        clock.set_ellipsize(pango::EllipsizeMode::End);
+        clock.set_max_width_chars(12);
+        clock.add_css_class("calendar-selected-date");
+        selection.append(&clock);
         selection.append(&today);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         header.add_css_class("calendar-header");
-        header.append(&button("«", "Previous year", Move::Months(-12)));
-        header.append(&button("‹", "Previous month", Move::Months(-1)));
         let heading = button("", "", Move::Today);
         heading.set_hexpand(true);
         heading.set_tooltip_text(Some("Go to today"));
         heading.add_css_class("calendar-heading");
         // Let the day grid set the width, including for longer month names.
         let month = gtk::Label::new(None);
+        month.set_xalign(0.0);
         month.set_single_line_mode(true);
         month.set_ellipsize(pango::EllipsizeMode::End);
         month.set_max_width_chars(1);
         heading.set_child(Some(&month));
         header.append(&heading);
+        header.append(&button("«", "Previous year", Move::Months(-12)));
+        header.append(&button("‹", "Previous month", Move::Months(-1)));
         header.append(&button("›", "Next month", Move::Months(1)));
         header.append(&button("»", "Next year", Move::Months(12)));
 
         let grid = gtk::Grid::builder()
             .column_homogeneous(true)
             .column_spacing(6)
-            .row_spacing(3)
+            .row_spacing(2)
             .build();
         for (i, name) in [
             "Monday",
@@ -88,7 +98,7 @@ impl Calendar {
         .into_iter()
         .enumerate()
         {
-            let label = gtk::Label::new(Some(&name[..1]));
+            let label = gtk::Label::new(Some(&name[..2]));
             label.add_css_class("calendar-weekday");
             label.update_property(&[accessible::Property::Label(name)]);
             grid.attach(&label, i as i32, 0, 1, 1);
@@ -96,6 +106,8 @@ impl Calendar {
         let days = std::array::from_fn(|i| {
             let cell = button("", "", Move::Pick(i));
             cell.add_css_class("calendar-day");
+            cell.set_halign(gtk::Align::Center);
+            cell.set_hexpand(true);
             grid.attach(&cell, (i % 7) as i32, (i / 7 + 1) as i32, 1, 1);
             cell
         });
@@ -103,9 +115,11 @@ impl Calendar {
         panel.set_halign(gtk::Align::Center);
         panel.set_valign(gtk::Align::Center);
         panel.add_css_class("calendar-panel");
-        panel.append(&selection);
         panel.append(&header);
+        panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         panel.append(&grid);
+        panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        panel.append(&selection);
         let root = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .hexpand(true)
@@ -117,8 +131,19 @@ impl Calendar {
             heading,
             month,
             selected_date,
+            selection,
+            clock,
             days,
         }
+    }
+
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
+    pub fn selection_texts(&self) -> [String; 3] {
+        [
+            self.selected_date.text().into(),
+            self.clock.text().into(),
+            String::new(),
+        ]
     }
 
     pub fn date(&self) -> NaiveDate {
@@ -126,6 +151,7 @@ impl Calendar {
     }
 
     pub fn fit_window(&self, (width, height): (i32, i32)) {
+        self.selection.set_width_request((width - 48).clamp(0, 430));
         if width < 380 || height < 460 {
             self.root.add_css_class("calendar-compact");
         } else {

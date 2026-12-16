@@ -39,9 +39,9 @@ max_entries = 2000
 max_total = "200MB"
 
 [footer]
-# The clock in the footer, in strftime codes ("%H:%M", "%l:%M %p"); "" hides it.
+# The footer and calendar clocks, in strftime codes ("%H:%M", "%l:%M %p"); "" hides both.
 time_format = "%H:%M"
-# The selected date in the calendar footer; "" hides it.
+# The selected date in the calendar selection row; "" uses the ISO date.
 date_format = "%a, %b %-d, %Y"
 
 [window]

@@ -49,6 +49,9 @@ pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<Resul
     }
     let lower = query.trim().to_ascii_lowercase();
     let q = lower.as_str();
+    if let Some(result) = datetime::time_query(q, now) {
+        return Some(result);
+    }
     if let Some(week) = q.strip_prefix("week ") {
         let day = NaiveDate::from_isoywd_opt(
             now.iso_week().year(),
@@ -75,7 +78,7 @@ pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<Resul
             {
                 return Some(difference(start, end));
             }
-            let day = offset_date(start, right.trim(), sign, None)?;
+            let day = offset_date(start, right.trim(), sign)?;
             return supported(day).then_some(ResultView::Date(day));
         }
     }
@@ -102,34 +105,50 @@ fn absolute(query: &str) -> Option<NaiveDate> {
     NaiveDate::from_ymd_opt(year, month, day)
 }
 
-fn relative(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
-    let (offset, direction) = if let Some(offset) = query.strip_prefix("in ") {
-        (offset.trim_start(), 1)
+fn relative_parts(query: &str) -> Option<(&str, i64)> {
+    if let Some(offset) = query.strip_prefix("in ") {
+        Some((offset.trim_start(), 1))
     } else {
-        (query.strip_suffix(" ago")?.trim_end(), -1)
-    };
-    offset_date(now.date_naive(), offset, direction, Some(now))
+        Some((query.strip_suffix(" ago")?.trim_end(), -1))
+    }
 }
 
-fn offset_date(
-    date: NaiveDate,
-    offset: &str,
-    direction: i64,
-    now: Option<DateTime<Local>>,
-) -> Option<NaiveDate> {
+/// Elapsed offsets retain the time for the calendar clock, including across midnight.
+pub fn relative_time(query: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    let lower = query.trim().to_ascii_lowercase();
+    let (offset, direction) = relative_parts(&lower)?;
+    let result = now.checked_add_signed(elapsed(offset, direction)?)?;
+    supported(result.date_naive()).then_some(result)
+}
+
+fn relative(query: &str, now: DateTime<Local>) -> Option<NaiveDate> {
+    let (offset, direction) = relative_parts(query)?;
+    if let Some(delta) = elapsed(offset, direction) {
+        return Some(now.checked_add_signed(delta)?.date_naive());
+    }
+    offset_date(now.date_naive(), offset, direction)
+}
+
+fn amount_unit(offset: &str) -> Option<(u32, &str)> {
     let unit_start = offset.find(|c: char| !c.is_ascii_digit())?;
     let (number, unit) = offset.split_at(unit_start);
-    let amount = number.parse::<u32>().ok()?;
+    Some((number.parse().ok()?, unit.trim()))
+}
+
+fn elapsed(offset: &str, direction: i64) -> Option<TimeDelta> {
+    let (amount, unit) = amount_unit(offset)?;
     let signed = i64::from(amount) * direction;
-    match unit.trim() {
-        "m" | "min" | "mins" | "minute" | "minutes" => Some(
-            now?.checked_add_signed(TimeDelta::minutes(signed))?
-                .date_naive(),
-        ),
-        "h" | "hr" | "hrs" | "hour" | "hours" => Some(
-            now?.checked_add_signed(TimeDelta::hours(signed))?
-                .date_naive(),
-        ),
+    match unit {
+        "m" | "min" | "mins" | "minute" | "minutes" => TimeDelta::try_minutes(signed),
+        "h" | "hr" | "hrs" | "hour" | "hours" => TimeDelta::try_hours(signed),
+        _ => None,
+    }
+}
+
+fn offset_date(date: NaiveDate, offset: &str, direction: i64) -> Option<NaiveDate> {
+    let (amount, unit) = amount_unit(offset)?;
+    let signed = i64::from(amount) * direction;
+    match unit {
         "d" | "day" | "days" => date.checked_add_signed(TimeDelta::days(signed)),
         "w" | "week" | "weeks" => date.checked_add_signed(TimeDelta::days(signed * 7)),
         unit @ ("mo" | "month" | "months" | "y" | "yr" | "yrs" | "year" | "years") => {
@@ -175,6 +194,21 @@ mod tests {
             "2024-02-29"
         );
         assert_eq!(parse("29. February 2023.", now, "%d. %B %Y."), None);
+    }
+
+    #[test]
+    fn relative_clock_preserves_elapsed_time() {
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 17, 54, 0).unwrap();
+        for (query, expected) in [
+            ("in 5h", "2026-12-16 22:54"),
+            ("in 400 minutes", "2026-12-17 00:34"),
+            (" 18 HOURS ago ", "2026-12-15 23:54"),
+        ] {
+            let target = relative_time(query, now).unwrap();
+            assert_eq!(target.format("%F %R").to_string(), expected);
+            assert_eq!(parse(query, now, ""), Some(target.date_naive()));
+        }
+        assert!(relative_time("in 5d", now).is_none());
     }
 
     #[test]

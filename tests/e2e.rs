@@ -638,11 +638,18 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
             .unwrap_or_default()
             .to_string()
     };
+    let selected_date = || {
+        session
+            .rows()
+            .first()
+            .map(|row| row[0].clone())
+            .unwrap_or_default()
+    };
     session.rn(&["open", "root", ""]);
     session.rn(&["type", "cal: 2024-01-31"]);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let shown = status();
+        let shown = selected_date();
         let (mem, _) = session.rn(&["mem"]);
         if shown == "Wed, Jan 31, 2024" && mem.contains("surface 420x440,") {
             break;
@@ -651,12 +658,13 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
         std::thread::sleep(Duration::from_millis(20));
     }
 
+    assert_eq!(status(), "");
     session.rn(&["press", "Page_Down"]);
-    assert_eq!(status(), "Thu, Feb 29, 2024");
+    assert_eq!(selected_date(), "Thu, Feb 29, 2024");
     session.rn(&["press", "Right"]);
-    assert_eq!(status(), "Fri, Mar 1, 2024");
+    assert_eq!(selected_date(), "Fri, Mar 1, 2024");
     session.rn(&["press", "shift+Page_Up"]);
-    assert_eq!(status(), "Wed, Mar 1, 2023");
+    assert_eq!(selected_date(), "Wed, Mar 1, 2023");
     std::fs::write(
         &config,
         format!("{window}\n[footer]\ntime_format = \"%Y\"\ndate_format = \"%A, %B %-d, %Y | %F | %F | %F | %F\"\n"),
@@ -664,7 +672,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     .unwrap();
     session.rn(&["reload"]);
     assert_eq!(
-        status(),
+        selected_date(),
         "Wednesday, March 1, 2023 | 2023-03-01 | 2023-03-01 | 2023-03-01 | 2023-03-01"
     );
     assert!(
@@ -675,12 +683,13 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     );
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["type", "2023-02-29"]);
-    assert_eq!(status(), "Enter a valid date or relative offset");
+    assert_eq!(status(), "Enter a date, time or relative offset");
     session.rn(&["press", "Return"]);
-    assert_eq!(status(), "Enter a valid date or relative offset");
+    assert_eq!(status(), "Enter a date, time or relative offset");
     session.rn(&["type", "2024-02"]);
+    assert_eq!(status(), "");
     assert_eq!(
-        status(),
+        selected_date(),
         "Thursday, February 1, 2024 | 2024-02-01 | 2024-02-01 | 2024-02-01 | 2024-02-01"
     );
     std::fs::write(
@@ -690,7 +699,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     .unwrap();
     session.rn(&["reload"]);
     session.rn(&["type", "29. February 2024."]);
-    assert_eq!(status(), "29. February 2024.");
+    assert_eq!(selected_date(), "29. February 2024.");
     assert!(
         session
             .rn(&["query", "calendar", "29. February 2024."])
@@ -701,7 +710,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     let local_date = session.command("date").arg("+%d. %B %Y.").output().unwrap();
     session.rn(&["press", "ctrl+Home"]);
     assert_eq!(
-        status(),
+        selected_date(),
         String::from_utf8(local_date.stdout).unwrap().trim()
     );
     std::fs::write(&config, format!("{window}\n[footer]\ndate_format = \"\"\n")).unwrap();
@@ -2297,7 +2306,16 @@ fn calendar_conversions_switch_between_grid_and_copyable_rows() {
         return;
     };
     session.rn(&["open", "calendar", "2024-01-31 + 1 month"]);
-    assert!(session.rn(&["footer"]).0.contains("Feb 29, 2024"));
+    assert!(session.rows()[0][0].contains("Feb 29, 2024"));
+    session.rn(&["type", "14:30 + 2h"]);
+    session.wait_titles("local time", |rows| rows == ["16:30"]);
+    assert!(
+        session
+            .rn(&["query", "calendar", "14:30 + 2h"])
+            .0
+            .trim_end()
+            .ends_with("\t16:30")
+    );
     let query = "2026-12-16 15:00 Belgrade to Tokyo";
     session.rn(&["type", query]);
     let expected = [
@@ -2314,7 +2332,7 @@ fn calendar_conversions_switch_between_grid_and_copyable_rows() {
         expected
     );
     session.rn(&["press", "ctrl+Home"]);
-    assert!(session.rows().is_empty());
+    assert_eq!(session.rows().len(), 1);
     session.rn(&["type", "2026-03-29 02:30 Belgrade to UTC"]);
     assert!(session.rn(&["footer"]).0.contains("nonexistent"));
     session.rn(&["press", "Return"]);
@@ -2537,4 +2555,47 @@ fn projects_opens_terminal_in_repo_or_editor_with_control() {
             );
         }
     }
+}
+
+#[test]
+fn calendar_offsets_show_target_time_beside_the_live_clock() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    session.set_env("TZ", "UTC");
+    let config = session.path("config/rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[footer]\ntime_format = \"%H:%M\"\ndate_format = \"%F\"\n",
+    )
+    .unwrap();
+    for (query, minutes) in [("in 5h", 300), ("90 minutes ago", -90), ("in 25h", 1500)] {
+        let before = chrono::Utc::now();
+        session.rn(&["open", "calendar", query]);
+        let footer = session.rn(&["footer"]).0;
+        let after = chrono::Utc::now();
+        let mut parts = footer.split('\t');
+        let clock = parts.next().unwrap();
+        assert_eq!(parts.next(), Some(""), "{footer}");
+        assert!(parts.next().unwrap().contains("Copy date"));
+        let rows = session.rows();
+        let selection = format!("{} {}", rows[0][0], rows[0][1]);
+        let offset = chrono::TimeDelta::minutes(minutes);
+        assert!(
+            [before, after]
+                .iter()
+                .any(|t| clock.starts_with(&t.format("%R").to_string())),
+            "{footer}"
+        );
+        assert!(
+            [before, after]
+                .iter()
+                .any(|t| selection == (*t + offset).format("%F %R").to_string()),
+            "{selection}"
+        );
+    }
+    session.rn(&["press", "ctrl+Home"]);
+    let footer = session.rn(&["footer"]).0;
+    assert_eq!(footer.split('\t').nth(1), Some(""));
 }

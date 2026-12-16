@@ -1,6 +1,6 @@
 //! Offline timezone and Unix conversions. Only calendar queries reach this module.
-use super::{Answer, ResultView, parse};
-use chrono::{DateTime, Local, NaiveTime};
+use super::{Answer, ResultView, elapsed, parse, supported};
+use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use jiff::{Timestamp, tz::TimeZone};
 
 fn zone(name: &str) -> Option<TimeZone> {
@@ -52,6 +52,43 @@ fn clock(s: &str) -> Option<NaiveTime> {
             }
             NaiveTime::from_hms_opt(h % 12 + if s.ends_with("pm") { 12 } else { 0 }, 0, 0)
         })
+}
+
+pub(super) fn time_query(query: &str, now: DateTime<Local>) -> Option<ResultView> {
+    let (base, delta) = if let Some((base, offset)) = query.split_once(" + ") {
+        (base.trim(), elapsed(offset.trim(), 1)?)
+    } else if let Some((base, offset)) = query.split_once(" - ") {
+        (base.trim(), elapsed(offset.trim(), -1)?)
+    } else {
+        (query, TimeDelta::zero())
+    };
+    let start = if base == "now" {
+        now
+    } else {
+        let time = clock(base)?;
+        let Some(local) = now
+            .date_naive()
+            .and_time(time)
+            .and_local_timezone(Local)
+            .single()
+        else {
+            return Some(ResultView::InvalidTime);
+        };
+        local
+    };
+    let result = start.checked_add_signed(delta)?;
+    if !supported(result.date_naive()) {
+        return None;
+    }
+    let format = if base == "now" || base.matches(':').count() == 2 {
+        "%T"
+    } else {
+        "%H:%M"
+    };
+    Some(ResultView::Rows(vec![Answer {
+        value: result.format(format).to_string(),
+        description: result.format("Local · %F %:z").to_string(),
+    }]))
 }
 
 fn display(ts: Timestamp, tz: TimeZone, label: &str) -> Answer {
@@ -151,6 +188,27 @@ mod tests {
     fn run(query: &str) -> Option<ResultView> {
         let now = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
         evaluate(query, now, "")
+    }
+
+    #[test]
+    fn local_time_arithmetic() {
+        for (query, value, date) in [
+            ("now", "12:00:00", "2026-12-16"),
+            ("now - 13 hours", "23:00:00", "2026-12-15"),
+            ("14:30 + 2h", "16:30", "2026-12-16"),
+            ("11:45pm + 30 minutes", "00:15", "2026-12-17"),
+            ("12am", "00:00", "2026-12-16"),
+            ("00:05:02 - 10m", "23:55:02", "2026-12-15"),
+        ] {
+            let Some(ResultView::Rows(rows)) = run(query) else {
+                panic!("{query}")
+            };
+            assert_eq!(rows[0].value, value, "{query}");
+            assert!(rows[0].description.contains(date), "{query}");
+        }
+        for query in ["25:00", "now + 4294967295h", "14:30 + 1 year", "now - 2"] {
+            assert!(run(query).is_none(), "{query}");
+        }
     }
 
     #[test]

@@ -234,23 +234,24 @@ textview, textview text {{ background: transparent; color: inherit; }}
   border: 1px solid transparent; border-radius: {item}px; padding: 0;
 }}
 .calendar-panel button:hover {{ background: {hover}; }}
-.calendar-selected-date {{ font-weight: 600; }}
+.calendar-panel separator {{ background: {line}; min-height: 1px; }}
+.calendar-selection .calculated {{ color: {accent_hex}; font-weight: 600; }}
 .calendar-panel .calendar-today-button {{
   border-color: {line}; min-height: 1.65em; padding: 0 0.65em;
 }}
 .calendar-header button {{ min-width: 1.7em; min-height: 1.8em; }}
 .calendar-header button:not(.calendar-heading) {{ opacity: 0.7; }}
-.calendar-header .calendar-heading {{ font-weight: 600; }}
+.calendar-header .calendar-heading label {{ font-size: {entry}; font-weight: 600; }}
 .calendar-weekday {{ opacity: 0.6; font-size: {small}; }}
 .calendar-panel .calendar-day {{ min-width: 2.1em; min-height: 2.1em; }}
 .calendar-compact .calendar-panel {{ padding-top: 0; padding-bottom: 0; }}
 .calendar-compact .calendar-header button,
 .calendar-compact .calendar-panel .calendar-today-button {{ min-height: 1.35em; }}
 .calendar-compact .calendar-header button:not(.calendar-heading) {{ min-width: 1.5em; }}
-.calendar-compact .calendar-panel .calendar-day {{ min-height: 1.35em; }}
-.calendar-large .calendar-selection {{ margin-bottom: 8px; }}
+.calendar-compact .calendar-panel .calendar-day {{ min-width: 1.6em; min-height: 1.6em; }}
+.calendar-large .calendar-selection {{ margin-top: 4px; }}
 .calendar-large .calendar-selected-date {{ font-size: {entry}; }}
-.calendar-large .calendar-panel .calendar-day {{ min-width: 3.15em; min-height: 3.15em; }}
+.calendar-large .calendar-panel .calendar-day {{ min-width: 3em; min-height: 3em; }}
 .calendar-large .calendar-day label {{ font-size: {entry}; }}
 .calendar-day.other-month {{ opacity: 0.38; }}
 .calendar-panel .calendar-day.today {{ border-color: {accent_hex}; }}
