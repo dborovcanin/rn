@@ -26,8 +26,11 @@ struct State {
     /// The reply being written: its turn, once known, and where it goes.
     turn: Option<String>,
     sink: Option<Sink>,
-    /// A turn stopped early, whose last events are dropped.
-    stopped: Option<String>,
+    /// The reply's turn was asked for; until its id comes back, any turn on
+    /// the thread that was not stopped is taken for it.
+    asked: bool,
+    /// Turns stopped early, whose last events are dropped.
+    stopped: Vec<String>,
     /// Counts sends, so a send overtaken by a newer one drops its turn.
     generation: u64,
 }
@@ -37,6 +40,9 @@ pub struct Codex {
     state: Arc<Mutex<State>>,
     /// Serializes handshakes while allowing release to kill the client.
     startup: Arc<Mutex<()>>,
+    /// One turn is asked for at a time, so a stopped one is known by its id
+    /// before the next begins.
+    turns: Arc<Mutex<()>>,
 }
 
 impl Codex {
@@ -46,6 +52,7 @@ impl Codex {
             command: command.into(),
             state: Arc::default(),
             startup: Arc::default(),
+            turns: Arc::default(),
         }
     }
 }
@@ -67,6 +74,7 @@ fn client(
     }
     s.process += 1;
     s.thread = None;
+    s.stopped.clear();
     let process = s.process;
     let (on_note, on_exit) = (state.clone(), state.clone());
     let client = Client::spawn(
@@ -104,15 +112,17 @@ fn client(
 
 fn notification(method: &str, params: &Value, s: &mut State) {
     let turn = params["turnId"].as_str().or(params["turn"]["id"].as_str());
-    // Before its id comes back, any turn on the thread is the one waited on.
+    if let Some(i) = s.stopped.iter().position(|t| Some(t.as_str()) == turn) {
+        if method == "turn/completed" {
+            s.stopped.remove(i);
+        }
+        return;
+    }
     let ours = match (&s.turn, turn) {
         (_, None) => false,
         (Some(t), Some(turn)) => t == turn,
-        (None, Some(turn)) => {
-            s.sink.is_some()
-                && s.thread.is_some()
-                && params["threadId"].as_str() == s.thread.as_deref()
-                && s.stopped.as_deref() != Some(turn)
+        (None, Some(_)) => {
+            s.asked && s.thread.is_some() && params["threadId"].as_str() == s.thread.as_deref()
         }
     };
     if !ours {
@@ -144,13 +154,24 @@ fn notification(method: &str, params: &Value, s: &mut State) {
         sink(end);
     }
     s.turn = None;
+    s.asked = false;
     s.seen += 1;
+}
+
+/// Tells the server to end a turn, without waiting for it.
+fn interrupt(client: Arc<Client>, thread: String, turn: String) {
+    std::thread::spawn(move || {
+        let _ = client.request(
+            "turn/interrupt",
+            json!({"threadId": thread, "turnId": turn}),
+        );
+    });
 }
 
 /// One send: a thread when there is none, then a turn with what the thread
 /// has not seen.
 fn start_turn(
-    client: &Client,
+    client: &Arc<Client>,
     state: &Arc<Mutex<State>>,
     history: &[Message],
     options: &Options,
@@ -186,7 +207,7 @@ fn start_turn(
             (thread, transcript(history))
         }
     };
-    let mut params = json!({"threadId": thread, "input": [{"type": "text", "text": text}]});
+    let mut params = json!({"threadId": &thread, "input": [{"type": "text", "text": text}]});
     if let Some(model) = &options.model {
         params["model"] = json!(model);
     }
@@ -201,6 +222,7 @@ fn start_turn(
             return Ok(());
         }
         s.seen = history.len();
+        s.asked = true;
     }
     let started = client.request("turn/start", params).and_then(|started| {
         started["turn"]["id"]
@@ -214,11 +236,21 @@ fn start_turn(
         Err(error) => {
             if s.generation == generation {
                 s.thread = None;
+                s.asked = false;
             }
             Err(error)
         }
         Ok(turn) => {
-            if s.generation == generation && s.sink.is_some() {
+            if s.generation != generation {
+                // Stopped meanwhile, when there was no id to stop it by. A
+                // released process took its turns with it.
+                if s.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, client)) {
+                    s.stopped.push(turn.clone());
+                    drop(s);
+                    interrupt(client.clone(), thread, turn);
+                }
+            } else if s.asked {
+                s.asked = false;
                 s.turn = Some(turn);
             }
             Ok(())
@@ -236,10 +268,12 @@ impl Backend for Codex {
             (s.session, s.generation)
         };
         let (command, state) = (self.command.clone(), self.state.clone());
-        let startup = self.startup.clone();
+        let (startup, turns) = (self.startup.clone(), self.turns.clone());
         std::thread::spawn(move || {
-            let sent = client(&command, &state, &startup, session)
-                .and_then(|client| start_turn(&client, &state, &history, &options, generation));
+            let sent = client(&command, &state, &startup, session).and_then(|client| {
+                let _turns = turns.lock().unwrap();
+                start_turn(&client, &state, &history, &options, generation)
+            });
             if let Err(error) = sent {
                 let mut s = state.lock().unwrap();
                 if s.generation == generation && s.sink.take().is_some() {
@@ -254,24 +288,16 @@ impl Backend for Codex {
         let (client, thread, turn, sink) = {
             let mut s = self.state.lock().unwrap();
             s.generation += 1;
-            s.stopped = s.turn.clone();
-            (
-                s.client.clone(),
-                s.thread.clone(),
-                s.turn.take(),
-                s.sink.take(),
-            )
+            s.asked = false;
+            let turn = s.turn.take();
+            s.stopped.extend(turn.clone());
+            (s.client.clone(), s.thread.clone(), turn, s.sink.take())
         };
         if let Some(sink) = sink {
             sink(Event::Done);
         }
         if let (Some(client), Some(thread), Some(turn)) = (client, thread, turn) {
-            std::thread::spawn(move || {
-                let _ = client.request(
-                    "turn/interrupt",
-                    json!({"threadId": thread, "turnId": turn}),
-                );
-            });
+            interrupt(client, thread, turn);
         }
     }
 
@@ -301,7 +327,8 @@ impl Backend for Codex {
             s.generation += 1;
             s.thread = None;
             s.turn = None;
-            s.stopped = None;
+            s.asked = false;
+            s.stopped.clear();
             s.seen = 0;
             (s.client.take(), s.sink.take())
         };
@@ -384,9 +411,15 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let wrapper = log.with_extension("sh");
-        std::fs::write(&wrapper, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by a child: a file open for writing here could be inherited
+        // by what another test starts, and then not be run ("Text file busy").
+        let status = std::process::Command::new("sh")
+            .args(["-c", "printf %s \"$1\" > \"$0\" && chmod +x \"$0\""])
+            .arg(&wrapper)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(status.success());
         (Codex::new(&wrapper.to_string_lossy()), log)
     }
 
@@ -494,6 +527,55 @@ mod tests {
         assert_eq!(models.len(), 1, "hidden ones left out");
         assert_eq!(models[0].efforts, ["low", "medium"]);
         let _ = std::fs::remove_file(&log);
+    }
+
+    /// Sends `text` and stops once its reply begins.
+    fn stop_early(codex: &mut Codex, text: &str) {
+        let (send, receive) = mpsc::channel();
+        codex.send(
+            vec![msg(Role::User, text)],
+            Options::default(),
+            Arc::new(move |e| drop(send.send(e))),
+        );
+        let wait = Duration::from_secs(10);
+        let first = receive.recv_timeout(wait).unwrap();
+        assert_eq!(first, Event::Delta("You said: ".into()));
+        codex.stop();
+        assert_eq!(receive.recv_timeout(wait).unwrap(), Event::Done);
+    }
+
+    #[test]
+    fn a_reply_stopped_before_its_turn_is_known_is_interrupted() {
+        let (mut codex, log) = fake("late");
+        stop_early(&mut codex, "slow late");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while requests(&log, "turn/interrupt").is_empty() {
+            assert!(Instant::now() < deadline, "no interrupt");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(requests(&log, "turn/interrupt")[0]["turnId"], "turn1");
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn a_stopped_reply_does_not_end_the_next_one() {
+        for text in ["slow", "slow late"] {
+            let (mut codex, log) = fake(&text.replace(' ', "-"));
+            // Twice, so that two stopped turns end during the third reply.
+            stop_early(&mut codex, text);
+            stop_early(&mut codex, text);
+            let next = reply(&mut codex, vec![msg(Role::User, "hello")]);
+            assert_eq!(
+                next,
+                [
+                    Event::Delta("You said: ".into()),
+                    Event::Delta("hello".into()),
+                    Event::Done
+                ],
+                "{text}"
+            );
+            let _ = std::fs::remove_file(&log);
+        }
     }
 
     #[test]

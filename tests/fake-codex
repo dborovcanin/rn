@@ -3,7 +3,7 @@
 uses, shaped as codex-cli 0.177 sends them. Each request is logged to
 $HOME/codex.log (or $FAKE_CODEX_LOG). A turn answers "You said: <text>" in
 two deltas; text with "slow" waits to be interrupted; text with "fail"
-fails."""
+fails; text with "late" begins its answer before its turn's id is sent."""
 
 import json
 import os
@@ -69,9 +69,14 @@ for line in sys.stdin:
         turns += 1
         turn_id = f"turn{turns}"
         params = message["params"]
+        text = params["input"][0]["text"]
+        answer = threading.Thread(target=turn, args=(params["threadId"], turn_id, text), daemon=True)
+        if "late" in text:
+            answer.start()
+            time.sleep(0.3)
         send({"id": id_, "result": {"turn": {"id": turn_id, "status": "inProgress"}}})
-        threading.Thread(target=turn, args=(params["threadId"], turn_id, params["input"][0]["text"]),
-                         daemon=True).start()
+        if "late" not in text:
+            answer.start()
     elif method == "turn/interrupt":
         interrupted.add(message["params"]["turnId"])
         send({"id": id_, "result": {}})
