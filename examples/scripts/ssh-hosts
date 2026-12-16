@@ -4,7 +4,10 @@
 # @mode list
 set -eu
 if [[ $RN_PHASE == select ]]; then
-    exec "${TERMINAL:-foot}" -e ssh -- "$2"
+    terminal=${TERMINAL:-foot}
+    command -v "$terminal" >/dev/null || { echo "$terminal not found" >&2; exit 127; }
+    # In a session of its own, so rn's script timeout does not close it.
+    exec setsid -f "$terminal" -e ssh -- "$2" >/dev/null 2>&1
 fi
 [[ -f $HOME/.ssh/config ]] || exit 0
 awk 'tolower($1) == "host" {

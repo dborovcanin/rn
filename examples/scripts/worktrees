@@ -5,7 +5,10 @@
 # @arg dir "Repository" ~
 set -eu
 if [[ $RN_PHASE == select ]]; then
-    exec "${RN_EDITOR:-code}" "$2"
+    editor=${RN_EDITOR:-code}
+    command -v "$editor" >/dev/null || { echo "$editor not found" >&2; exit 127; }
+    # In a session of its own, so rn's script timeout does not close it.
+    exec setsid -f "$editor" "$2" >/dev/null 2>&1
 fi
 git -C "$RN_ARG_dir" worktree list --porcelain -z |
 while IFS= read -r -d '' field; do

@@ -19,7 +19,7 @@ const STDERR_KEEP: usize = 4096;
 const STDERR_LINES: usize = 5;
 /// Between SIGTERM and SIGKILL.
 const KILL_AFTER: Duration = Duration::from_millis(500);
-/// Stdout read from one run at most; past it the run is stopped.
+/// Stdout sent from one run at most; `Limit` says what happens past it.
 pub const OUTPUT_MAX: usize = 1 << 20;
 /// How long stdout may stay open after the script ended (a child it left
 /// running holds it) before the run counts as ended anyway.
@@ -59,11 +59,12 @@ pub enum Outcome {
 }
 
 /// What a streamed run sends, in order: its stdout lines, then once how it
-/// ended. `Cut` comes before the end when stdout passed its limit.
+/// ended. `Cut` comes before the end when stdout passed a limit: `at` says
+/// which, `stopped` whether that ended the run.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Event {
     Line(String),
-    Cut,
+    Cut { at: String, stopped: bool },
     Ended(Outcome),
 }
 
@@ -79,10 +80,19 @@ impl Running {
     }
 }
 
+/// How many stdout lines a streamed run sends, besides `OUTPUT_MAX` bytes.
+#[derive(Debug, Clone, Copy)]
+pub struct Limit {
+    pub lines: usize,
+    /// Past a limit the run goes on with its output dropped, instead of
+    /// being stopped.
+    pub drain: bool,
+}
+
 /// How a run is read: where its stdout lines go, and its limits.
 struct Sink<'a> {
     send: &'a (dyn Fn(Event) + Send + Sync),
-    lines: usize,
+    limit: Limit,
 }
 
 /// The command for one run of `script`: its own session, the home
@@ -184,13 +194,12 @@ pub fn run_background(script: Script, input: Input) -> JoinHandle<Outcome> {
 }
 
 /// Runs `script` in the background, sending each stdout line to `send` as
-/// it comes, at most `lines` of them and `OUTPUT_MAX` bytes, then how it
-/// ended. `timeout` stops it, as `Running::stop` does.
+/// it comes, up to `limit` and `OUTPUT_MAX` bytes, then how it ended. `timeout` stops it, as `Running::stop` does.
 pub fn stream(
     script: Script,
     phase: Phase,
     input: Input,
-    lines: usize,
+    limit: Limit,
     timeout: Option<Duration>,
     send: impl Fn(Event) + Send + Sync + 'static,
 ) -> Running {
@@ -199,7 +208,7 @@ pub fn stream(
     };
     let stop = running.stop.clone();
     std::thread::spawn(move || {
-        let sink = Sink { send: &send, lines };
+        let sink = Sink { send: &send, limit };
         let outcome = run_to_end(&script, phase, &input, Some(&sink), timeout, &stop);
         send(Event::Ended(outcome));
     });
@@ -331,7 +340,7 @@ fn run_to_end(
 }
 
 /// Sends `stdout`'s lines to `sink` until it closes or passes a limit,
-/// which stops the run.
+/// which stops the run or drops the rest.
 fn read_lines(stdout: std::process::ChildStdout, sink: &Sink, pid: u32) {
     let mut reader = BufReader::new(stdout);
     let (mut bytes, mut lines) = (0, 0);
@@ -345,9 +354,20 @@ fn read_lines(stdout: std::process::ChildStdout, sink: &Sink, pid: u32) {
             Ok(0) | Err(_) => return,
             Ok(n) => bytes += n,
         }
-        if bytes > OUTPUT_MAX || lines == sink.lines {
-            (sink.send)(Event::Cut);
-            stop_group(pid);
+        if bytes > OUTPUT_MAX || lines == sink.limit.lines {
+            let at = if bytes > OUTPUT_MAX {
+                format!("{} MB", OUTPUT_MAX >> 20)
+            } else {
+                format!("{lines} lines")
+            };
+            let stopped = !sink.limit.drain;
+            (sink.send)(Event::Cut { at, stopped });
+            if stopped {
+                stop_group(pid);
+            } else {
+                // Still read, so the run does not block on a full pipe.
+                let _ = std::io::copy(&mut reader, &mut std::io::sink());
+            }
             return;
         }
         lines += 1;
@@ -468,9 +488,14 @@ mod tests {
 
     /// Every event of a streamed run of `s`.
     fn events(s: Script, lines: usize, stop_after: Option<Duration>) -> Vec<Event> {
+        let drain = false;
+        events_within(s, Limit { lines, drain }, stop_after)
+    }
+
+    fn events_within(s: Script, limit: Limit, stop_after: Option<Duration>) -> Vec<Event> {
         let (send, receive) = std::sync::mpsc::channel();
         let send = std::sync::Mutex::new(send);
-        let running = stream(s, Phase::Run, Input::default(), lines, None, move |e| {
+        let running = stream(s, Phase::Run, Input::default(), limit, None, move |e| {
             let _ = send.lock().unwrap().send(e);
         });
         if let Some(after) = stop_after {
@@ -512,7 +537,10 @@ mod tests {
         let (s, dir) = script("oversize", "", "head -c 1048577 /dev/zero; sleep 10");
         let all = events(s, 100, None);
         done(&dir);
-        assert!(matches!(all.as_slice(), [Event::Cut, Event::Ended(_)]));
+        assert!(matches!(
+            all.as_slice(),
+            [Event::Cut { at, stopped: true }, Event::Ended(_)] if at == "1 MB"
+        ));
     }
 
     #[test]
@@ -520,7 +548,8 @@ mod tests {
         let (s, dir) = script("yes", "", "yes");
         let all = events(s.clone(), 3, None);
         assert_eq!(all.len(), 5, "{all:?}");
-        assert_eq!(all[3], Event::Cut);
+        let at = "3 lines".to_string();
+        assert_eq!(all[3], Event::Cut { at, stopped: true });
         done(&dir);
         let (s, dir) = script("sleeper", "", "echo up; sleep 30");
         let all = events(s, 100, Some(Duration::from_millis(200)));
@@ -529,6 +558,28 @@ mod tests {
             all,
             [Event::Line("up".into()), Event::Ended(Outcome::Stopped)]
         );
+    }
+
+    #[test]
+    fn a_drained_run_goes_on_past_its_limits() {
+        // More than a pipe holds, so it ends only if the rest is read.
+        for (body, lines, at) in [
+            ("seq 100000; exit 3", 2, "2 lines"),
+            ("head -c 3000000 /dev/zero; exit 3", 2, "1 MB"),
+        ] {
+            let (s, dir) = script("drained", "", body);
+            let all = events_within(s, Limit { lines, drain: true }, None);
+            done(&dir);
+            let [.., cut, end] = all.as_slice() else {
+                panic!("{all:?}")
+            };
+            let at = at.to_string();
+            assert_eq!(*cut, Event::Cut { at, stopped: false });
+            assert!(
+                matches!(end, Event::Ended(Outcome::Failed { code: Some(3), .. })),
+                "{end:?}"
+            );
+        }
     }
 
     #[test]

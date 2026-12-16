@@ -14,17 +14,27 @@ fn zone(name: &str) -> Option<TimeZone> {
     if key.contains('/') {
         return TimeZone::get(&key).ok();
     }
-    // Accept a city only when it identifies one zone. Avoid abbreviations like CST.
+    // Accept a city only when it identifies one zone, under however many
+    // names (Europe/Istanbul is Asia/Istanbul). Avoid abbreviations like CST.
     let mut cities = jiff::tz::db().available().filter(|id| {
         id.as_str()
             .rsplit_once('/')
             .is_some_and(|(region, city)| region != "Etc" && city.eq_ignore_ascii_case(&key))
     });
-    let id = cities.next()?;
-    if cities.next().is_some() {
-        return None;
-    }
-    TimeZone::get(id.as_str()).ok()
+    let found = TimeZone::get(cities.next()?.as_str()).ok()?;
+    cities
+        .all(|id| TimeZone::get(id.as_str()).is_ok_and(|other| same_rules(&found, &other)))
+        .then_some(found)
+}
+
+/// Whether two zones are one under different names; `==` compares names too.
+fn same_rules(a: &TimeZone, b: &TimeZone) -> bool {
+    let changes = |tz: &TimeZone| {
+        tz.following(Timestamp::MIN)
+            .map(|t| (t.timestamp(), t.offset(), t.abbreviation().to_string()))
+            .collect::<Vec<_>>()
+    };
+    a.to_offset(Timestamp::MIN) == b.to_offset(Timestamp::MIN) && changes(a) == changes(b)
 }
 
 fn clock(s: &str) -> Option<NaiveTime> {
@@ -158,6 +168,11 @@ mod tests {
             ),
             ("2026-01-01 10am New York in London", "2026-01-01 15:00:00"),
             ("2026-01-01 11:30pm UTC to Tokyo", "2026-01-02 08:30:00"),
+            ("2026-01-01 15:00 Istanbul to UTC", "2026-01-01 12:00:00"),
+            (
+                "2026-01-01 15:00 Buenos Aires to Tokyo",
+                "2026-01-02 03:00:00",
+            ),
             ("1700000000", "2023-11-14 22:13:20"),
             ("1700000000000 ms to date", "2023-11-14 22:13:20"),
             ("1700000000123", "2023-11-14 22:13:20.123"),
@@ -171,6 +186,14 @@ mod tests {
             };
             assert_eq!(value, expected, "{query}");
         }
+    }
+
+    #[test]
+    fn aliases_have_the_same_rules() {
+        let zone = |id| TimeZone::get(id).unwrap();
+        let istanbul = zone("Europe/Istanbul");
+        assert!(same_rules(&istanbul, &zone("Asia/Istanbul")));
+        assert!(!same_rules(&istanbul, &zone("Europe/Moscow")));
     }
 
     #[test]

@@ -288,7 +288,8 @@ or through the read-only API. Return or a click on the row starts a
 non-interactive `bash -c` in your home directory. The output view streams
 stdout and shows the end of stderr on failure. Escape closes the view and
 stops a running command. Return copies output. Ctrl+C also copies finished
-output when no text is selected.
+output when no text is selected. Output past 2000 lines or 1 MB is not
+shown, but the command goes on.
 
 Ctrl+Return hides rn and runs silently, reporting failures by notification.
 Both modes use the normal script timeout of 30 seconds. For interactive or
@@ -366,7 +367,8 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
   `select`), `RN_CLIPBOARD` (the clipboard's text) and `RN_ARG_<name>` for
   each field, `~` expanded.
 - **Processes:** every run is its own process group, stopped when a newer
-  key, a hide or the timeout comes.
+  key, a hide or the timeout comes. To open an app that outlives the script,
+  start it with `setsid -f`.
 
 A currency rates script, for example, is `@every 6h` and writes
 `~/.cache/rn/rates`, one `CODE<TAB>units per base currency` a line, which

@@ -30,7 +30,7 @@ use rn::emoji;
 use rn::files::{self, CANDIDATES_PER_RESULT};
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
-use rn::process::{self, Event, Input, Outcome, Phase, Running};
+use rn::process::{self, Event, Input, Limit, Outcome, Phase, Running};
 use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
@@ -196,8 +196,11 @@ pub struct Launcher {
     running: RefCell<Option<Running>>,
     /// Counts runs; events of an older one are dropped.
     run_generation: Cell<u64>,
-    /// The newest run's output passed its limit.
-    output_cut: Cell<bool>,
+    /// The limit the newest run's output passed, and whether that stopped it.
+    output_cut: RefCell<Option<(String, bool)>>,
+    /// The index was rebuilt while the action menu was open; the list is
+    /// searched again once it closes.
+    index_waiting: Cell<bool>,
     /// What a list or live script printed.
     script_rows: RefCell<Vec<ScriptRow>>,
     /// The next line of a live run replaces the rows of the last one, so
@@ -423,7 +426,8 @@ impl Launcher {
             place_wait: RefCell::default(),
             running: RefCell::default(),
             run_generation: Cell::new(0),
-            output_cut: Cell::new(false),
+            output_cut: RefCell::default(),
+            index_waiting: Cell::new(false),
             script_rows: RefCell::default(),
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
@@ -1576,7 +1580,7 @@ impl Launcher {
         }
         let input = self.input(script, args, query);
         match script.mode {
-            Mode::Output => self.show_output(script.clone(), input),
+            Mode::Output => self.show_output(script.clone(), input, false),
             Mode::List | Mode::Live => self.open_script_view(script.clone(), query, None),
             Mode::Silent => {
                 drop(process::run_silent(script.clone(), Phase::Run, input));
@@ -1603,7 +1607,7 @@ impl Launcher {
         self.enter_script_view(&script, query, folder_scope);
         if script.mode == Mode::List {
             let input = self.input(&script, Vec::new(), "");
-            self.stream_script(script, Phase::Run, input, None, Self::row_events);
+            self.stream_script(script, Phase::Run, input, None, false, Self::row_events);
         }
         self.refresh();
         self.show_hints();
@@ -1803,6 +1807,13 @@ impl Launcher {
             .map_or(0, |i| i + 1)
     }
 
+    /// Whether text is selected in the field with the cursor, whichever it is.
+    fn field_has_selection(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.window)
+            .and_then(|f| f.downcast::<gtk::Editable>().ok())
+            .is_some_and(|f| f.selection_bounds().is_some())
+    }
+
     /// Tab and Shift+Tab: the next or previous field, round to the search
     /// field.
     fn focus_step(&self, step: isize) {
@@ -1824,12 +1835,17 @@ impl Launcher {
         phase: Phase,
         input: Input,
         timeout: Option<Duration>,
+        drain: bool,
         on: fn(&Self, Vec<Event>),
     ) {
         let generation = self.run_generation.get() + 1;
         self.run_generation.set(generation);
         let (send, receive) = async_channel::unbounded();
-        let running = process::stream(script, phase, input, SCRIPT_ROWS, timeout, move |e| {
+        let limit = Limit {
+            lines: SCRIPT_ROWS,
+            drain,
+        };
+        let running = process::stream(script, phase, input, limit, timeout, move |e| {
             let _ = send.send_blocking(e);
         });
         *self.running.borrow_mut() = Some(running);
@@ -1867,7 +1883,7 @@ impl Launcher {
             }
             match event {
                 Event::Line(line) => self.script_rows.borrow_mut().push(ScriptRow::parse(&line)),
-                Event::Cut => self
+                Event::Cut { .. } => self
                     .footer
                     .set_status(&format!("The first {SCRIPT_ROWS} rows")),
                 Event::Ended(outcome) => {
@@ -1998,7 +2014,7 @@ impl Launcher {
             } else {
                 this.input(&script, Vec::new(), "")
             };
-            this.stream_script(script, Phase::Run, input, None, Self::row_events);
+            this.stream_script(script, Phase::Run, input, None, false, Self::row_events);
         });
         *self.live_wait.borrow_mut() = Some(source);
     }
@@ -2086,19 +2102,28 @@ impl Launcher {
             drop(process::run_silent(script, Phase::Run, input));
             self.hide();
         } else {
-            self.show_output(script, input);
+            // A command is not stopped halfway for printing much.
+            self.show_output(script, input, true);
         }
     }
 
-    fn show_output(self: &Rc<Self>, script: Script, input: Input) {
+    /// Runs `script` with its output shown; `drain` as in `Limit`.
+    fn show_output(self: &Rc<Self>, script: Script, input: Input, drain: bool) {
         self.enter_script_view(&script, "", None);
         self.rows.set(Vec::new(), false);
         self.rows.scroller.set_visible(false);
         self.output.root.set_visible(true);
         self.output.clear();
-        self.output_cut.set(false);
+        self.output_cut.take();
         let timeout = Some(script.timeout);
-        self.stream_script(script, Phase::Run, input, timeout, Self::output_events);
+        self.stream_script(
+            script,
+            Phase::Run,
+            input,
+            timeout,
+            drain,
+            Self::output_events,
+        );
         self.footer.set_status("Running");
         self.refresh();
         self.show_hints();
@@ -2110,21 +2135,25 @@ impl Launcher {
         for event in events {
             match event {
                 Event::Line(line) => lines.push(line),
-                Event::Cut => {
-                    self.output_cut.set(true);
-                    self.footer
-                        .set_status(&format!("Cut at {} MB", process::OUTPUT_MAX >> 20));
+                Event::Cut { at, stopped } => {
+                    let running = if stopped { "" } else { ", still running" };
+                    self.footer.set_status(&format!("Cut at {at}{running}"));
+                    self.output_cut.replace(Some((at, stopped)));
                 }
                 Event::Ended(outcome) => {
                     self.running.borrow_mut().take();
                     self.loader.set_loading(false);
-                    if self.output_cut.get() {
+                    let cut = self.output_cut.take();
+                    if matches!(cut, Some((_, true))) {
                         continue;
                     }
                     if let Outcome::Failed { stderr, .. } = &outcome {
                         lines.extend(stderr.lines().map(String::from));
                     }
-                    let status = failure(outcome).unwrap_or_else(|| "Done".into());
+                    let mut status = failure(outcome).unwrap_or_else(|| "Done".into());
+                    if let Some((at, _)) = cut {
+                        status = format!("Cut at {at} · {status}");
+                    }
                     self.footer.set_status(&status);
                 }
             }
@@ -2154,7 +2183,11 @@ impl Launcher {
             _ => false,
         };
         if self.window.is_visible() && shows_files {
-            self.refresh();
+            if self.actions_open() {
+                self.index_waiting.set(true);
+            } else {
+                self.refresh();
+            }
         }
     }
 
@@ -2494,6 +2527,7 @@ impl Launcher {
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
         self.close_actions();
+        self.index_waiting.set(false);
         let generation = self.next_generation();
         self.menu_pending.borrow_mut().take();
         self.menu_searching.set(false);
@@ -3106,6 +3140,12 @@ impl Launcher {
         self.preview.request(entry, &self.entry.text());
     }
 
+    fn actions_open(&self) -> bool {
+        self.actions
+            .get()
+            .is_some_and(|menu| menu.scroller.get_visible())
+    }
+
     fn close_actions(&self) {
         if let Some(menu) = self.actions.get()
             && menu.scroller.get_visible()
@@ -3226,11 +3266,17 @@ impl Launcher {
             match key {
                 gdk::Key::Escape => {
                     self.close_actions();
+                    if self.index_waiting.get() {
+                        self.refresh();
+                    }
                     self.show_hints();
                 }
                 gdk::Key::Down => menu.step(1),
                 gdk::Key::Up => menu.step(-1),
-                gdk::Key::Return | gdk::Key::KP_Enter => {
+                // With Alt it is the key that opened the menu, repeating.
+                gdk::Key::Return | gdk::Key::KP_Enter
+                    if !state.contains(gdk::ModifierType::ALT_MASK) =>
+                {
                     if let Some(i) = menu.selected() {
                         self.pick_action(i);
                     }
@@ -3305,7 +3351,8 @@ impl Launcher {
                     && key == gdk::Key::c
                     && self.running.borrow().is_none()
                     && !self.output.has_selection()
-                    && self.entry.selection_bounds().is_none())
+                    && self.entry.selection_bounds().is_none()
+                    && !self.field_has_selection())
         {
             self.copy_output();
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
@@ -3329,10 +3376,7 @@ impl Launcher {
             && let Some(Action::OpenPath { path, .. }) =
                 self.rows.selected().and_then(|i| self.rows.action(i))
         {
-            if gtk::prelude::GtkWindowExt::focus(&self.window)
-                .and_then(|f| f.downcast::<gtk::Editable>().ok())
-                .is_some_and(|f| f.selection_bounds().is_some())
-            {
+            if self.field_has_selection() {
                 return glib::Propagation::Proceed;
             }
             self.copy_and_hide(CopyRequest::Text(path));

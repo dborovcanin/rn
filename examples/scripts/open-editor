@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
 # @title Open in editor
 # @action file
-exec "${RN_EDITOR:-code}" "$RN_PATH"
+editor=${RN_EDITOR:-code}
+command -v "$editor" >/dev/null || { echo "$editor not found" >&2; exit 127; }
+# In a session of its own, so rn's script timeout does not close it.
+exec setsid -f "$editor" "$RN_PATH" >/dev/null 2>&1

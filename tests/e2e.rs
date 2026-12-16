@@ -2389,6 +2389,9 @@ test "$1" = "$RN_PATH" && printf %s "$RN_PATH" > "$HOME/result"
     session.wait_titles("file actions", |t| {
         t.last().is_some_and(|s| s == "Inspect path")
     });
+    // Held down, the key that opened the menu picks nothing in it.
+    session.rn(&["press", "alt+Return"]);
+    assert_eq!(session.rows().last().unwrap()[0], "Inspect path");
     session.rn(&["press", "Escape"]);
     assert!(session.rows()[1][2].starts_with('*'));
     session.rn(&["press", "alt+Return"]);
@@ -2419,4 +2422,73 @@ fn colors_show_three_copyable_formats() {
         .output()
         .unwrap();
     assert_eq!(paste.stdout, b"hsl(11, 100%, 60%)");
+}
+
+#[test]
+fn a_bash_command_goes_on_past_the_lines_shown() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "root", "! seq 100000; touch finished; exit 3"]);
+    session.rn(&["press", "Return"]);
+    let status = "Cut at 2000 lines · Exit code 3";
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !session.rn(&["footer"]).0.contains(status) {
+        let footer = session.rn(&["footer"]).0;
+        assert!(std::time::Instant::now() < deadline, "{footer}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(session.path("home/finished").exists());
+    assert_eq!(session.rows().len(), 2000);
+}
+
+#[test]
+fn ctrl_c_in_a_field_leaves_the_output_alone() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "greet",
+        "#!/bin/sh\n# @mode output\n# @arg who \"Who\" world\necho \"hello $RN_ARG_who\"\n",
+    );
+    session.rn(&["run", "greet"]);
+    session.wait_titles("greeting", |t| t == ["hello world"]);
+    for _ in 0..100 {
+        if session.rn(&["footer"]).0.contains("Done") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // Tab selects the field's text, which GTK then copies itself.
+    session.rn(&["press", "Tab"]);
+    let reply = session.rn(&["press", "ctrl+c"]).0;
+    assert!(reply.contains("does nothing here"), "{reply:?}");
+    assert_eq!(session.rows().len(), 1, "still shown");
+}
+
+#[test]
+fn an_example_script_opens_a_terminal_that_outlives_its_timeout() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    let home = session.path("home");
+    let term = home.join("term");
+    std::fs::write(
+        &term,
+        "#!/bin/sh\nsleep 2.5\necho \"$*\" > \"$HOME/connected\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&term, std::fs::Permissions::from_mode(0o755)).unwrap();
+    session.set_env("TERMINAL", &term.to_string_lossy());
+    std::fs::create_dir_all(home.join(".ssh")).unwrap();
+    std::fs::write(home.join(".ssh/config"), "Host box\n").unwrap();
+    let script = include_str!("../examples/scripts/ssh-hosts");
+    let script = script.replacen("# @mode list", "# @mode list\n# @timeout 1", 1);
+    add_script(&session, "ssh-hosts", &script);
+    session.rn(&["run", "ssh-hosts"]);
+    session.wait_titles("hosts", |t| t == ["box"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "connected"), "-e ssh -- box\n");
 }
