@@ -85,12 +85,13 @@ fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
     config
 }
 
-/// Loads `theme.toml` into `css` and sets its icon theme.
-fn apply_theme(css: &gtk::CssProvider) -> Color {
+/// Loads `theme.toml` into `css` and sets its icon theme; returns the colour
+/// of matches and the text's scale.
+fn apply_theme(css: &gtk::CssProvider) -> (Color, f32) {
     let theme = rn::theme::load();
     icons::set_theme(&theme.window.icon_theme);
     css.load_from_string(&theme.css());
-    theme.colors.clipboard_match
+    (theme.colors.clipboard_match, theme.font.scale())
 }
 
 struct Menu {
@@ -104,6 +105,7 @@ pub struct Launcher {
     hidden_since: Cell<Duration>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
+    text_scale: Cell<f32>,
     entry: gtk::Entry,
     chip: gtk::Label,
     bar: gtk::Box,
@@ -260,7 +262,7 @@ impl Launcher {
     pub fn new() -> Rc<Self> {
         let display = gdk::Display::default().expect("GTK is initialised");
         let css = gtk::CssProvider::new();
-        let clipboard_match = apply_theme(&css);
+        let (clipboard_match, text_scale) = apply_theme(&css);
         // Above the user's own ~/.config/gtk-4.0/gtk.css, which colours every
         // list and scrolled window and would square off the frame's insides.
         gtk::style_context_add_provider_for_display(
@@ -356,6 +358,7 @@ impl Launcher {
             hidden_since: Cell::new(prefault::since_boot()),
             css,
             clipboard_match: Cell::new(clipboard_match),
+            text_scale: Cell::new(text_scale),
             entry,
             chip,
             bar,
@@ -556,7 +559,7 @@ impl Launcher {
     fn apply_window_size(&self) {
         let (width, height) = self.window_size.get();
         if let Some(calendar) = self.calendar.get() {
-            calendar.fit_window((width, height));
+            calendar.fit_window((width, height), self.text_scale.get());
         }
         let height = if self.body.get_visible() { height } else { 1 };
         self.window.set_default_size(width, height);
@@ -612,7 +615,11 @@ impl Launcher {
 
     /// Reads the theme and config again: `rn reload`.
     pub fn reload(&self) {
-        let color = apply_theme(&self.css);
+        let (color, scale) = apply_theme(&self.css);
+        self.text_scale.set(scale);
+        if let Some(calendar) = self.calendar.get() {
+            calendar.fit_window(self.window_size.get(), scale);
+        }
         self.rows.reload_icons();
         if self.clipboard_match.replace(color) != color {
             self.preview.set_match_color(color);
@@ -2378,7 +2385,7 @@ impl Launcher {
                     this.update_calendar_clock();
                 }
             });
-            calendar.fit_window(self.window_size.get());
+            calendar.fit_window(self.window_size.get(), self.text_scale.get());
             calendar.show(calendar.date());
             self.body.append(&calendar.root);
             calendar
@@ -2413,11 +2420,13 @@ impl Launcher {
         } else {
             calendar.clock.remove_css_class("calculated");
         }
-        calendar.clock.set_tooltip_text(Some(if target.is_some() {
-            "Calculated local time"
+        let kind = if target.is_some() {
+            "Calculated"
         } else {
-            "Current local time"
-        }));
+            "Current"
+        };
+        let tooltip = format!("{kind} local time: {time}");
+        calendar.clock.set_tooltip_text(Some(&tooltip));
         if let Some(target) = target
             && calendar.date() != target.date_naive()
         {

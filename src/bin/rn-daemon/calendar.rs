@@ -16,7 +16,7 @@ pub enum Move {
 }
 
 pub struct Calendar {
-    pub root: gtk::ScrolledWindow,
+    pub root: gtk::Box,
     date: Cell<NaiveDate>,
     heading: gtk::Button,
     month: gtk::Label,
@@ -57,7 +57,6 @@ impl Calendar {
         clock.set_tooltip_text(Some("Current local time"));
         clock.set_single_line_mode(true);
         clock.set_ellipsize(pango::EllipsizeMode::End);
-        clock.set_max_width_chars(12);
         clock.add_css_class("calendar-selected-date");
         selection.append(&clock);
         selection.append(&today);
@@ -112,19 +111,25 @@ impl Calendar {
             cell
         });
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        panel.set_hexpand(true);
+        panel.set_vexpand(true);
         panel.set_halign(gtk::Align::Center);
         panel.set_valign(gtk::Align::Center);
         panel.add_css_class("calendar-panel");
         panel.append(&header);
         panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        panel.append(&grid);
+        // Only the days scroll where they do not fit: the selected date and
+        // the clock show nowhere else.
+        let scroller = gtk::ScrolledWindow::builder()
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .child(&grid)
+            .build();
+        panel.append(&scroller);
         panel.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         panel.append(&selection);
-        let root = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .hexpand(true)
-            .child(&panel)
-            .build();
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&panel);
         Self {
             root,
             date: Cell::new(calendar::today()),
@@ -150,8 +155,11 @@ impl Calendar {
         self.date.get()
     }
 
-    pub fn fit_window(&self, (width, height): (i32, i32)) {
+    /// Sizes the grid for a window this large, with text `scale` times its
+    /// default size.
+    pub fn fit_window(&self, (width, height): (i32, i32), scale: f32) {
         self.selection.set_width_request((width - 48).clamp(0, 430));
+        let [width, height] = [width, height].map(|side| (side as f32 / scale) as i32);
         if width < 380 || height < 460 {
             self.root.add_css_class("calendar-compact");
         } else {

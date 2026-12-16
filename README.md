@@ -380,7 +380,8 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
   each field, `~` expanded.
 - **Processes:** every run is its own process group, stopped when a newer
   key, a hide or the timeout comes. To open an app that outlives the script,
-  start it with `setsid -f`.
+  start it with `setsid -f`, after `unset "${!RN_@}"` in Bash so it does not
+  inherit the clipboard's text.
 
 A currency rates script, for example, is `@every 6h` and writes
 `~/.cache/rn/rates`, one `CODE<TAB>units per base currency` a line, which

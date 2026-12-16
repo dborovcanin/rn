@@ -54,6 +54,14 @@ fn clock(s: &str) -> Option<NaiveTime> {
         })
 }
 
+/// When `tz` shows `time` on `day` (`YYYY-MM-DD`); an error when clocks
+/// changing there make that moment happen twice or not at all.
+fn instant(day: &str, time: NaiveTime, tz: &TimeZone) -> Option<Result<Timestamp, jiff::Error>> {
+    let civil = format!("{day}T{time}").parse().ok()?;
+    let zoned = tz.to_ambiguous_zoned(civil).unambiguous();
+    Some(zoned.map(|z| z.timestamp()))
+}
+
 pub(super) fn time_query(query: &str, now: DateTime<Local>) -> Option<ResultView> {
     let (base, delta) = if let Some((base, offset)) = query.split_once(" + ") {
         (base.trim(), elapsed(offset.trim(), 1)?)
@@ -66,15 +74,11 @@ pub(super) fn time_query(query: &str, now: DateTime<Local>) -> Option<ResultView
         now
     } else {
         let time = clock(base)?;
-        let Some(local) = now
-            .date_naive()
-            .and_time(time)
-            .and_local_timezone(Local)
-            .single()
-        else {
+        let today = now.date_naive().to_string();
+        let Ok(ts) = instant(&today, time, &zone("local")?)? else {
             return Some(ResultView::InvalidTime);
         };
-        local
+        DateTime::from_timestamp(ts.as_second(), 0)?.with_timezone(&Local)
     };
     let result = start.checked_add_signed(delta)?;
     if !supported(result.date_naive()) {
@@ -148,11 +152,9 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
             "today" => today.to_string(),
             _ => date.map_or_else(|| today.to_string(), |d| d.to_string()),
         };
-        let civil = format!("{day}T{time}").parse().ok()?;
-        let Ok(zoned) = tz.to_ambiguous_zoned(civil).unambiguous() else {
+        let Ok(ts) = instant(&day, time, &tz)? else {
             return Some(ResultView::InvalidTime);
         };
-        let instant = zoned.timestamp();
         origin = Some((
             tz,
             if name.is_empty() {
@@ -161,7 +163,7 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
                 name
             },
         ));
-        instant
+        ts
     };
     if target == "unix" {
         return Some(ResultView::Rows(vec![Answer {
@@ -243,6 +245,23 @@ mod tests {
                 _ => panic!("{query}"),
             };
             assert_eq!(value, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn only_skipped_and_repeated_times_are_rejected() {
+        let tz = TimeZone::get("Europe/Belgrade").unwrap();
+        for (day, time, utc) in [
+            ("2026-03-29", "01:59", Some("00:59")),
+            ("2026-03-29", "02:00", None),
+            ("2026-03-29", "03:00", Some("01:00")),
+            ("2026-10-25", "01:59", Some("23:59")),
+            ("2026-10-25", "02:00", None),
+            ("2026-10-25", "03:00", Some("02:00")),
+        ] {
+            let found = instant(day, clock(time).unwrap(), &tz).unwrap().ok();
+            let found = found.map(|ts| ts.strftime("%H:%M").to_string());
+            assert_eq!(found.as_deref(), utc, "{day} {time}");
         }
     }
 

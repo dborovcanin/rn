@@ -52,6 +52,13 @@ pub struct Font {
     pub size: f32,
 }
 
+impl Font {
+    /// How much larger than the default 12 pt text is drawn.
+    pub fn scale(&self) -> f32 {
+        self.size.clamp(4.0, 72.0) / 12.0
+    }
+}
+
 impl Default for Font {
     fn default() -> Self {
         Self {
@@ -137,16 +144,11 @@ impl Theme {
         );
         let family = self.font.family.replace(['"', '\\'], "");
         // Sizes as they were drawn at 12 pt, scaled to the theme's size.
-        let pt = |at12: f32| format!("{:.1}pt", at12 * self.font.size.clamp(4.0, 72.0) / 12.0);
+        let pt = |at12: f32| format!("{:.1}pt", at12 * self.font.scale());
         // Small text in whole pixels: at 13.33 px (10 pt) the tops of round
         // digits fall between rows and look cut, in the clock and the
         // model picker alike.
-        let px = |at12: f32| {
-            format!(
-                "{:.0}px",
-                at12 * self.font.size.clamp(4.0, 72.0) / 12.0 * 96.0 / 72.0
-            )
-        };
+        let px = |at12: f32| format!("{:.0}px", at12 * self.font.scale() * 96.0 / 72.0);
         // Preview text likewise: at 14.67 px (11 pt) its bottom edge is a
         // faint half row and the line looks cut.
         let (small, preview) = (px(10.0), px(11.0));

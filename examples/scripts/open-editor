@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # @title Open in editor
 # @action file
-editor=${RN_EDITOR:-code}
+editor=${RN_EDITOR:-code} path=$RN_PATH
 command -v "$editor" >/dev/null || { echo "$editor not found" >&2; exit 127; }
 # In a session of its own, so rn's script timeout does not close it.
-exec setsid -f "$editor" "$RN_PATH" >/dev/null 2>&1
+# It needs none of rn's variables, the clipboard's text among them.
+unset "${!RN_@}"
+exec setsid -f "$editor" "$path" >/dev/null 2>&1

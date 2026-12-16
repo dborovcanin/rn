@@ -7,6 +7,8 @@ if [[ $RN_PHASE == select ]]; then
     terminal=${TERMINAL:-foot}
     command -v "$terminal" >/dev/null || { echo "$terminal not found" >&2; exit 127; }
     # In a session of its own, so rn's script timeout does not close it.
+    # It needs none of rn's variables, the clipboard's text among them.
+    unset "${!RN_@}"
     exec setsid -f "$terminal" -e ssh -- "$2" >/dev/null 2>&1
 fi
 [[ -f $HOME/.ssh/config ]] || exit 0

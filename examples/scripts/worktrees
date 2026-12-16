@@ -8,6 +8,8 @@ if [[ $RN_PHASE == select ]]; then
     editor=${RN_EDITOR:-code}
     command -v "$editor" >/dev/null || { echo "$editor not found" >&2; exit 127; }
     # In a session of its own, so rn's script timeout does not close it.
+    # It needs none of rn's variables, the clipboard's text among them.
+    unset "${!RN_@}"
     exec setsid -f "$editor" "$2" >/dev/null 2>&1
 fi
 git -C "$RN_ARG_dir" worktree list --porcelain -z |

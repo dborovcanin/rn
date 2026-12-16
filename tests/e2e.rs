@@ -1386,7 +1386,7 @@ fn built_in_commands_and_live_scripts_share_root_ranking() {
     assert_eq!(first_calendar(), "Script");
     session.rn(&["type", "cal: 2024-02-29"]);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !session.rn(&["footer"]).0.contains("Thu, Feb 29, 2024") {
+    while session.rows().first().map(|row| row[0].as_str()) != Some("Thu, Feb 29, 2024") {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -2522,7 +2522,10 @@ fn projects_opens_terminal_in_repo_or_editor_with_control() {
     let term = session.path("home/term");
     let editor = session.path("home/editor");
     for (path, body) in [
-        (&term, r#"echo "$PWD|$1" > "$HOME/terminal-result""#),
+        (
+            &term,
+            r#"echo "$PWD|$1|$(env | grep -c ^RN_)" > "$HOME/terminal-result""#,
+        ),
         (&editor, r#"echo "$#|$1" > "$HOME/editor-result""#),
     ] {
         std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -2546,7 +2549,7 @@ fn projects_opens_terminal_in_repo_or_editor_with_control() {
         if key == "Return" {
             assert_eq!(
                 wait_file(&session, "terminal-result"),
-                format!("{}|--hold\n", repo.display())
+                format!("{}|--hold|0\n", repo.display())
             );
         } else {
             assert_eq!(
