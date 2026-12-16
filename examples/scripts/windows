@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# @title Sway windows
+# @prefix win
+# @mode list
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    [[ $2 =~ ^[0-9]+$ ]]
+    exec swaymsg "[con_id=$2] focus"
+fi
+swaymsg -t get_tree | jq -r '
+  recurse(.nodes[]?, .floating_nodes[]?)
+  | select(.pid != null or .window != null)
+  | [(.name // "Untitled"), (.app_id // .window_properties.class // ""), "application-x-executable", .id]
+  | @tsv'

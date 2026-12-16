@@ -293,6 +293,9 @@ fn check() -> ExitCode {
             script.name, script.name
         );
     }
+    for script in &scripts.file_actions {
+        println!("  {:<12} file action   {}", script.name, script.title);
+    }
     check_quick(&quick, &scripts, &mut warnings);
     if warnings.is_empty() {
         return ExitCode::SUCCESS;

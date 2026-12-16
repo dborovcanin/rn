@@ -143,6 +143,7 @@ pub struct Launcher {
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
+    actions: OnceCell<Rc<RowList>>,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
     output: Output,
@@ -378,6 +379,7 @@ impl Launcher {
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
             rows,
+            actions: OnceCell::new(),
             preview,
             calendar: OnceCell::new(),
             output,
@@ -1567,7 +1569,7 @@ impl Launcher {
     /// when none are given, and counts the use. `query` is what was typed
     /// in its view, if anything.
     fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>, query: &str) {
-        if matches!(script.mode, Mode::Silent | Mode::Output) {
+        if !script.file_action && matches!(script.mode, Mode::Silent | Mode::Output) {
             self.frecency
                 .borrow_mut()
                 .record(&script.key(), clipboard::now());
@@ -2048,9 +2050,49 @@ impl Launcher {
         self.hide();
     }
 
-    /// Shows `script`'s view and streams its stdout into it.
+    fn run_bash(self: &Rc<Self>, silent: bool, terminal: bool) {
+        let text = self.entry.text();
+        let Some(line) = text
+            .strip_prefix('!')
+            .map(str::trim_start)
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        let args = vec!["-c".into(), "--".into(), line.into()];
+        if terminal {
+            let mut argv: Vec<_> = self
+                .terminal
+                .borrow()
+                .split_whitespace()
+                .map(String::from)
+                .collect();
+            if argv.is_empty() {
+                self.footer.set_status("Configure a terminal first");
+                return;
+            }
+            argv.extend(["-e".into(), "bash".into()]);
+            argv.extend(args);
+            let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+            match apps::spawn_detached_in(&argv, unset_for_children(), home.as_deref()) {
+                Ok(()) => self.hide(),
+                Err(error) => self.footer.set_status(&error.to_string()),
+            }
+            return;
+        }
+        let script = Script::parse("Bash", std::path::Path::new("bash"), "# @mode output");
+        let input = script_input(&script, args, &[], "");
+        if silent {
+            drop(process::run_silent(script, Phase::Run, input));
+            self.hide();
+        } else {
+            self.show_output(script, input);
+        }
+    }
+
     fn show_output(self: &Rc<Self>, script: Script, input: Input) {
         self.enter_script_view(&script, "", None);
+        self.rows.set(Vec::new(), false);
         self.rows.scroller.set_visible(false);
         self.output.root.set_visible(true);
         self.output.clear();
@@ -2184,6 +2226,7 @@ impl Launcher {
     /// Keeps ordinary views ready for reopening. Menus belong to the
     /// requesting client, so their input and results are dropped on close.
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
+        self.close_actions();
         self.close_directory_picker();
         if self.window.is_visible() {
             self.hidden_since.set(prefault::since_boot());
@@ -2221,6 +2264,7 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        self.close_actions();
         let kind = VIEWS[view].kind;
         let chat = kind == Kind::Ai;
         if VIEWS[self.view.get()].kind == Kind::Ai && !chat {
@@ -2449,6 +2493,7 @@ impl Launcher {
     /// Lists what the view finds for the query. Apps and the clipboard are
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
+        self.close_actions();
         let generation = self.next_generation();
         self.menu_pending.borrow_mut().take();
         self.menu_searching.set(false);
@@ -2474,11 +2519,36 @@ impl Launcher {
             self.loader.root.set_visible(full);
             self.apply_window_size();
         }
+        self.ask
+            .set_visible(kind == Kind::Root && !text.starts_with('!'));
         let mut searching = false;
         match kind {
             Kind::Ai => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
+            }
+            Kind::Root if text.starts_with('!') => {
+                self.files.cancel(generation);
+                let line = text[1..].trim_start();
+                self.rows.set(
+                    vec![Row {
+                        title: if line.is_empty() {
+                            "Enter a Bash command".into()
+                        } else {
+                            line.into()
+                        },
+                        subtitle: "Bash · Home directory".into(),
+                        icon: Icon::Name("utilities-terminal".into()),
+                        accessory: "Run".into(),
+                        action: if line.is_empty() {
+                            Action::Nothing
+                        } else {
+                            Action::Bash
+                        },
+                        card: None,
+                    }],
+                    false,
+                );
             }
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
@@ -3036,6 +3106,103 @@ impl Launcher {
         self.preview.request(entry, &self.entry.text());
     }
 
+    fn close_actions(&self) {
+        if let Some(menu) = self.actions.get()
+            && menu.scroller.get_visible()
+        {
+            menu.scroller.set_visible(false);
+            menu.set(Vec::new(), false);
+            self.rows.scroller.set_visible(true);
+        }
+    }
+
+    fn pick_action(self: &Rc<Self>, index: usize) {
+        let Some(action) = self.actions.get().and_then(|menu| menu.action(index)) else {
+            return;
+        };
+        self.close_actions();
+        self.execute(action, false);
+    }
+
+    fn open_actions(self: &Rc<Self>) {
+        let Some(action) = self.rows.selected().and_then(|i| self.rows.action(i)) else {
+            return;
+        };
+        let mut choices = Vec::new();
+        let mut add = |title: &str, action: Action| {
+            choices.push(Row {
+                title: title.to_owned(),
+                subtitle: String::new(),
+                icon: Icon::Name("go-next".into()),
+                accessory: String::new(),
+                action,
+                card: None,
+            })
+        };
+        let copy = |main: String| Action::Copy {
+            main,
+            alt: String::new(),
+        };
+        match &action {
+            Action::OpenPath { path, is_dir } => {
+                add("Open", action.clone());
+                if !is_dir || self.folder_search().is_some() {
+                    add(
+                        if *is_dir {
+                            "Search text"
+                        } else {
+                            "Open containing folder"
+                        },
+                        Action::Secondary(Box::new(action.clone())),
+                    );
+                }
+                add("Open terminal", Action::Terminal(path.clone()));
+                add("Copy path", copy(path.clone()));
+                if let Some(name) = std::path::Path::new(path).file_name() {
+                    add("Copy filename", copy(name.to_string_lossy().into_owned()));
+                }
+                for script in &self.scripts.borrow().file_actions {
+                    add(
+                        &script.title,
+                        Action::RunOnFile {
+                            script: script.path.clone(),
+                            path: path.clone(),
+                        },
+                    );
+                }
+            }
+            Action::Launch(i) => {
+                add("Open application", action.clone());
+                add("Copy application name", copy(self.apps[*i].name.clone()));
+                add("Copy desktop ID", copy(self.apps[*i].id().into()));
+            }
+            Action::Copy { alt, .. } if !alt.is_empty() => {
+                add("Copy result", action.clone());
+                add("Copy with expression", copy(alt.clone()));
+            }
+            Action::OpenUrl(url) => {
+                add("Open in browser", action.clone());
+                add("Copy URL", copy(url.clone()));
+            }
+            _ => return,
+        }
+        let menu = self.actions.get_or_init(|| {
+            let menu = RowList::new();
+            let weak = self.me.clone();
+            menu.connect_activate(move |i| {
+                if let Some(this) = weak.upgrade() {
+                    this.pick_action(i);
+                }
+            });
+            self.body.append(&menu.scroller);
+            menu
+        });
+        self.rows.scroller.set_visible(false);
+        menu.scroller.set_visible(true);
+        menu.set(choices, false);
+        self.show_hints();
+    }
+
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         if self.dialog.is_open() {
             self.dialog_key(key);
@@ -3055,7 +3222,29 @@ impl Launcher {
         if in_popover {
             return glib::Propagation::Proceed;
         }
-        if key == gdk::Key::Escape {
+        if let Some(menu) = self.actions.get().filter(|m| m.scroller.get_visible()) {
+            match key {
+                gdk::Key::Escape => {
+                    self.close_actions();
+                    self.show_hints();
+                }
+                gdk::Key::Down => menu.step(1),
+                gdk::Key::Up => menu.step(-1),
+                gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if let Some(i) = menu.selected() {
+                        self.pick_action(i);
+                    }
+                }
+                _ => {}
+            }
+            return glib::Propagation::Stop;
+        }
+        if state.contains(gdk::ModifierType::ALT_MASK)
+            && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && self.rows.scroller.get_visible()
+        {
+            self.open_actions();
+        } else if key == gdk::Key::Escape {
             self.hide();
         } else if ctrl
             && !shift
@@ -3091,6 +3280,9 @@ impl Launcher {
             && self.kind() == Kind::Root
             && self.dmenu.borrow().is_none()
         {
+            if self.entry.text().starts_with('!') {
+                return glib::Propagation::Stop;
+            }
             // What was typed is the question.
             let text = self.entry.text();
             self.set_query("");
@@ -3101,9 +3293,19 @@ impl Launcher {
             || ctrl && (key == gdk::Key::k || !clipboard && key == gdk::Key::p)
         {
             self.rows.step(-1);
-        } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
-            && self.kind() == Kind::Script
+        } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && self.kind() == Kind::Root
+            && self.entry.text().starts_with('!')
+        {
+            self.run_bash(ctrl, shift);
+        } else if self.kind() == Kind::Script
             && self.output.root.get_visible()
+            && (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                || ctrl
+                    && key == gdk::Key::c
+                    && self.running.borrow().is_none()
+                    && !self.output.has_selection()
+                    && self.entry.selection_bounds().is_none())
         {
             self.copy_output();
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
@@ -3237,8 +3439,26 @@ impl Launcher {
         let Some(action) = self.rows.action(i) else {
             return;
         };
+        self.execute(action, second);
+    }
+
+    fn execute(self: &Rc<Self>, action: Action, second: bool) {
         let now = clipboard::now();
         match action {
+            Action::Secondary(action) => self.execute(*action, true),
+            Action::Terminal(path) => self.open_terminal(&path),
+            Action::RunOnFile { script, path } => {
+                let found = self
+                    .scripts
+                    .borrow()
+                    .file_actions
+                    .iter()
+                    .find(|s| s.path == script)
+                    .cloned();
+                if let Some(script) = found {
+                    self.start_script(&script, vec![path], "");
+                }
+            }
             Action::Launch(i) => {
                 self.launch_app(i);
             }
@@ -3277,7 +3497,7 @@ impl Launcher {
                 self.hide();
             }
             Action::Copy { main, alt } => {
-                let text = if second { alt } else { main };
+                let text = if second && !alt.is_empty() { alt } else { main };
                 self.copy_and_hide(CopyRequest::Text(text));
             }
             Action::Emoji(text) => {
@@ -3317,6 +3537,7 @@ impl Launcher {
                 self.entry.set_position(-1);
             }
             Action::MoreFiles => self.more_files(),
+            Action::Bash => self.run_bash(second, false),
             Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
@@ -3400,6 +3621,15 @@ impl Launcher {
 
     /// The keys for the selected row, in the footer.
     fn show_hints(&self) {
+        if self
+            .actions
+            .get()
+            .is_some_and(|menu| menu.scroller.get_visible())
+        {
+            self.footer
+                .set_hints(&[hint("Choose action", &["↵"]), hint("Back", &["Esc"])]);
+            return;
+        }
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
         let mut hints = match self.kind() {
             Kind::Calendar if self.calendar().root.get_visible() => vec![hint("Copy date", &["↵"])],
@@ -3426,6 +3656,13 @@ impl Launcher {
                 hints(action, folder_search)
             }),
         };
+        if matches!(
+            action,
+            Some(Action::Launch(_) | Action::OpenPath { .. } | Action::OpenUrl(_))
+        ) || matches!(&action,Some(Action::Copy {alt,..}) if !alt.is_empty())
+        {
+            hints.insert(1, hint("Actions", &["Alt", "↵"]));
+        }
         if !self.fields.borrow().is_empty() {
             hints.push(hint("Next field", &["Tab"]));
         }
@@ -3470,6 +3707,9 @@ impl Launcher {
     pub fn rows(&self) -> Vec<[String; 3]> {
         if !self.window.is_visible() {
             return Vec::new();
+        }
+        if let Some(menu) = self.actions.get().filter(|m| m.scroller.get_visible()) {
+            return menu.texts();
         }
         if self.dialog.is_open() {
             return self.dialog.texts();
@@ -3581,7 +3821,7 @@ fn calc_rows(answers: Vec<Answer>) -> Vec<Row> {
         .map(|answer| {
             // The first result is a card; more (a temperature in two other
             // scales) and errors stay lines.
-            let card = (!answer.error && !carded).then(|| {
+            let card = (!answer.error && !carded && answer.swatch.is_none()).then(|| {
                 carded = true;
                 Card {
                     heading: "Calculator".into(),
@@ -3594,7 +3834,10 @@ fn calc_rows(answers: Vec<Answer>) -> Vec<Row> {
             Row {
                 title: answer.title,
                 subtitle: answer.subtitle,
-                icon: Icon::Name("accessories-calculator".into()),
+                icon: answer
+                    .swatch
+                    .map(Icon::Swatch)
+                    .unwrap_or_else(|| Icon::Name("accessories-calculator".into())),
                 accessory: if answer.error {
                     String::new()
                 } else {
@@ -3679,12 +3922,21 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
             hint("Pin", &["Ctrl", "P"]),
             hint("Delete", &["Del"]),
         ],
+        Action::Bash => vec![
+            hint("Run", RETURN),
+            hint("Silent", CTRL_RETURN),
+            hint("Terminal", SHIFT_RETURN),
+        ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
         Action::OpenQuick(_) => vec![hint("Open menu", RETURN)],
         Action::Quick(_) => vec![hint("Run", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
-        Action::Unavailable | Action::Nothing => Vec::new(),
+        Action::Secondary(_)
+        | Action::RunOnFile { .. }
+        | Action::Terminal(_)
+        | Action::Unavailable
+        | Action::Nothing => Vec::new(),
     }
 }
 

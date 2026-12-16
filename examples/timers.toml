@@ -1,0 +1,21 @@
+[quick.timer]
+icon = "alarm"
+
+[[quick.timer.actions]]
+key = "5"
+title = "5 minutes"
+command = "rn run timer 5m"
+
+[[quick.timer.actions]]
+key = "p"
+title = "Pomodoro (25 minutes)"
+command = "rn run timer 25m"
+
+[[quick.timer.actions]]
+key = "c"
+title = "Custom timer"
+script = "timer"
+
+[[quick.timer.actions]]
+key = "l"
+script = "timers"

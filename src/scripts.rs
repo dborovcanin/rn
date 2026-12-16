@@ -74,6 +74,7 @@ pub struct Script {
     pub root: bool,
     /// Searchable through `rn api`.
     pub api: bool,
+    pub file_action: bool,
     /// For `silent` and `output`.
     pub timeout: Duration,
     /// Run in the background this often, and once when the daemon starts,
@@ -120,6 +121,7 @@ impl Script {
             args: Vec::new(),
             root: true,
             api: false,
+            file_action: false,
             timeout: DEFAULT_TIMEOUT,
             every: None,
             haystack: String::new(),
@@ -142,6 +144,7 @@ impl Script {
                 "arg" => script.args.extend(parse_arg(value)),
                 "keywords" => keywords = value.into(),
                 "root" => script.root = yes(value),
+                "action" if value == "file" => script.file_action = true,
                 "api" => script.api = yes(value),
                 "every" => script.every = parse_duration(value).map(|d| d.max(EVERY_MIN)),
                 "timeout" => {
@@ -319,6 +322,7 @@ fn valid_prefix(prefix: &str) -> bool {
 #[derive(Debug, Default)]
 pub struct Scripts {
     pub list: Vec<Script>,
+    pub file_actions: Vec<Script>,
     pub warnings: Vec<String>,
 }
 
@@ -339,6 +343,18 @@ impl Scripts {
     pub fn from_list(found: Vec<Script>) -> Self {
         let mut scripts = Self::default();
         for mut script in found {
+            if script.file_action {
+                if matches!(script.mode, Mode::Silent | Mode::Output)
+                    && script.every.is_none()
+                    && script.args.is_empty()
+                    && script.prefix.is_none()
+                {
+                    scripts.file_actions.push(script);
+                } else {
+                    scripts.warnings.push(format!("{}: file actions require silent or output mode without @arg, @prefix or @every",script.name));
+                }
+                continue;
+            }
             if scripts.get(&script.name).is_some() {
                 scripts.warnings.push(format!(
                     "{}: a script named {} is listed already",

@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# @title Projects
+# @prefix p
+# @mode list
+# @arg dir "Projects directory" ~/Projects
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    exec "${RN_EDITOR:-code}" "$2"
+fi
+for repo in "$RN_ARG_dir"/*; do
+    [[ -e $repo/.git && $repo != *[$'\t\n']* ]] || continue
+    printf '%s\t%s\tfolder\t%s\n' "${repo##*/}" "$repo" "$repo"
+done

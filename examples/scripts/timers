@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# @title Cancel a timer
+# @prefix timers
+# @mode list
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    [[ $2 =~ ^rn-timer-[0-9]+[smh]-[0-9]+\.timer$ ]]
+    exec systemctl --user stop "$2"
+fi
+systemctl --user list-timers 'rn-timer-*.timer' --output=json |
+    jq -r '.[] | [.unit, "Enter to cancel", "alarm", .unit] | @tsv'

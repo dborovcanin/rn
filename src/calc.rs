@@ -5,6 +5,8 @@
 //! script keeps fresh (`@every`), one `CODE<TAB>units of it per base unit`
 //! a line, the base itself at 1.
 
+mod color;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -81,6 +83,7 @@ impl fend_core::ExchangeRateFnV2 for ExchangeRates {
 /// One result row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
+    pub swatch: Option<[u8; 3]>,
     /// Shown: `152.4 cm`, `≈ 1.4142135624`, `77 °F`.
     pub title: String,
     /// What it is: `5 ft to cm`, `Temperature`.
@@ -111,6 +114,11 @@ pub fn immediate_answers(query: &str, eager: bool) -> Option<Vec<Answer>> {
     let query = query.trim();
     if query.is_empty() {
         return Some(Vec::new());
+    }
+    if (query.starts_with('#') || query.ends_with(')'))
+        && let Some(answers) = color::answers(query)
+    {
+        return Some(answers);
     }
     if let Some(answers) = temperature(query) {
         return Some(answers);
@@ -144,6 +152,7 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
         expression: query.trim().into(),
         copy: value.into(),
         copy_alt: format!("{query} = {value}"),
+        swatch: None,
         error: false,
     })
 }
@@ -293,6 +302,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
             expression: format!("{} {}", round(value), scale.symbol()),
             copy: String::new(),
             copy_alt: String::new(),
+            swatch: None,
             error: true,
         }]);
     }
@@ -314,6 +324,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
                     expression: format!("{} {}", round(value), scale.symbol()),
                     copy: format!("{number} {}", to.symbol()),
                     copy_alt: number,
+                    swatch: None,
                     error: false,
                 }
             })

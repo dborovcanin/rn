@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# @title Git worktrees
+# @prefix wt
+# @mode list
+# @arg dir "Repository" ~
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    exec "${RN_EDITOR:-code}" "$2"
+fi
+git -C "$RN_ARG_dir" worktree list --porcelain -z |
+while IFS= read -r -d '' field; do
+    if [[ $field == 'worktree '* && $field != *[$'\t\n']* ]]; then
+        printf '%s\n' "${field#worktree }"
+    fi
+done

@@ -174,6 +174,16 @@ fn shift_return_opens_a_terminal_in_the_folder() {
         wait_file(&session, "started"),
         format!("{} --hold\n", dir.display())
     );
+    std::fs::remove_file(home.join("started")).unwrap();
+    session.rn(&["open", "root", "! printf '%s' 'two words'"]);
+    session.rn(&["press", "shift+Return"]);
+    assert_eq!(
+        wait_file(&session, "started"),
+        format!(
+            "{} --hold -e bash -c -- printf '%s' 'two words'\n",
+            home.display()
+        )
+    );
 }
 
 #[test]
@@ -555,7 +565,7 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     let footer = session.rn(&["footer"]).0;
     assert_eq!(
         footer.trim_end(),
-        format!("{year}\t\tCopy ↵ | Copy with expression Ctrl+↵")
+        format!("{year}\t\tCopy ↵ | Actions Alt+↵ | Copy with expression Ctrl+↵")
     );
 
     // An empty format hides the clock; `rn reload` reads it.
@@ -2318,4 +2328,95 @@ fn calendar_conversions_switch_between_grid_and_copyable_rows() {
         .output()
         .unwrap();
     assert_eq!(paste.stdout, expected[1].as_bytes());
+}
+
+#[test]
+fn bash_requires_activation_and_streams_output() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let query = "! touch ran && printf '%s' \"$((4+5))\" | tr 9 X";
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", query]);
+    session.rn(&["query", "root", query]);
+    assert!(!session.path("home/ran").exists());
+    session.rn(&["press", "Return"]);
+    session.wait_titles("bash output", |rows| rows == ["X"]);
+    assert!(session.path("home/ran").exists());
+    for _ in 0..100 {
+        if session.rn(&["footer"]).0.contains("Done") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.rn(&["press", "ctrl+c"]);
+    let paste = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert_eq!(paste.stdout, b"X");
+    session.rn(&["open", "root", "! touch silent"]);
+    session.rn(&["press", "ctrl+Return"]);
+    for _ in 0..100 {
+        if session.path("home/silent").exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("silent command did not run");
+}
+
+#[test]
+fn contextual_file_actions_keep_selection_and_pass_literal_path() {
+    let Some(session) = session_with_files(&["selected a.txt", "selected b.txt"]) else {
+        return;
+    };
+    add_script(
+        &session,
+        "inspect",
+        r#"#!/bin/sh
+# @action file
+# @title Inspect path
+test "$1" = "$RN_PATH" && printf %s "$RN_PATH" > "$HOME/result"
+"#,
+    );
+    session.rn(&["open", "files", "selected"]);
+    wait_for_index(&session);
+    let titles = session.wait_titles("files", |t| t.len() == 2);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "alt+Return"]);
+    session.wait_titles("file actions", |t| {
+        t.last().is_some_and(|s| s == "Inspect path")
+    });
+    session.rn(&["press", "Escape"]);
+    assert!(session.rows()[1][2].starts_with('*'));
+    session.rn(&["press", "alt+Return"]);
+    for _ in 1..session.rows().len() {
+        session.rn(&["press", "Down"]);
+    }
+    session.rn(&["press", "Return"]);
+    assert_eq!(
+        wait_file(&session, "result"),
+        session.path("home").join(&titles[1]).to_string_lossy()
+    );
+}
+
+#[test]
+fn colors_show_three_copyable_formats() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "calc", "#ff5733"]);
+    session.wait_titles("color formats", |rows| {
+        rows == ["rgb(255, 87, 51)", "hsl(11, 100%, 60%)", "#FF5733"]
+    });
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    let paste = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert_eq!(paste.stdout, b"hsl(11, 100%, 60%)");
 }

@@ -36,25 +36,42 @@ pub enum Icon {
     /// An image file, as some desktop entries give.
     Path(String),
     /// A file or directory found by search: its type's icon.
-    File { path: String, is_dir: bool },
+    File {
+        path: String,
+        is_dir: bool,
+    },
     /// Text drawn at icon size: an emoji.
     Glyph(String),
+    Swatch([u8; 3]),
 }
 
 #[derive(Debug, Clone)]
 pub enum Action {
+    Bash,
+    Terminal(String),
+    RunOnFile {
+        script: std::path::PathBuf,
+        path: String,
+    },
+    Secondary(Box<Action>),
     /// Starts `apps[i]`.
     Launch(usize),
     /// Switches to `VIEWS[i]`.
     OpenView(usize),
     /// Opens a file or directory.
-    OpenPath { path: String, is_dir: bool },
+    OpenPath {
+        path: String,
+        is_dir: bool,
+    },
     /// Copies clipboard entry `id` back.
     Clip(i64),
     /// Copies this emoji and counts the pick.
     Emoji(String),
     /// Copies `main`, or `alt` with Ctrl.
-    Copy { main: String, alt: String },
+    Copy {
+        main: String,
+        alt: String,
+    },
     /// Runs the script of this name.
     Script(String),
     /// Shows the view of the script of this name.
@@ -529,12 +546,15 @@ impl RowList {
     }
 
     fn set_icon(&self, slot: &Slot, icon: &Icon) {
-        let glyph = matches!(icon, Icon::Glyph(_));
+        let glyph = matches!(icon, Icon::Glyph(_) | Icon::Swatch(_));
         slot.icon.set_visible(!glyph);
         slot.glyph.set_visible(glyph);
         let image = &slot.icon;
         match icon {
-            Icon::Glyph(text) => set_text(&slot.glyph, text),
+            Icon::Glyph(text) => slot.glyph.set_text(text),
+            Icon::Swatch([r, g, b]) => slot.glyph.set_markup(&format!(
+                r##"<span foreground="#{r:02x}{g:02x}{b:02x}">■</span>"##
+            )),
             Icon::Name(name) => icons::set(image, &[name]),
             Icon::ClipboardLink(id) => {
                 if let Some(texture) = self.favicons.borrow().get(id) {

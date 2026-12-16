@@ -41,6 +41,10 @@ Usable day to day:
   with the rates a script keeps in `~/.cache/rn/rates` (see Scripts). In
   root only what looks like a calculation becomes a result; `=` evaluates
   anything.
+  Color inputs such as `#ff5733`, `#f00`, `rgb(255, 87, 51)` and
+  `hsl(11, 100%, 60%)` show a swatch and three copyable formats.
+- **Bash** from root with `! command`. Return runs the command and displays
+  its output. Ctrl+Return runs silently and Shift+Return opens a terminal.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
   name or coordinates: the first, home, by the clock and as a Weather row
   in root, ranked with the apps by match and use. Open
@@ -143,6 +147,7 @@ Used when present, each for one feature:
 | Tool | For |
 |---|---|
 | `curl` | weather |
+| `bash` | `!` commands |
 | `notify-send` | a script's failure |
 | `foot`, or `[files] terminal` | Shift+Return on a file or folder |
 | `codex`, `claude` | the AI chat, signed in with your own account |
@@ -215,8 +220,8 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `clipboard`) and
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
-  only; nothing is ever fetched. Calendar returns the ISO date for the
-  given query, or today's date when the query is empty. `root` gives
+  only; nothing is ever fetched. Calendar returns the selected ISO date or the copyable values for a
+  conversion or day count. An empty query returns today's date. `root` gives
   calculations, apps and files only: the window's rows for quick action
   menus, scripts, Weather, Calendar and Emoji are not in it. Weather,
   Calendar and Emoji are views to search by name; menus and scripts are not.
@@ -246,9 +251,10 @@ bindsym $mod+c exec rn toggle clipboard
 | `f:` | Files | files and directories |
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
+| `!` | Bash in root | run a command on activation |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
-| `cal:` | Calendar | a month grid, starting with today or the month or date typed |
+| `cal:` | Calendar | a month grid, date arithmetic, timezones and Unix timestamps |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
@@ -273,7 +279,36 @@ The engines and their prefixes are `[web]` in the config.
 | Return | in the chat: send; with the input empty, stop the reply |
 | Escape | hide |
 
+### Bash commands
+
+Type `! printf 'hello' | tr a-z A-Z` in root. Nothing runs while you type
+or through the read-only API. Return or a click on the row starts a
+non-interactive `bash -c` in your home directory. The output view streams
+stdout and shows the end of stderr on failure. Escape closes the view and
+stops a running command. Return copies output. Ctrl+C also copies finished
+output when no text is selected.
+
+Ctrl+Return hides rn and runs silently, reporting failures by notification.
+Both modes use the normal script timeout of 30 seconds. For interactive or
+long-running commands, Shift+Return passes `-e bash -c` and the command to
+the terminal configured under `[files]`. rn keeps no command history.
+
+### Actions on a result
+
+Press Alt+Return on a file, folder, application, web search or calculator
+result with an alternate copy format. Use Up and Down, then Return to choose
+an action. Escape returns to the results. For example, a file offers its
+containing folder, a terminal, and copies of its path or filename.
+
+A script with `@action file` appears only in the actions for files and
+directories. It receives the selected path as both `$1` and `$RN_PATH`.
+Use `silent` or `output` mode without `@arg`, `@prefix` or `@every`.
+See [Open in editor](examples/scripts/open-editor).
+
 ### Scripts
+
+[Optional scripts](examples/README.md) add projects, Sway windows, SSH
+hosts, Git branches and worktrees, and timers. Install only those you use.
 
 Any executable in `~/.config/rn/scripts/` is a script; the folder is
 watched, so a new one shows up at once. Comment lines starting with `@`

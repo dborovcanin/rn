@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# @title Open in editor
+# @action file
+exec "${RN_EDITOR:-code}" "$RN_PATH"

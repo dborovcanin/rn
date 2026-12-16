@@ -53,6 +53,10 @@ impl Output {
         self.view.scroll_mark_onscreen(&self.end);
     }
 
+    pub fn has_selection(&self) -> bool {
+        self.view.buffer().has_selection()
+    }
+
     pub fn text(&self) -> String {
         let buffer = self.view.buffer();
         buffer

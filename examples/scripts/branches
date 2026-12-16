@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# @title Switch Git branch
+# @prefix git
+# @mode list
+# @arg dir "Repository" ~
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    exec git -C "$RN_ARG_dir" switch -- "$2"
+fi
+git -C "$RN_ARG_dir" for-each-ref --format='%(refname:strip=2)' refs/heads/

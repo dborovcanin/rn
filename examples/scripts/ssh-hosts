@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# @title SSH hosts
+# @prefix ssh
+# @mode list
+set -eu
+if [[ $RN_PHASE == select ]]; then
+    exec "${TERMINAL:-foot}" -e ssh -- "$2"
+fi
+[[ -f $HOME/.ssh/config ]] || exit 0
+awk 'tolower($1) == "host" {
+    for (i=2; i<=NF && $i !~ /^#/; i++)
+        if ($i ~ /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/) print $i
+}' "$HOME/.ssh/config" | sort -u

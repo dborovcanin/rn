@@ -106,6 +106,11 @@ pub fn command(script: &Script, phase: Phase, input: &Input) -> Command {
             },
         )
         .env("RN_CLIPBOARD", clipboard_text());
+    if script.file_action
+        && let Some(path) = input.args.first()
+    {
+        command.env("RN_PATH", path);
+    }
     for (name, value) in &input.named {
         command.env(format!("RN_ARG_{name}"), value);
     }
