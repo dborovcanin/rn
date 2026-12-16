@@ -362,7 +362,10 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
   paths typed directly.
 - **Rows** (`list` and `live`) are `label<TAB>subtitle<TAB>icon<TAB>value`;
   only the label is needed, so plain `ls` output works. Picking a row runs
-  the script again as `script select <value>`.
+  the script again as `script select <value>`. On selection, `RN_SECONDARY`
+  is `1` for Ctrl+Return and `0` for Return or a click. `RN_TERMINAL` holds
+  the configured `[files] terminal` command. The [Projects script](examples/scripts/projects)
+  uses Return for a terminal in the repository and Ctrl+Return for the editor.
 - **Environment:** `RN_QUERY` (what was typed), `RN_PHASE` (`run` or
   `select`), `RN_CLIPBOARD` (the clipboard's text) and `RN_ARG_<name>` for
   each field, `~` expanded.

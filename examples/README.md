@@ -11,7 +11,7 @@ rn check
 
 | Script | Open with | What happens on Return |
 |---|---|---|
-| [projects](scripts/projects) | `p:` | Open a Git repository directly under the chosen folder, initially `~/Projects`, in your editor. |
+| [projects](scripts/projects) | `p:` | Open the configured `[files] terminal` in the selected repository. Ctrl+Return opens it in your editor. Projects lists Git repositories directly under one folder, initially `~/Projects`. |
 | [windows](scripts/windows) | `win:` | Focus the selected Sway window. Requires `swaymsg` and `jq`. |
 | [ssh-hosts](scripts/ssh-hosts) | `ssh:` | Open a terminal and connect to a literal Host alias from `~/.ssh/config`. Includes and patterns are skipped. |
 | [branches](scripts/branches) | `git:` | Switch the chosen repository to the selected local branch with `git switch`. |

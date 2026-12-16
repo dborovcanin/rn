@@ -26,10 +26,10 @@ pub const OUTPUT_MAX: usize = 1 << 20;
 const DRAIN_WAIT: Duration = Duration::from_millis(200);
 
 /// Why a script runs: `run`, or `select` for a picked row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
     Run,
-    Select,
+    Select { secondary: bool, terminal: String },
 }
 
 /// What a run is given besides the script.
@@ -106,15 +106,22 @@ pub fn command(script: &Script, phase: Phase, input: &Input) -> Command {
     for name in &input.unset {
         command.env_remove(name);
     }
+    match phase {
+        Phase::Run => {
+            command.env("RN_PHASE", "run");
+        }
+        Phase::Select {
+            secondary,
+            terminal,
+        } => {
+            command
+                .env("RN_PHASE", "select")
+                .env("RN_SECONDARY", if secondary { "1" } else { "0" })
+                .env("RN_TERMINAL", terminal);
+        }
+    }
     command
         .env("RN_QUERY", &input.query)
-        .env(
-            "RN_PHASE",
-            match phase {
-                Phase::Run => "run",
-                Phase::Select => "select",
-            },
-        )
         .env("RN_CLIPBOARD", clipboard_text());
     if script.file_action
         && let Some(path) = input.args.first()

@@ -5,12 +5,17 @@
 # @arg dir "Projects directory" ~/Projects
 set -eu
 if [[ $RN_PHASE == select ]]; then
-    editor=${RN_EDITOR:-code}
-    command -v "$editor" >/dev/null || { echo "$editor not found" >&2; exit 127; }
+    if [[ ${RN_SECONDARY:-0} == 1 ]]; then
+        argv=("${RN_EDITOR:-code}" "$2")
+    else
+        cd -- "$2"
+        read -r -a argv <<< "${RN_TERMINAL:-foot}"
+    fi
+    command -v "${argv[0]}" >/dev/null || { echo "${argv[0]} not found" >&2; exit 127; }
     # In a session of its own, so rn's script timeout does not close it.
-    exec setsid -f "$editor" "$2" >/dev/null 2>&1
+    exec setsid -f "${argv[@]}" >/dev/null 2>&1
 fi
 for repo in "$RN_ARG_dir"/*; do
     [[ -e $repo/.git && $repo != *[$'\t\n']* ]] || continue
-    printf '%s\t%s\tfolder\t%s\n' "${repo##*/}" "$repo" "$repo"
+    printf '%s\t%s · Ctrl+Enter for editor\tfolder\t%s\n' "${repo##*/}" "$repo" "$repo"
 done

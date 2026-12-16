@@ -2052,7 +2052,7 @@ impl Launcher {
 
     /// Return on a list or live script's row: `script select <value>`; in
     /// a menu, the value goes back to `rn dmenu`.
-    fn select(self: &Rc<Self>, value: String) {
+    fn select(self: &Rc<Self>, value: String, secondary: bool) {
         if self.dmenu.borrow().is_some() {
             self.hide_with_pick(Some(value));
             return;
@@ -2061,7 +2061,11 @@ impl Launcher {
         if let Some(script) = script {
             let mut input = self.input(&script, Vec::new(), &self.entry.text());
             input.args = vec!["select".into(), value];
-            drop(process::run_silent(script, Phase::Select, input));
+            let phase = Phase::Select {
+                secondary,
+                terminal: self.terminal.borrow().clone(),
+            };
+            drop(process::run_silent(script, phase, input));
         }
         self.hide();
     }
@@ -3563,7 +3567,7 @@ impl Launcher {
                     self.show_quick(menu);
                 }
             }
-            Action::Select(value) => self.select(value),
+            Action::Select(value) => self.select(value, second),
             Action::OpenUrl(url) => {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
                     eprintln!("rn: cannot open {url}: {error}");

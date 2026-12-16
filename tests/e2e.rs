@@ -2492,3 +2492,49 @@ fn an_example_script_opens_a_terminal_that_outlives_its_timeout() {
     session.rn(&["press", "Return"]);
     assert_eq!(wait_file(&session, "connected"), "-e ssh -- box\n");
 }
+
+#[test]
+fn projects_opens_terminal_in_repo_or_editor_with_control() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    let repo = session.path("home/Projects/My repo");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    let term = session.path("home/term");
+    let editor = session.path("home/editor");
+    for (path, body) in [
+        (&term, r#"echo "$PWD|$1" > "$HOME/terminal-result""#),
+        (&editor, r#"echo "$#|$1" > "$HOME/editor-result""#),
+    ] {
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    session.set_env("RN_EDITOR", &editor.to_string_lossy());
+    add_script(
+        &session,
+        "projects",
+        include_str!("../examples/scripts/projects"),
+    );
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        format!("[files]\nterminal = \"{} --hold\"\n", term.display()),
+    )
+    .unwrap();
+    for key in ["Return", "ctrl+Return"] {
+        session.rn(&["run", "projects"]);
+        session.wait_titles("projects", |t| t == ["My repo"]);
+        session.rn(&["press", key]);
+        if key == "Return" {
+            assert_eq!(
+                wait_file(&session, "terminal-result"),
+                format!("{}|--hold\n", repo.display())
+            );
+        } else {
+            assert_eq!(
+                wait_file(&session, "editor-result"),
+                format!("1|{}\n", repo.display())
+            );
+        }
+    }
+}
