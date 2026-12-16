@@ -3,7 +3,10 @@
 uses, shaped as codex-cli 0.177 sends them. Each request is logged to
 $HOME/codex.log (or $FAKE_CODEX_LOG). A turn answers "You said: <text>" in
 two deltas; text with "slow" waits to be interrupted; text with "fail"
-fails; text with "late" begins its answer before its turn's id is sent."""
+fails; text with "late" begins its answer before its turn's id is sent;
+text with "held" is answered in part, its turn ending once the next thread or
+turn is asked for, before that is answered. Text with "stall turn/start"
+hangs the server, as does a file <log>.stall at the next thread/start."""
 
 import json
 import os
@@ -16,6 +19,7 @@ lock = threading.Lock()
 threads = 0
 turns = 0
 interrupted = set()
+held = []
 
 
 def send(message):
@@ -33,7 +37,11 @@ def turn(thread, turn_id, text):
         notify("turn/completed", {"threadId": thread, "turn": {"id": turn_id, "status": "failed",
                                                             "error": {"message": "the model refused"}}})
         return
+    if "held" in text:
+        held.append((thread, turn_id))
     notify("item/agentMessage/delta", {"threadId": thread, "turnId": turn_id, "itemId": "i", "delta": "You said: "})
+    if "held" in text:
+        return
     if "slow" in text:
         while turn_id not in interrupted:
             time.sleep(0.05)
@@ -51,6 +59,10 @@ for line in sys.stdin:
     method, id_ = message.get("method"), message.get("id")
     if id_ is None:
         continue
+    if method in ("thread/start", "turn/start"):
+        while held:
+            thread, turn_id = held.pop()
+            notify("turn/completed", {"threadId": thread, "turn": {"id": turn_id, "status": "interrupted"}})
     if method == "initialize":
         time.sleep(float(os.environ.get("FAKE_CODEX_INIT_DELAY", "0")))
         send({"id": id_, "result": {"userAgent": "fake"}})
@@ -63,6 +75,10 @@ for line in sys.stdin:
              "supportedReasoningEfforts": []},
         ]}})
     elif method == "thread/start":
+        stall = os.path.splitext(LOG)[0] + ".stall"
+        if os.path.exists(stall):
+            os.remove(stall)
+            time.sleep(3600)
         threads += 1
         send({"id": id_, "result": {"thread": {"id": f"thread{threads}"}}})
     elif method == "turn/start":
@@ -70,6 +86,8 @@ for line in sys.stdin:
         turn_id = f"turn{turns}"
         params = message["params"]
         text = params["input"][0]["text"]
+        if "stall turn/start" in text:
+            time.sleep(3600)
         answer = threading.Thread(target=turn, args=(params["threadId"], turn_id, text), daemon=True)
         if "late" in text:
             answer.start()

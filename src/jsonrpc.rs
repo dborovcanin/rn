@@ -94,6 +94,9 @@ impl Client {
             std::thread::spawn(move || child.wait());
         }
         self.stdin.lock().unwrap().take();
+        // Not left to the end of its stdout, which a child of its own may
+        // hold open.
+        self.waiting.lock().unwrap().clear();
     }
 
     fn read(&self, stdout: impl BufRead, notification: impl Fn(&str, &Value)) {

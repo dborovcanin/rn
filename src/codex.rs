@@ -8,6 +8,11 @@ use crate::ai::{Backend, Event, Message, Model, ModelsJob, Options, Sink, transc
 use crate::jsonrpc::Client;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long a stopped reply's request may still go unanswered before the
+/// server is taken for stalled and started again.
+const STALLED_AFTER: Duration = Duration::from_secs(2);
 
 /// Codex's own agent prompt is long and about coding; a chat needs little.
 const INSTRUCTIONS: &str = "You are a concise, helpful assistant answering in a desktop \
@@ -29,10 +34,25 @@ struct State {
     /// The reply's turn was asked for; until its id comes back, any turn on
     /// the thread that was not stopped is taken for it.
     asked: bool,
+    /// The send whose thread or turn is being asked for.
+    starting: Option<u64>,
     /// Turns stopped early, whose last events are dropped.
     stopped: Vec<String>,
     /// Counts sends, so a send overtaken by a newer one drops its turn.
     generation: u64,
+}
+
+impl State {
+    /// Lets go of the process and all it knew; the next use starts another.
+    fn forget_process(&mut self) -> Option<Arc<Client>> {
+        self.process += 1;
+        self.thread = None;
+        self.turn = None;
+        self.asked = false;
+        self.stopped.clear();
+        self.seen = 0;
+        self.client.take()
+    }
 }
 
 pub struct Codex {
@@ -168,6 +188,21 @@ fn interrupt(client: Arc<Client>, thread: String, turn: String) {
     });
 }
 
+/// Ends `client` unless it soon answers the request of the stopped send
+/// `generation`: until then no other turn can be asked for.
+fn end_if_stalled(state: Arc<Mutex<State>>, client: Arc<Client>, generation: u64) {
+    std::thread::spawn(move || {
+        std::thread::sleep(STALLED_AFTER);
+        let mut s = state.lock().unwrap();
+        let current = s.client.as_ref().is_some_and(|c| Arc::ptr_eq(c, &client));
+        if current && s.starting == Some(generation) {
+            s.forget_process();
+            drop(s);
+            client.kill();
+        }
+    });
+}
+
 /// One send: a thread when there is none, then a turn with what the thread
 /// has not seen.
 fn start_turn(
@@ -270,10 +305,15 @@ impl Backend for Codex {
         let (command, state) = (self.command.clone(), self.state.clone());
         let (startup, turns) = (self.startup.clone(), self.turns.clone());
         std::thread::spawn(move || {
+            // Before the client: the one a stalled send had is replaced.
+            let asking = turns.lock().unwrap();
             let sent = client(&command, &state, &startup, session).and_then(|client| {
-                let _turns = turns.lock().unwrap();
-                start_turn(&client, &state, &history, &options, generation)
+                state.lock().unwrap().starting = Some(generation);
+                let sent = start_turn(&client, &state, &history, &options, generation);
+                state.lock().unwrap().starting = None;
+                sent
             });
+            drop(asking);
             if let Err(error) = sent {
                 let mut s = state.lock().unwrap();
                 if s.generation == generation && s.sink.take().is_some() {
@@ -289,6 +329,9 @@ impl Backend for Codex {
             let mut s = self.state.lock().unwrap();
             s.generation += 1;
             s.asked = false;
+            if let (Some(client), Some(starting)) = (s.client.clone(), s.starting) {
+                end_if_stalled(self.state.clone(), client, starting);
+            }
             let turn = s.turn.take();
             s.stopped.extend(turn.clone());
             (s.client.clone(), s.thread.clone(), turn, s.sink.take())
@@ -323,14 +366,8 @@ impl Backend for Codex {
         let (client, sink) = {
             let mut s = self.state.lock().unwrap();
             s.session += 1;
-            s.process += 1;
             s.generation += 1;
-            s.thread = None;
-            s.turn = None;
-            s.asked = false;
-            s.stopped.clear();
-            s.seen = 0;
-            (s.client.take(), s.sink.take())
+            (s.forget_process(), s.sink.take())
         };
         if let Some(client) = client {
             client.kill();
@@ -398,7 +435,7 @@ mod tests {
     use super::*;
     use crate::ai::Role;
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     /// A Codex on tests/fake-codex logging to its own file; the log's path.
     fn fake(name: &str) -> (Codex, std::path::PathBuf) {
@@ -557,23 +594,62 @@ mod tests {
         let _ = std::fs::remove_file(&log);
     }
 
+    /// The reply to `history`, whose last message is "hello", is whole.
+    fn says_hello(codex: &mut Codex, history: Vec<Message>, case: &str) {
+        let whole = [
+            Event::Delta("You said: ".into()),
+            Event::Delta("hello".into()),
+            Event::Done,
+        ];
+        assert_eq!(reply(codex, history), whole, "{case}");
+    }
+
     #[test]
     fn a_stopped_reply_does_not_end_the_next_one() {
-        for text in ["slow", "slow late"] {
-            let (mut codex, log) = fake(&text.replace(' ', "-"));
-            // Twice, so that two stopped turns end during the third reply.
+        // The stopped turn ends when the next request is in, before its
+        // answer: `turn/start` on the same thread, or, with a history the
+        // thread does not have, `thread/start`, the old thread still known.
+        for (text, same_thread) in [
+            ("held", true),
+            ("held late", true),
+            ("held", false),
+            ("held late", false),
+        ] {
+            let case = format!("{text}, same thread: {same_thread}");
+            let (mut codex, log) = fake(&format!("{}-{same_thread}", text.replace(' ', "-")));
             stop_early(&mut codex, text);
-            stop_early(&mut codex, text);
-            let next = reply(&mut codex, vec![msg(Role::User, "hello")]);
-            assert_eq!(
-                next,
-                [
-                    Event::Delta("You said: ".into()),
-                    Event::Delta("hello".into()),
-                    Event::Done
-                ],
-                "{text}"
+            let mut history = vec![msg(Role::User, "hello")];
+            if same_thread {
+                history.insert(0, msg(Role::User, text));
+            }
+            says_hello(&mut codex, history, &case);
+            let threads = requests(&log, "thread/start").len();
+            assert_eq!(threads, if same_thread { 1 } else { 2 }, "{case}");
+            let _ = std::fs::remove_file(&log);
+        }
+    }
+
+    #[test]
+    fn a_reply_after_a_stalled_one_was_stopped_does_not_wait_for_it() {
+        for stall in ["turn/start", "thread/start"] {
+            let (mut codex, log) = fake(&format!("stall-{}", stall.replace('/', "-")));
+            let text = format!("stall {stall}");
+            // `thread/start` carries no text: the fake is told by a file.
+            if stall == "thread/start" {
+                std::fs::write(log.with_extension("stall"), "").unwrap();
+            }
+            codex.send(
+                vec![msg(Role::User, &text)],
+                Options::default(),
+                Arc::new(|_| {}),
             );
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while requests(&log, stall).is_empty() {
+                assert!(Instant::now() < deadline, "no {stall}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            codex.stop();
+            says_hello(&mut codex, vec![msg(Role::User, "hello")], stall);
             let _ = std::fs::remove_file(&log);
         }
     }
