@@ -2090,6 +2090,11 @@ impl Launcher {
         if line.is_empty() {
             return;
         }
+        // Running the next one would stop it, unasked.
+        if self.bash_output_shown() && self.running.borrow().is_some() {
+            self.footer.set_status("Still running · Esc stops it");
+            return;
+        }
         let args = vec!["-c".into(), "--".into(), line.into()];
         if terminal {
             let mut argv: Vec<_> = self
