@@ -105,6 +105,9 @@ pub struct Launcher {
     window: gtk::Window,
     /// When the window was hidden, as `prefault::since_boot`.
     hidden_since: Cell<Duration>,
+    /// Keep keyboard focus until Escape is up so the next window never
+    /// receives a held Escape when the compositor restores focus.
+    hide_on_escape_release: Cell<bool>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
     text_scale: Cell<f32>,
@@ -358,6 +361,7 @@ impl Launcher {
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
             hidden_since: Cell::new(prefault::since_boot()),
+            hide_on_escape_release: Cell::new(false),
             css,
             clipboard_match: Cell::new(clipboard_match),
             text_scale: Cell::new(text_scale),
@@ -538,6 +542,8 @@ impl Launcher {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let this = self.clone();
         keys.connect_key_pressed(move |_, key, _, state| this.key(key, state));
+        let this = self.clone();
+        keys.connect_key_released(move |_, key, _, _| this.key_released(key));
         self.window.add_controller(keys);
         // Centres the full window on the output the surface lands on, from
         // the top edge, so the list grows down from a field that stays put.
@@ -2291,6 +2297,7 @@ impl Launcher {
     /// Keeps ordinary views ready for reopening. Menus belong to the
     /// requesting client, so their input and results are dropped on close.
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
+        self.hide_on_escape_release.set(false);
         self.close_actions();
         self.close_directory_picker();
         if self.window.is_visible() {
@@ -3356,6 +3363,12 @@ impl Launcher {
         self.show_hints();
     }
 
+    fn key_released(self: &Rc<Self>, key: gdk::Key) {
+        if key == gdk::Key::Escape && self.hide_on_escape_release.take() {
+            self.hide();
+        }
+    }
+
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         if self.dialog.is_open() {
             self.dialog_key(key);
@@ -3404,7 +3417,7 @@ impl Launcher {
         {
             self.open_actions();
         } else if key == gdk::Key::Escape {
-            self.hide();
+            self.hide_on_escape_release.set(true);
         } else if ctrl
             && !shift
             && (key == gdk::Key::o || key == gdk::Key::O)
@@ -3921,7 +3934,9 @@ impl Launcher {
         // A CLI caller can paste immediately after this reply. Only wait
         // for a copy started by this key, leaving GTK free to dispatch.
         self.copy_done.take();
-        if self.key(key, state) == glib::Propagation::Proceed {
+        let propagation = self.key(key, state);
+        self.key_released(key);
+        if propagation == glib::Propagation::Proceed {
             return format!("error: {name} does nothing here");
         }
         if let Some(done) = self.copy_done.take() {
