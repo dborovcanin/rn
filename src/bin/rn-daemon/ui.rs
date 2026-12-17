@@ -56,6 +56,8 @@ const FILES_LIMIT: usize = 1000;
 const MAX_EMOJI: usize = 100;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
+/// The `bash` a `!` command runs in, standing for its script.
+const BASH: &str = "bash";
 /// How often `@every` scripts are checked for being due.
 const EVERY_TICK: Duration = Duration::from_secs(60);
 /// A live script runs this long after the last key.
@@ -2079,13 +2081,15 @@ impl Launcher {
 
     fn run_bash(self: &Rc<Self>, silent: bool, terminal: bool) {
         let text = self.entry.text();
-        let Some(line) = text
-            .strip_prefix('!')
-            .map(str::trim_start)
-            .filter(|s| !s.is_empty())
-        else {
-            return;
+        let line = match text.strip_prefix('!') {
+            // In the output of one, what is typed is the next command.
+            None if self.bash_output_shown() => text.trim(),
+            Some(line) => line.trim_start(),
+            None => return,
         };
+        if line.is_empty() {
+            return;
+        }
         let args = vec!["-c".into(), "--".into(), line.into()];
         if terminal {
             let mut argv: Vec<_> = self
@@ -2107,7 +2111,7 @@ impl Launcher {
             }
             return;
         }
-        let script = Script::parse("Bash", std::path::Path::new("bash"), "# @mode output");
+        let script = Script::parse("Bash", std::path::Path::new(BASH), "# @mode output");
         let input = script_input(&script, args, &[], "");
         if silent {
             drop(process::run_silent(script, Phase::Run, input));
@@ -2115,7 +2119,19 @@ impl Launcher {
         } else {
             // A command is not stopped halfway for printing much.
             self.show_output(script, input, true);
+            self.entry
+                .set_placeholder_text(Some("Another command, or ↵ to copy output"));
         }
+    }
+
+    /// Whether the window shows the output of a `!` command.
+    fn bash_output_shown(&self) -> bool {
+        self.output.root.get_visible()
+            && self
+                .script
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.path.as_os_str() == BASH)
     }
 
     /// Runs `script` with its output shown; `drain` as in `Limit`.
@@ -2737,7 +2753,7 @@ impl Launcher {
                 self.files.cancel(generation);
                 let script = self.script.borrow().clone().expect("a script's view");
                 match script.mode {
-                    _ if self.output.root.get_visible() => {}
+                    _ if self.output.root.get_visible() => self.show_hints(),
                     Mode::List if self.search_large_menu(generation, &text) => {}
                     Mode::List => self.rows.set(self.list_rows(&text), false),
                     Mode::Live => self.schedule_run(script, text),
@@ -3390,8 +3406,8 @@ impl Launcher {
         {
             self.rows.step(-1);
         } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-            && self.kind() == Kind::Root
-            && self.entry.text().starts_with('!')
+            && (self.kind() == Kind::Root && self.entry.text().starts_with('!')
+                || self.bash_output_shown() && !self.entry.text().trim().is_empty())
         {
             self.run_bash(ctrl, shift);
         } else if self.kind() == Kind::Script
@@ -3727,6 +3743,13 @@ impl Launcher {
         let action = self.rows.selected().and_then(|i| self.rows.action(i));
         let mut hints = match self.kind() {
             Kind::Calendar if self.calendar().root.get_visible() => vec![hint("Copy date", &["↵"])],
+            Kind::Script if self.bash_output_shown() && !self.entry.text().trim().is_empty() => {
+                vec![
+                    hint("Run", &["↵"]),
+                    hint("Silent", &["Ctrl", "↵"]),
+                    hint("Terminal", &["Shift", "↵"]),
+                ]
+            }
             Kind::Script if self.output.root.get_visible() => {
                 vec![hint("Copy output", &["↵"])]
             }
