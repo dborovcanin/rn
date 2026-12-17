@@ -8,10 +8,11 @@ be read back when its window opens.
 
 It stops growing with 500 MB of memory still available, ends early when memory
 gets lower than that or the system stalls, and offers itself first to the OOM
-killer.
+killer. Needs rn-daemon running and /proc/pressure/memory.
 """
 
 import mmap
+import os
 import subprocess
 import sys
 import time
@@ -23,6 +24,7 @@ GIVE_UP_AVAILABLE = 250 * MB
 # Percent of the last 10 s in which every program waited for memory.
 GIVE_UP_STALL = 40
 WATCH = 30
+PRESSURE = "/proc/pressure/memory"
 
 
 def meminfo():
@@ -32,7 +34,7 @@ def meminfo():
 
 
 def stall():
-    with open("/proc/pressure/memory") as f:
+    with open(PRESSURE) as f:
         full = next(l for l in f if l.startswith("full"))
     return float(full.split("avg10=")[1].split()[0])
 
@@ -76,8 +78,7 @@ def load(seconds, pid):
             line = f"{passed:3.0f} s  load {len(blocks) * STEP // MB} MB"
             line += f"  available {info['MemAvailable'] // MB} MB"
             line += f"  swap free {info['SwapFree'] // MB} MB"
-            if pid:
-                line += f"  {memory(pid)}"
+            line += f"  {memory(pid)}"
             print(line, flush=True)
     for block in blocks:
         block.close()
@@ -101,10 +102,14 @@ def main():
     opens = "--open" in args
     args = [arg for arg in args if arg != "--open"]
     seconds = float(args[0]) if args else 60
+    if not os.path.exists(PRESSURE):
+        sys.exit(f"no {PRESSURE}: the kernel does not report memory stalls")
+    pid = daemon()
+    if not pid:
+        sys.exit("rn-daemon is not running")
     with open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")
-    pid = daemon()
-    if opens and pid:
+    if opens:
         # Start hidden regardless of the current view. Do this before pressure
         # so setup doesn't bring the daemon back into memory before timing.
         subprocess.run(["rn", "open", "root"], check=True)
@@ -113,9 +118,6 @@ def main():
         load(seconds, pid)
     except KeyboardInterrupt:
         print()
-    if not pid:
-        print("rn-daemon is not running")
-        return
     before = major_faults(pid)
     print(f"load released; {memory(pid)}")
     if opens:
