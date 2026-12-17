@@ -25,6 +25,8 @@ pub mod query;
 pub mod quick;
 pub mod rank;
 pub mod scripts;
+#[cfg(test)]
+mod testing;
 pub mod theme;
 pub mod views;
 pub mod weather;

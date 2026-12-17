@@ -421,7 +421,6 @@ fn notify(summary: &str, body: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     /// A script with `body`, in a folder of its own.
@@ -429,9 +428,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rn-run-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{header}\n{body}\n")).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
+        let text = format!("#!/bin/sh\n{header}\n{body}\n");
+        crate::testing::write_script(&path, &text);
         (Script::parse(name, &path, &text), dir)
     }
 

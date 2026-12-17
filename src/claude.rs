@@ -294,9 +294,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let wrapper = log.with_extension("sh");
-        std::fs::write(&wrapper, script).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::testing::write_script(&wrapper, &script);
         (Claude::new(&wrapper.to_string_lossy()), log)
     }
 

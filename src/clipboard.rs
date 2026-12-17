@@ -1135,12 +1135,10 @@ mod tests {
 
     #[test]
     fn a_large_copy_is_not_slowed_by_a_full_pipe() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rn-copy-large-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let helper = dir.join("wl-copy");
-        std::fs::write(&helper, "#!/bin/sh\nexec cat > /dev/null\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::testing::write_script(&helper, "#!/bin/sh\nexec cat > /dev/null\n");
         let started = std::time::Instant::now();
         assert_eq!(
             copy_with(&helper, "text/plain", &vec![b'x'; 64 << 20]),
@@ -1153,13 +1151,11 @@ mod tests {
 
     #[test]
     fn a_copy_times_out_while_another_process_holds_the_pipe() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("rn-copy-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let helper = dir.join("wl-copy");
         // The background sleep keeps the pipe open after the helper is killed.
-        std::fs::write(&helper, "#!/bin/sh\nsleep 6 <&0 &\nexec sleep 6\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        crate::testing::write_script(&helper, "#!/bin/sh\nsleep 6 <&0 &\nexec sleep 6\n");
         let started = std::time::Instant::now();
         let result = copy_with(&helper, "text/plain", &vec![b'x'; 1 << 20]);
         assert_eq!(result, Err("wl-copy timed out".into()));

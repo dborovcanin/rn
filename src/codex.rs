@@ -448,15 +448,7 @@ mod tests {
             env!("CARGO_MANIFEST_DIR")
         );
         let wrapper = log.with_extension("sh");
-        // Written by a child: a file open for writing here could be inherited
-        // by what another test starts, and then not be run ("Text file busy").
-        let status = std::process::Command::new("sh")
-            .args(["-c", "printf %s \"$1\" > \"$0\" && chmod +x \"$0\""])
-            .arg(&wrapper)
-            .arg(script)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        crate::testing::write_script(&wrapper, &script);
         (Codex::new(&wrapper.to_string_lossy()), log)
     }
 
