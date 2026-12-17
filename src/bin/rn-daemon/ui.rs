@@ -1242,6 +1242,8 @@ impl Launcher {
             }
             *self.scripts.borrow_mut() = scripts;
             self.update_menu_summaries();
+            // Root may list them as they were.
+            self.settled.set(false);
             if self.kind() == Kind::Quick {
                 self.refresh();
             }
@@ -1589,9 +1591,7 @@ impl Launcher {
     /// in its view, if anything.
     fn start_script(self: &Rc<Self>, script: &Script, args: Vec<String>, query: &str) {
         if !script.file_action && matches!(script.mode, Mode::Silent | Mode::Output) {
-            self.frecency
-                .borrow_mut()
-                .record(&script.key(), clipboard::now());
+            self.record_use(&script.key(), clipboard::now());
         }
         let input = self.input(script, args, query);
         match script.mode {
@@ -3599,12 +3599,14 @@ impl Launcher {
     }
 
     fn record_file_pick(self: &Rc<Self>, path: &str, now: i64) {
-        self.frecency
-            .borrow_mut()
-            .record(&format!("file:{path}"), now);
-        // Reopening the same query must use the updated history.
-        self.settled.set(false);
+        self.record_use(&format!("file:{path}"), now);
         self.hide();
+    }
+
+    /// Counts a use of `key`. Reopening the same query must rank by it.
+    fn record_use(&self, key: &str, now: i64) {
+        self.frecency.borrow_mut().record(key, now);
+        self.settled.set(false);
     }
 
     /// Return or Ctrl+Return (`second`) on the selected row.
@@ -3722,9 +3724,7 @@ impl Launcher {
         if let Err(error) = app.launch(unset_for_children()) {
             eprintln!("rn: cannot start {}: {error}", app.name);
         }
-        self.frecency
-            .borrow_mut()
-            .record(&app.key(), clipboard::now());
+        self.record_use(&app.key(), clipboard::now());
         self.hide();
     }
 

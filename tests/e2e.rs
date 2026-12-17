@@ -2187,6 +2187,32 @@ command = "echo wide >> ~/wide"
 }
 
 #[test]
+fn reopening_the_same_root_query_shows_new_scripts_and_uses() {
+    // The file comes last: once it is listed, root has nothing to wait for.
+    let Some(session) = session_with_files(&["zorblnote.txt"]) else {
+        return;
+    };
+    add_script(&session, "zorbla", "#!/bin/sh\n# @title Zorbla\n");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let shows = |what: &str, scripts: &[&str]| {
+        session.rn(&["open", "root", "zorbl"]);
+        session.wait_titles(what, |t| {
+            t.starts_with(&scripts.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+                && t.contains(&"zorblnote.txt".to_string())
+        });
+    };
+    shows("one script", &["Zorbla"]);
+    add_script(&session, "zorblu", "#!/bin/sh\n# @title Zorblu\n");
+    session.rn(&["run", "zorblu"]);
+    shows("the new script, used", &["Zorblu", "Zorbla"]);
+    for _ in 0..4 {
+        session.rn(&["run", "zorbla"]);
+    }
+    shows("the script used more", &["Zorbla", "Zorblu"]);
+}
+
+#[test]
 fn quick_menus_and_scripts_rank_with_the_apps_in_root() {
     let Some(session) = Session::try_start() else {
         return;
