@@ -59,7 +59,7 @@ fuzz_target!(|data: &[u8]| {
         .iter()
         .enumerate()
         .map(|(i, it)| Candidate {
-            hit: Hit { path: it.0.clone(), is_dir: false, name_match: i % 2 == 0, score: i as u32 },
+            hit: Hit { path: it.0.clone(), is_dir: false, name_match: i % 2 == 0, closeness: 0, score: i as u32 },
             modified: Some(at(i)),
             created: None,
         })

@@ -152,9 +152,15 @@ impl Ranker {
             .iter()
             .enumerate()
             .filter_map(|(i, item)| {
-                let name = pattern
-                    .score(Utf32Str::new(item.name(), &mut self.buf), &mut self.matcher)
-                    .map(|s| s.saturating_mul(2));
+                // Letters picked across the words of a name ("atom" in
+                // "Manipulation Program") are as much noise as in other text.
+                let text = Utf32Str::new(item.name(), &mut self.buf);
+                let name = if item.name().contains(char::is_whitespace) {
+                    tight_score(&pattern, text, &mut self.matcher, &mut self.indices)
+                } else {
+                    pattern.score(text, &mut self.matcher)
+                }
+                .map(|s| s.saturating_mul(2));
                 let rest = tight_score(
                     &pattern,
                     Utf32Str::new(item.haystack(), &mut self.buf),
@@ -174,7 +180,7 @@ const TIGHT_RUN: usize = 3;
 /// matched characters starts a word or is `TIGHT_RUN` long. Letters picked
 /// one by one out of long text ("magistrala" across "file manager written
 /// in Rust…") are noise, while "fm" for "file manager" is not.
-fn tight_score(
+pub(crate) fn tight_score(
     pattern: &Pattern,
     text: Utf32Str,
     matcher: &mut Matcher,
@@ -340,6 +346,21 @@ mod tests {
         assert_eq!(ranker.rank(APPS, "anag", 10), [0]);
         assert_eq!(ranker.rank(APPS, "sheet", 10), [1]);
         assert_eq!(ranker.rank(APPS, "o", 10), [1, 0]);
+    }
+
+    #[test]
+    fn names_of_several_words_must_match_tightly() {
+        const APPS: &[It] = &[
+            It("GNU Image Manipulation Program", "Image Editor"),
+            It("Firefox", "Web Browser"),
+        ];
+        let mut ranker = Ranker::default();
+        // "atom" picked across "Manipulation Program".
+        assert!(ranker.rank(APPS, "atom", 10).is_empty());
+        assert_eq!(ranker.rank(APPS, "gimp", 10), [0]);
+        assert_eq!(ranker.rank(APPS, "image", 10), [0]);
+        // A one-word name still matches loosely.
+        assert_eq!(ranker.rank(APPS, "ffx", 10), [1]);
     }
 
     #[test]

@@ -25,7 +25,33 @@ pub struct Hit {
     pub is_dir: bool,
     /// The name matched, not only the directories: these rank first.
     pub name_match: bool,
+    /// How closely the name matches, from `closeness`: the score is the
+    /// same for `atom` and `atom-ui-data.jpg`.
+    pub closeness: u8,
     pub score: u32,
+}
+
+/// How closely `name` matches a word of `query`, the closest, case aside:
+/// 3 the whole name, 2 the name without its extension, 1 its start, 0 only
+/// fuzzily.
+pub fn closeness(name: &str, query: &str) -> u8 {
+    query
+        .split_whitespace()
+        .map(|word| word_closeness(name, word))
+        .max()
+        .unwrap_or(0)
+}
+
+fn word_closeness(name: &str, query: &str) -> u8 {
+    let starts = name.len() >= query.len()
+        && name.is_char_boundary(query.len())
+        && name[..query.len()].eq_ignore_ascii_case(query);
+    match () {
+        _ if query.is_empty() || !starts => 0,
+        _ if name.len() == query.len() => 3,
+        _ if name[query.len()..].starts_with('.') && !name[query.len() + 1..].contains('.') => 2,
+        _ => 1,
+    }
 }
 
 /// The index, mapped read-only. Empty when there is no index yet.
@@ -195,8 +221,11 @@ impl FileIndex {
                     } else {
                         line
                     };
+                    let path = String::from_utf8_lossy(line).into_owned();
+                    let name = path.rsplit('/').next().unwrap_or_default();
                     Hit {
-                        path: String::from_utf8_lossy(line).into_owned(),
+                        closeness: closeness(name, query),
+                        path,
                         is_dir,
                         name_match: tier == NAME,
                         score,
@@ -235,9 +264,15 @@ pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
         .collect()
 }
 
+/// What each folder level a path goes down weighs on its score: the match
+/// score barely tells `~/job/atom` from deep in a project's tree.
+const DEEPER: f64 = 0.85;
+
 /// The best `limit` of `candidates`: name matches first, then by match
 /// score times `1 + boost`, the boost from use (`uses` gives a path's use
-/// signals) and from the times. Duplicate paths count once.
+/// signals) and from the times, weighted up for a name the query matches
+/// closely (`closeness`) and down for each folder level (`DEEPER`).
+/// Duplicate paths count once.
 pub fn rank(
     mut candidates: Vec<Candidate>,
     uses: impl Fn(&str) -> crate::rank::Signals,
@@ -256,7 +291,10 @@ pub fn rank(
             };
             let boost = crate::rank::boost(&signals, crate::rank::Weights::FILES, now);
             let len = c.hit.path.len();
-            (c.hit.name_match, c.hit.score as f64 * (1.0 + boost), len, c)
+            let close = [1.0, 1.15, 1.3, 1.5][c.hit.closeness.min(3) as usize];
+            let depth = c.hit.path.matches('/').count() as i32;
+            let score = c.hit.score as f64 * (1.0 + boost) * close * DEEPER.powi(depth);
+            (c.hit.name_match, score, len, c)
         })
         .collect();
     scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)).then(a.2.cmp(&b.2)));
@@ -335,6 +373,13 @@ fn search_chunk(
     } = chunk;
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
+    let mut indices = Vec::new();
+    // Letters picked one by one out of a long name or path ("slate" across
+    // "@babel-plugin-proposal-private-property…") are noise.
+    let mut score = |text: &str| {
+        let text = Utf32Str::new(text, &mut buf);
+        crate::rank::tight_score(pattern, text, &mut matcher, &mut indices)
+    };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
     let mut line_start = start;
     let mut seen = 0u32;
@@ -362,7 +407,7 @@ fn search_chunk(
         // which the byte prefilter cannot.
         if (!name.is_ascii() || needles.iter().all(|n| has_subsequence(name, n)))
             && let Ok(text) = std::str::from_utf8(name)
-            && let Some(score) = pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
+            && let Some(score) = score(text)
         {
             name_hits.fetch_add(1, Ordering::Relaxed);
             keep(&mut heap, (NAME, score, Reverse(len), at, len));
@@ -377,7 +422,7 @@ fn search_chunk(
             continue;
         }
         if let Ok(text) = std::str::from_utf8(rest)
-            && let Some(score) = pattern.score(Utf32Str::new(text, &mut buf), &mut matcher)
+            && let Some(score) = score(text)
         {
             keep(&mut heap, (PATH, score, Reverse(len), at, len));
         }
@@ -546,11 +591,73 @@ mod tests {
     }
 
     #[test]
+    fn letters_picked_across_a_long_name_do_not_match() {
+        let index = index(&[
+            "/home/u/cache/@babel-plugin-proposal-private-property-placeholder-for.zip",
+            "/home/u/Projects/slate/",
+            "/home/u/Projects/slate/slate.pen",
+        ]);
+        assert_eq!(
+            found(&index, "slate project"),
+            ["/home/u/Projects/slate", "/home/u/Projects/slate/slate.pen"]
+        );
+    }
+
+    #[test]
+    fn closeness_tells_whole_names_from_starts() {
+        assert_eq!(closeness("atom", "atom"), 3);
+        assert_eq!(closeness("Atom", " atom "), 3);
+        assert_eq!(closeness("atom.html", "atom"), 2);
+        assert_eq!(closeness("atom.tar.gz", "atom"), 1);
+        assert_eq!(closeness("atomic", "atom"), 1);
+        assert_eq!(closeness("my-atom", "atom"), 0);
+        assert_eq!(closeness("é", "e"), 0);
+        assert_eq!(closeness("atom", ""), 0);
+        assert_eq!(closeness("slate", "slate projects"), 3);
+    }
+
+    #[test]
+    fn a_close_shallow_name_beats_recent_deep_ones() {
+        let now = 1_000_000_000;
+        let c = |path: &str, age_days: i64| {
+            let name = path.rsplit('/').next().unwrap();
+            Candidate {
+                hit: Hit {
+                    path: path.into(),
+                    is_dir: true,
+                    name_match: true,
+                    closeness: closeness(name, "atom"),
+                    score: 109,
+                },
+                modified: Some(now - age_days * 86_400),
+                created: Some(now - age_days * 86_400),
+            }
+        };
+        let order: Vec<String> = rank(
+            vec![
+                c("/home/u/job/atom/mg/img/atom-ui-data.jpg", 2),
+                c("/home/u/job/atom/crates/atom-core", 2),
+                c("/home/u/job/atomic/templates/forum/atom", 30),
+                c("/home/u/job/atom", 60),
+            ],
+            |_| Default::default(),
+            now,
+            10,
+        )
+        .into_iter()
+        .map(|c| c.hit.path)
+        .collect();
+        assert_eq!(order[0], "/home/u/job/atom");
+        assert_eq!(order[3], "/home/u/job/atom/mg/img/atom-ui-data.jpg");
+    }
+
+    #[test]
     fn use_and_recent_edits_lift_similar_matches() {
         let hit = |path: &str, score| Hit {
             path: path.into(),
             is_dir: false,
             name_match: true,
+            closeness: 0,
             score,
         };
         let now = 1_000_000_000;
@@ -605,6 +712,7 @@ mod tests {
                 path: path.into(),
                 is_dir: false,
                 name_match,
+                closeness: 0,
                 score,
             },
             modified: None,
