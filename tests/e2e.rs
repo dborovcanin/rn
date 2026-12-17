@@ -123,6 +123,30 @@ fn empty_files_lists_recent_picks_after_clearing_a_query() {
 }
 
 #[test]
+fn reopening_the_same_root_query_lifts_the_picked_folder() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_xdg_open(&mut session);
+    for dir in ["Projects/rn", "Projects/RN", "cache/-home-u-Projects-rn"] {
+        std::fs::create_dir_all(session.path("home").join(dir)).unwrap();
+    }
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let query = ["open", "root", "projects rn"];
+    session.rn(&query);
+    let titles = session.wait_titles("project folders", |t| t.len() >= 3);
+    assert!(
+        titles[..2].contains(&"rn".to_string()) && titles[..2].contains(&"RN".to_string()),
+        "{titles:?}"
+    );
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    session.rn(&query);
+    session.wait_titles("picked folder first", |t| t.first() == Some(&titles[1]));
+}
+
+#[test]
 fn files_picked_often_rank_first() {
     let Some(session) = session_with_files(&["new/report.md", "old/report.md"]) else {
         return;

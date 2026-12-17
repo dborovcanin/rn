@@ -23,7 +23,8 @@ pub struct Hit {
     /// Absolute, without the trailing `/` of a directory.
     pub path: String,
     pub is_dir: bool,
-    /// The name matched, not only the directories: these rank first.
+    /// The name matched the query, or is a whole word of it with the
+    /// directories matching the rest: these rank first.
     pub name_match: bool,
     /// How closely the name matches, from `closeness`: the score is the
     /// same for `atom` and `atom-ui-data.jpg`.
@@ -181,7 +182,7 @@ impl FileIndex {
             .min(bytes.len() / (256 << 10) + 1);
         let chunks = split(bytes, threads);
         let name_hits = AtomicUsize::new(0);
-        let heaps: Vec<Option<Heap>> = std::thread::scope(|scope| {
+        let heaps: Vec<Option<(Heap, Heap)>> = std::thread::scope(|scope| {
             let workers: Vec<_> = chunks
                 .iter()
                 .map(|&(start, end)| {
@@ -207,9 +208,20 @@ impl FileIndex {
                 .collect()
         });
         let mut all: Vec<Entry> = Vec::new();
-        for heap in heaps {
-            all.extend(heap?.into_iter().map(|Reverse(e)| e));
+        let mut qualified: Vec<Entry> = Vec::new();
+        for heaps in heaps {
+            let (best, whole) = heaps?;
+            all.extend(best.into_iter().map(|Reverse(e)| e));
+            qualified.extend(whole.into_iter().map(|Reverse(e)| e));
         }
+        all.sort_by(|a, b| b.cmp(a));
+        all.truncate(limit);
+        // Many folders can share a name: they get at most half the places
+        // that names matching the whole query would fill.
+        let names = all.iter().filter(|e| e.0 == NAME).count();
+        qualified.sort_by(|a, b| b.cmp(a));
+        qualified.truncate(limit.div_ceil(2).max(limit - names));
+        all.extend(qualified);
         all.sort_by(|a, b| b.cmp(a));
         all.truncate(limit);
         Some(
@@ -256,6 +268,8 @@ pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
     hits.into_iter()
         .filter_map(|hit| {
             let meta = std::fs::symlink_metadata(&hit.path).ok()?;
+            let mut hit = hit;
+            hit.is_dir |= meta.is_dir();
             Some(Candidate {
                 modified: secs(meta.modified()),
                 created: secs(meta.created()),
@@ -389,12 +403,14 @@ struct Chunk<'a> {
 
 /// `name_hits` counts name matches over all threads: once it reaches
 /// `limit`, no thread needs to score directory-only matches, which could
-/// not make the results.
+/// not make the results. Returns the best entries and, apart from them,
+/// the names that are a whole word of the query and match it only with
+/// their directories.
 fn search_chunk(
     chunk: Chunk,
     name_hits: &AtomicUsize,
     cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<Heap> {
+) -> Option<(Heap, Heap)> {
     let Chunk {
         bytes,
         start,
@@ -405,6 +421,7 @@ fn search_chunk(
         limit,
         prefix,
     } = chunk;
+    let multiple_words = query.split_whitespace().nth(1).is_some();
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
     let mut indices = Vec::new();
@@ -415,6 +432,7 @@ fn search_chunk(
         crate::rank::tight_score(pattern, text, &mut matcher, &mut indices)
     };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
+    let mut qualified = Heap::new();
     let mut line_start = start;
     let mut seen = 0u32;
     let keep = |heap: &mut Heap, entry: Entry| {
@@ -449,23 +467,31 @@ fn search_chunk(
             keep(&mut heap, (NAME, weight, Reverse(len), at, len, score));
             continue;
         }
-        // Only the directories match. Nothing in this tier can outrank the
-        // name matches, so once there are enough of those it is skipped.
+        // In "projects rn", the parent can supply "projects" while "rn" is
+        // the whole name. Such names count even when there are already
+        // enough that match the full query.
+        let close = || std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
+        let whole = multiple_words && close() == 3;
+        if !whole && name_hits.load(Ordering::Relaxed) >= limit {
+            continue;
+        }
         let rest = line.strip_prefix(prefix).unwrap_or(line);
-        if name_hits.load(Ordering::Relaxed) >= limit
-            || (rest.is_ascii() && !needles.iter().all(|n| has_subsequence(rest, n)))
-        {
+        if rest.is_ascii() && !needles.iter().all(|n| has_subsequence(rest, n)) {
             continue;
         }
         if let Ok(text) = std::str::from_utf8(rest)
             && let Some(score) = score(text)
         {
-            let close = std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
-            let weight = (weighted(score, close, trimmed) * 1024.0) as u32;
-            keep(&mut heap, (PATH, weight, Reverse(len), at, len, score));
+            let (heap, tier) = if whole {
+                (&mut qualified, NAME)
+            } else {
+                (&mut heap, PATH)
+            };
+            let weight = (weighted(score, close(), trimmed) * 1024.0) as u32;
+            keep(heap, (tier, weight, Reverse(len), at, len, score));
         }
     }
-    Some(heap)
+    Some((heap, qualified))
 }
 
 /// `threads` byte ranges covering `bytes`, each ending at a line end.
@@ -577,6 +603,44 @@ mod tests {
         let hits = index.search("projects", 10, &never).unwrap();
         assert_eq!(hits[0].path, "/home/u/Projects");
         assert!(hits[0].is_dir);
+    }
+
+    #[test]
+    fn a_directory_qualified_name_competes_with_generated_names() {
+        let index = index(&[
+            "/home/u/.claude/projects/-home-u-Projects-rn/",
+            "/home/u/.local/state/nvim/sessions/%home%u%Projects%rn.vim",
+            "/home/u/Projects/rn/",
+            "/home/u/Projects/rn/notes.txt",
+        ]);
+        for query in ["projects rn", "rn projects"] {
+            let hits = index.search(query, 1, &never).unwrap();
+            assert_eq!(hits[0].path, "/home/u/Projects/rn");
+            assert!(hits[0].name_match);
+            let all = index.search(query, 10, &never).unwrap();
+            assert!(
+                !all.iter()
+                    .find(|h| h.path.ends_with("notes.txt"))
+                    .unwrap()
+                    .name_match
+            );
+        }
+    }
+
+    #[test]
+    fn partial_names_do_not_push_out_a_full_name_match() {
+        let full = "/home/u/work/app/src/server/lib/node-index.ts";
+        // The names start with a word of the query, or are one.
+        for name in ["index.js", "index"] {
+            let mut paths: Vec<String> = (0..500)
+                .map(|i| format!("/home/u/node_modules/pkg{i}/{name}"))
+                .collect();
+            paths.push(full.into());
+            let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+            let hits = index(&paths).search("node index", 400, &never).unwrap();
+            assert_eq!(hits.len(), 400);
+            assert!(hits.iter().any(|h| h.path == full), "{name}");
+        }
     }
 
     #[test]

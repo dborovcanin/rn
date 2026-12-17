@@ -3595,9 +3595,15 @@ impl Launcher {
                 dir.display()
             );
         }
+        self.record_file_pick(path, clipboard::now());
+    }
+
+    fn record_file_pick(self: &Rc<Self>, path: &str, now: i64) {
         self.frecency
             .borrow_mut()
-            .record(&format!("file:{path}"), clipboard::now());
+            .record(&format!("file:{path}"), now);
+        // Reopening the same query must use the updated history.
+        self.settled.set(false);
         self.hide();
     }
 
@@ -3661,10 +3667,7 @@ impl Launcher {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), target.into()], &[]) {
                     eprintln!("rn: cannot open {target}: {error}");
                 }
-                self.frecency
-                    .borrow_mut()
-                    .record(&format!("file:{path}"), now);
-                self.hide();
+                self.record_file_pick(&path, now);
             }
             Action::Copy { main, alt } => {
                 let text = if second && !alt.is_empty() { alt } else { main };
