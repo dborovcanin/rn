@@ -45,7 +45,7 @@ pub enum Icon {
     Swatch([u8; 3]),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Bash,
     Terminal(String),
@@ -54,8 +54,8 @@ pub enum Action {
         path: String,
     },
     Secondary(Box<Action>),
-    /// Starts `apps[i]`.
-    Launch(usize),
+    /// Desktop ID, stable across application rescans.
+    Launch(String),
     /// Switches to `VIEWS[i]`.
     OpenView(usize),
     /// Opens a file or directory.
@@ -293,6 +293,23 @@ impl RowList {
 
     pub fn action(&self, i: usize) -> Option<Action> {
         self.rows.borrow().get(i).map(|r| r.action.clone())
+    }
+
+    /// A rescan can reorder rows, including a renamed app with the same
+    /// desktop ID. Keep the selected action wherever it moved.
+    pub fn set_results(&self, rows: Vec<Row>, keep: bool) {
+        let selected = if keep {
+            let old = self.rows.borrow();
+            self.selected()
+                .and_then(|i| old.get(i))
+                .and_then(|row| rows.iter().position(|r| r.action == row.action))
+        } else {
+            None
+        };
+        self.set(rows, selected.is_some());
+        if selected.is_some() && selected != self.selected() {
+            self.select(selected);
+        }
     }
 
     pub fn visible_clipboard_links(&self) -> Vec<i64> {

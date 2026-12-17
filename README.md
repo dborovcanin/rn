@@ -25,6 +25,8 @@ conversions, weather, emoji, web search, AI chat and custom scripts) in about
 Usable day to day:
 
 - **Apps** from desktop entries, with their actions, launched detached.
+  rn watches application directories and rescans in the background 500 ms
+  after the last change. `rn reload` also requests a rescan.
 - **Files**: `rn index` walks the directories in `[files] dirs` (your home
   by default) at idle priority, honouring `.gitignore` and skipping caches,
   `node_modules`, `target`, the names and paths in `[files] exclude` and the
@@ -186,7 +188,7 @@ rn quick power        # a menu of your own shortcuts, one key each (Quick action
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
 rn clip pause         # stop recording the clipboard; resume, toggle, status
 rn index              # rebuild the file index now
-rn reload             # read config.toml and theme.toml again
+rn reload             # reread config.toml and theme.toml and rescan apps
 rn check              # the views, prefixes and scripts, and any conflicts
 rn query files report # search a view from the shell: title, subtitle, value
 rn api                # the read-only API: JSON requests on stdin (below)

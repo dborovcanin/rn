@@ -170,7 +170,8 @@ pub struct Launcher {
     calculating: Cell<bool>,
     calc_running: Cell<bool>,
     calc_pending: RefCell<Option<(u64, String)>>,
-    apps: Vec<App>,
+    apps: RefCell<Vec<App>>,
+    pub(super) app_watch: crate::app_watch::AppWatch,
     ranker: Rc<RefCell<Ranker>>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
@@ -228,8 +229,8 @@ pub struct Launcher {
     root_split: Cell<usize>,
     /// Root's rows wait for the files of this query (see `APPS_ALONE_AFTER`).
     root_wait: RefCell<Option<glib::SourceId>>,
-    /// Whether the apps of the newest root query are shown yet.
-    root_apps_shown: Cell<bool>,
+    /// Keep the same action when rescanning or adding files to the same query.
+    root_keep_selection: Cell<bool>,
     root_files_pending: Cell<bool>,
     /// Files `f:` lists for the query: `FILES_LIMIT` more each time its
     /// last row is picked, back to `FILES_LIMIT` with every new query.
@@ -358,6 +359,7 @@ impl Launcher {
         window.set_child(Some(&overlay));
 
         let (files, found) = FileSearch::new(rn::index::path());
+        let (apps, app_dirs) = apps::scan();
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
             hidden_since: Cell::new(prefault::since_boot()),
@@ -413,7 +415,8 @@ impl Launcher {
             calculating: Cell::new(false),
             calc_running: Cell::new(false),
             calc_pending: RefCell::default(),
-            apps: apps::load(),
+            apps: RefCell::new(apps),
+            app_watch: Default::default(),
             ranker,
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
             files,
@@ -449,7 +452,7 @@ impl Launcher {
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
-            root_apps_shown: Cell::new(false),
+            root_keep_selection: Cell::new(false),
             root_files_pending: Cell::new(false),
             files_shown: Cell::new(FILES_LIMIT),
             settled: Cell::new(true),
@@ -465,6 +468,7 @@ impl Launcher {
         });
         overlay.add_overlay(&launcher.dialog.root);
         launcher.connect();
+        launcher.app_watch.update(app_dirs, &launcher.me);
         launcher.set_engines(config.web);
         launcher.set_quick_menus(&config.quick);
         launcher.reload_scripts_if_changed();
@@ -621,8 +625,34 @@ impl Launcher {
         reply
     }
 
+    pub(super) fn rescan_apps(&self) {
+        if !self.app_watch.begin() {
+            return;
+        }
+        self.in_background(apps::scan, |this, (apps, dirs)| {
+            this.app_watch.update(dirs, &this.me);
+            if this.app_watch.finish() {
+                this.rescan_apps();
+                return;
+            }
+            if *this.apps.borrow() == apps {
+                return;
+            }
+            this.apps.replace(apps);
+            this.update_menu_summaries();
+            if matches!(this.kind(), Kind::Root | Kind::Apps | Kind::Quick) {
+                if this.window.is_visible() {
+                    this.refresh_inner(true);
+                } else {
+                    this.settled.set(false);
+                }
+            }
+        });
+    }
+
     /// Reads the theme and config again: `rn reload`.
     pub fn reload(&self) {
+        self.rescan_apps();
         let (color, scale) = apply_theme(&self.css);
         self.text_scale.set(scale);
         if let Some(calendar) = self.calendar.get() {
@@ -688,7 +718,7 @@ impl Launcher {
         let changed = self.compact.replace(compact) != compact;
         if changed || self.kind() == Kind::Root {
             if self.window.is_visible() {
-                self.refresh();
+                self.refresh_inner(true);
             } else {
                 // Listed again when shown: a file search now would keep the
                 // index mapped until the next hide.
@@ -721,12 +751,13 @@ impl Launcher {
     }
 
     fn update_menu_summaries(&self) {
+        let apps = self.apps.borrow();
         let scripts = self.scripts.borrow();
         for menu in self.quick_menus.borrow_mut().iter_mut() {
             menu.summary = menu
                 .actions
                 .iter()
-                .map(|action| self.quick_details(action, &scripts).title)
+                .map(|action| self.quick_details(action, &scripts, &apps).title)
                 .collect::<Vec<_>>()
                 .join(", ");
         }
@@ -787,10 +818,11 @@ impl Launcher {
         &'a self,
         action: &'a quick::Action,
         scripts: &'a Scripts,
+        apps: &'a [App],
     ) -> QuickDetails<'a> {
         let (name, subtitle, icon, available): (&str, &str, Option<&str>, bool) =
             match &action.target {
-                quick::Target::App(id) => match self.apps.iter().find(|a| a.id() == id) {
+                quick::Target::App(id) => match apps.iter().find(|a| a.id() == id) {
                     Some(app) => (&app.name, &app.subtitle, Some(&app.icon), true),
                     None => (id, "This application is not installed", None, false),
                 },
@@ -810,12 +842,13 @@ impl Launcher {
 
     fn quick_row(&self, action: &quick::Action, i: usize) -> Row {
         let scripts = self.scripts.borrow();
+        let apps = self.apps.borrow();
         let QuickDetails {
             title,
             subtitle,
             icon,
             available,
-        } = self.quick_details(action, &scripts);
+        } = self.quick_details(action, &scripts, &apps);
         Row {
             title: title.into(),
             subtitle: subtitle.into(),
@@ -855,8 +888,12 @@ impl Launcher {
         let found = match self.quick.borrow().as_ref() {
             Some(quick) if !key.types() || self.entry.text().is_empty() => {
                 quick.menu.find(key).filter(|&i| {
-                    self.quick_details(&quick.menu.actions[i], &self.scripts.borrow())
-                        .available
+                    self.quick_details(
+                        &quick.menu.actions[i],
+                        &self.scripts.borrow(),
+                        &self.apps.borrow(),
+                    )
+                    .available
                 })
             }
             _ => None,
@@ -913,11 +950,7 @@ impl Launcher {
         };
         drop(quick);
         match action.target {
-            quick::Target::App(id) => {
-                if let Some(i) = self.apps.iter().position(|a| a.id() == id) {
-                    self.launch_app(i);
-                }
-            }
+            quick::Target::App(id) => self.launch_app(&id),
             quick::Target::Script(name) => self.run_script_row(&name),
             quick::Target::Command(line) => {
                 let title = action.title.unwrap_or_default();
@@ -2224,7 +2257,7 @@ impl Launcher {
             if self.actions_open() {
                 self.index_waiting.set(true);
             } else {
-                self.refresh();
+                self.refresh_inner(true);
             }
         }
     }
@@ -2605,6 +2638,10 @@ impl Launcher {
     /// Lists what the view finds for the query. Apps and the clipboard are
     /// ranked at once; files arrive from the search thread (`files_found`).
     fn refresh(&self) {
+        self.refresh_inner(false);
+    }
+
+    fn refresh_inner(&self, keep_selection: bool) {
         self.close_actions();
         self.index_waiting.set(false);
         let generation = self.next_generation();
@@ -2688,7 +2725,8 @@ impl Launcher {
             }
             Kind::Quick => {
                 self.files.cancel(generation);
-                self.rows.set(self.quick_rows(&text), false);
+                self.rows
+                    .set_results(self.quick_rows(&text), keep_selection);
             }
             Kind::Root if text.is_empty() => {
                 self.files.cancel(generation);
@@ -2697,7 +2735,7 @@ impl Launcher {
                 } else {
                     self.top_rows()
                 };
-                self.rows.set(rows, false);
+                self.rows.set_results(rows, keep_selection);
             }
             Kind::Root => {
                 // Calculator; apps, menus and commands whose names match;
@@ -2712,6 +2750,7 @@ impl Launcher {
                 // together, instead of the files dropping out and back in.
                 // A calculator answer or error belongs to the previous query.
                 let files = text.trim().chars().count() >= ROOT_FILES_FROM;
+                self.root_keep_selection.set(keep_selection);
                 let hold = files
                     && self.window.is_visible()
                     && self.listed.get() == Kind::Root
@@ -2736,7 +2775,8 @@ impl Launcher {
             }
             Kind::Apps => {
                 self.files.cancel(generation);
-                self.rows.set(self.app_rows(&text, MAX_APPS), false);
+                self.rows
+                    .set_results(self.app_rows(&text, MAX_APPS), keep_selection);
             }
             Kind::Emoji => {
                 self.files.cancel(generation);
@@ -2840,7 +2880,7 @@ impl Launcher {
             self.root_apps
                 .borrow_mut()
                 .splice(..0, rows.iter().cloned());
-            if self.root_apps_shown.get() {
+            if self.root_wait.borrow().is_none() {
                 self.rows.prepend(rows);
             }
         }
@@ -2848,14 +2888,13 @@ impl Launcher {
 
     /// Lists root's apps (and calculator) of the newest query.
     fn show_root_apps(&self) {
-        self.root_apps_shown.set(true);
-        self.rows.set(self.root_apps.borrow().clone(), false);
+        let keep = self.root_keep_selection.replace(true);
+        self.rows.set_results(self.root_apps.borrow().clone(), keep);
     }
 
     /// Keeps root's rows until the files of `generation` arrive, or
     /// `APPS_ALONE_AFTER`, whichever is first.
     fn hold_root(&self, generation: u64) {
-        self.root_apps_shown.set(false);
         let me = self.me.clone();
         let source = glib::timeout_add_local_once(APPS_ALONE_AFTER, move || {
             let Some(this) = me.upgrade() else { return };
@@ -2878,9 +2917,10 @@ impl Launcher {
     fn top_rows(&self) -> Vec<Row> {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
+        let apps = self.apps.borrow();
         let (scripts, menus) = (self.scripts.borrow(), self.quick_menus.borrow());
         let mut top: Vec<_> = self
-            .root_items(&scripts, &menus)
+            .root_items(&apps, &scripts, &menus)
             .map(|item| {
                 let signals = frecency.signals(&item.key());
                 (rank::boost(&signals, Weights::APPS, now), item)
@@ -2914,30 +2954,29 @@ impl Launcher {
     }
 
     fn app_rows(&self, query: &str, limit: usize) -> Vec<Row> {
-        let found = self.rank_apps(query, limit);
-        self.rows_for_apps(found)
-    }
-
-    fn rank_apps(&self, query: &str, limit: usize) -> Vec<usize> {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
-        self.ranker
-            .borrow_mut()
-            .rank_by(&self.apps, query, limit, |i| {
-                rank::boost(&frecency.signals(&self.apps[i].key()), Weights::APPS, now)
-            })
+        let apps = self.apps.borrow();
+        let found = self.ranker.borrow_mut().rank_by(&apps, query, limit, |i| {
+            rank::boost(&frecency.signals(&apps[i].key()), Weights::APPS, now)
+        });
+        found
+            .into_iter()
+            .filter_map(|i| RootItem::App(&apps[i]).row(self))
+            .collect()
     }
 
     fn root_items<'a>(
         &'a self,
+        apps: &'a [App],
         scripts: &'a Scripts,
         menus: &'a [quick::Menu],
     ) -> impl Iterator<Item = RootItem<'a>> {
-        let apps = self.apps.iter().enumerate();
         let menus = menus.iter().filter(|menu| menu.enabled);
         let scripts = scripts.list.iter().filter(|script| script.root);
         let weather = self.weather.borrow().enabled.then_some(RootItem::Weather);
-        apps.map(|(i, app)| RootItem::App(i, app))
+        apps.iter()
+            .map(RootItem::App)
             .chain(menus.map(RootItem::Menu))
             .chain(scripts.map(RootItem::Script))
             .chain(weather)
@@ -2950,8 +2989,9 @@ impl Launcher {
         if query.trim().is_empty() {
             return (Vec::new(), 0);
         }
+        let apps = self.apps.borrow();
         let (scripts, menus) = (self.scripts.borrow(), self.quick_menus.borrow());
-        let items: Vec<_> = self.root_items(&scripts, &menus).collect();
+        let items: Vec<_> = self.root_items(&apps, &scripts, &menus).collect();
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
         let mut ranker = self.ranker.borrow_mut();
@@ -2981,13 +3021,6 @@ impl Launcher {
             .rank_by(scripts, query, limit, |i| {
                 rank::boost(&frecency.signals(&scripts[i].key()), Weights::APPS, now)
             })
-    }
-
-    fn rows_for_apps(&self, found: Vec<usize>) -> Vec<Row> {
-        found
-            .into_iter()
-            .filter_map(|i| RootItem::App(i, &self.apps[i]).row(self))
-            .collect()
     }
 
     /// Search results, ranked again with use and time, and files picked
@@ -3090,10 +3123,8 @@ impl Launcher {
             rows.extend(files);
             rows.extend_from_slice(&apps[split..]);
             drop(apps);
-            // Held rows were the last query's: the selection starts over.
-            let keep = self.root_apps_shown.get();
-            self.root_apps_shown.set(true);
-            self.rows.set(rows, keep);
+            self.rows
+                .set_results(rows, self.root_keep_selection.replace(true));
         } else {
             // A page added: the selection stays on its first row, where
             // "Show more" was.
@@ -3331,10 +3362,14 @@ impl Launcher {
                     );
                 }
             }
-            Action::Launch(i) => {
+            Action::Launch(id) => {
+                let apps = self.apps.borrow();
+                let Some(app) = apps.iter().find(|a| a.id() == id) else {
+                    return;
+                };
                 add("Open application", action.clone());
-                add("Copy application name", copy(self.apps[*i].name.clone()));
-                add("Copy desktop ID", copy(self.apps[*i].id().into()));
+                add("Copy application name", copy(app.name.clone()));
+                add("Copy desktop ID", copy(id.clone()));
             }
             Action::Copy { alt, .. } if !alt.is_empty() => {
                 add("Copy result", action.clone());
@@ -3637,9 +3672,7 @@ impl Launcher {
                     self.start_script(&script, vec![path], "");
                 }
             }
-            Action::Launch(i) => {
-                self.launch_app(i);
-            }
+            Action::Launch(id) => self.launch_app(&id),
             Action::OpenScript(name) => {
                 let script = self.scripts.borrow().get(&name).cloned();
                 if let Some(script) = script {
@@ -3718,9 +3751,11 @@ impl Launcher {
         }
     }
 
-    /// Starts `apps[i]`, counts the use and hides the window.
-    fn launch_app(self: &Rc<Self>, i: usize) {
-        let app = &self.apps[i];
+    fn launch_app(self: &Rc<Self>, id: &str) {
+        let apps = self.apps.borrow();
+        let Some(app) = apps.iter().find(|app| app.id() == id) else {
+            return;
+        };
         if let Err(error) = app.launch(unset_for_children()) {
             eprintln!("rn: cannot start {}: {error}", app.name);
         }
@@ -4262,8 +4297,7 @@ type PlaceLookup = Result<(Forecast, Vec<Place>), String>;
 /// What root lists besides files and calculations, all in one ranking.
 #[derive(Clone, Copy)]
 enum RootItem<'a> {
-    /// An app and its index.
-    App(usize, &'a App),
+    App(&'a App),
     Menu(&'a quick::Menu),
     Script(&'a Script),
     Weather,
@@ -4276,7 +4310,7 @@ enum RootItem<'a> {
 impl RootItem<'_> {
     fn key(&self) -> Cow<'_, str> {
         match self {
-            Self::App(_, app) => Cow::Owned(app.key()),
+            Self::App(app) => Cow::Owned(app.key()),
             Self::Menu(menu) => Cow::Owned(menu.key()),
             Self::Script(script) => Cow::Owned(script.key()),
             Self::Weather => Cow::Borrowed("view:weather"),
@@ -4288,12 +4322,12 @@ impl RootItem<'_> {
 
     fn row(&self, launcher: &Launcher) -> Option<Row> {
         match self {
-            Self::App(i, app) => Some(Row {
+            Self::App(app) => Some(Row {
                 title: app.name.clone(),
                 subtitle: app.subtitle.clone(),
                 icon: named_icon(&app.icon),
                 accessory: String::new(),
-                action: Action::Launch(*i),
+                action: Action::Launch(app.id().into()),
                 card: None,
             }),
             Self::Menu(menu) => Some(Row {
@@ -4337,7 +4371,7 @@ impl RootItem<'_> {
 impl rank::Item for RootItem<'_> {
     fn name(&self) -> &str {
         match self {
-            Self::App(_, app) => rank::Item::name(*app),
+            Self::App(app) => rank::Item::name(*app),
             Self::Menu(menu) => rank::Item::name(*menu),
             Self::Script(script) => rank::Item::name(*script),
             Self::Weather => "Weather",
@@ -4349,7 +4383,7 @@ impl rank::Item for RootItem<'_> {
 
     fn haystack(&self) -> &str {
         match self {
-            Self::App(_, app) => rank::Item::haystack(*app),
+            Self::App(app) => rank::Item::haystack(*app),
             Self::Menu(menu) => rank::Item::haystack(*menu),
             Self::Script(script) => rank::Item::haystack(*script),
             Self::Weather => "forecast temperature rain",

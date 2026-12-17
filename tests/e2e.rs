@@ -300,6 +300,105 @@ fn root_lists_files_after_the_first_apps() {
 }
 
 #[test]
+fn apps_follow_installs_edits_and_removals_without_restarting() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "apps", "Zqxwatch"]);
+    let vendor = session.path("data/applications/vendor");
+    std::fs::create_dir_all(&vendor).unwrap();
+    let entry = vendor.join("demo.desktop");
+    let install = |name: &str| {
+        std::fs::write(
+            &entry,
+            format!("[Desktop Entry]\nType=Application\nName=Zqxwatch {name}\nExec=true\n"),
+        )
+        .unwrap();
+    };
+    install("Original");
+    session.wait_titles("first nested install", |t| t == ["Zqxwatch Original"]);
+    install("Edited");
+    session.wait_titles("edited entry", |t| t == ["Zqxwatch Edited"]);
+    session.rn(&["open", "root", "Zqxwatch"]);
+    session.wait_titles("root sees app", |t| t == ["Zqxwatch Edited"]);
+    std::fs::remove_dir_all(&vendor).unwrap();
+    session.wait_titles("removed app", |t| t.is_empty());
+    std::fs::create_dir_all(&vendor).unwrap();
+    install("Reinstalled");
+    session.wait_titles("recreated directory", |t| t == ["Zqxwatch Reinstalled"]);
+
+    // Remove it while the same query is cached and hidden.
+    session.rn(&["open", "apps", "Zqxwatch"]);
+    session.wait_titles("apps before hiding", |t| t == ["Zqxwatch Reinstalled"]);
+    session.rn(&["press", "Escape"]);
+    std::fs::remove_file(&entry).unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    session.rn(&["open", "apps", "Zqxwatch"]);
+    session.wait_titles("removed while hidden", |t| t.is_empty());
+}
+
+#[test]
+fn reload_rechecks_try_exec_and_updates_quick_actions() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let program = session.path("home/tool");
+    std::fs::write(
+        apps.join("zqx-tool.desktop"),
+        format!(
+            "[Desktop Entry]\nType=Application\nName=Zqx Tool\nTryExec={}\nExec=true\n",
+            program.display()
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(session.path("config/rn")).unwrap();
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        "[[quick.toolbox]]\napp = \"zqx-tool\"\nkey = \"x\"\n",
+    )
+    .unwrap();
+    session.rn(&["quick", "toolbox"]);
+    session.wait_titles("missing program", |t| t == ["zqx-tool"]);
+    // The executable lives outside the watched application directories.
+    std::os::unix::fs::symlink("/bin/true", &program).unwrap();
+    session.rn(&["reload"]);
+    session.wait_titles("available action", |t| t == ["Zqx Tool"]);
+    assert_eq!(session.rows()[0][2], "*x");
+    std::fs::remove_file(program).unwrap();
+    session.rn(&["reload"]);
+    session.wait_titles("unavailable again", |t| t == ["zqx-tool"]);
+    assert_eq!(session.rows()[0][2], "*");
+}
+
+#[test]
+fn app_rescan_keeps_the_selected_desktop_id() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let install = |id: &str, name: &str| {
+        std::fs::write(apps.join(format!("{id}.desktop")), format!(
+            "[Desktop Entry]\nType=Application\nName=Zqxpick {name}\nExec=sh -c \"echo {id} > picked\"\n"
+        )).unwrap();
+    };
+    install("first", "B");
+    install("chosen", "C");
+    session.rn(&["open", "root", "Zqxpick"]);
+    session.wait_titles("before install", |t| t == ["Zqxpick B", "Zqxpick C"]);
+    session.rn(&["press", "Down"]);
+    install("new", "A");
+    install("chosen", "D");
+    session.wait_titles("after install", |t| {
+        t == ["Zqxpick A", "Zqxpick B", "Zqxpick D"]
+    });
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "picked").trim(), "chosen");
+}
+
+#[test]
 fn query_root_places_files_before_apps_that_only_match_keywords() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;

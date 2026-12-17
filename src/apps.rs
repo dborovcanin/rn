@@ -8,6 +8,7 @@ use std::process::{Command, Stdio};
 /// The terminal a `Terminal=true` entry runs in.
 const TERMINAL: &[&str] = &["foot", "-e"];
 
+#[derive(PartialEq, Eq)]
 pub struct App {
     pub name: String,
     /// GenericName, else Comment: the row's subtitle.
@@ -39,6 +40,11 @@ const OWN_ENTRY: &str = "rn.desktop";
 /// Every entry to show, from the data directories in priority order; an
 /// entry id found again in a later directory is the same app and skipped.
 pub fn load() -> Vec<App> {
+    scan().0
+}
+
+/// Applications and the directories to monitor, including missing XDG roots.
+pub fn scan() -> (Vec<App>, Vec<PathBuf>) {
     let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -47,13 +53,14 @@ pub fn load() -> Vec<App> {
     load_from(data_dirs(), &desktops)
 }
 
-fn load_from(dirs: Vec<PathBuf>, desktops: &[String]) -> Vec<App> {
+fn load_from(dirs: Vec<PathBuf>, desktops: &[String]) -> (Vec<App>, Vec<PathBuf>) {
+    let mut directories = Vec::new();
     let mut seen = HashSet::new();
     let mut apps = Vec::new();
     for dir in dirs {
         let root = dir.join("applications");
         let mut files = Vec::new();
-        collect(&root, &mut files);
+        collect(&root, &mut files, &mut directories);
         for file in files {
             let Ok(relative) = file.strip_prefix(&root) else {
                 continue;
@@ -73,7 +80,7 @@ fn load_from(dirs: Vec<PathBuf>, desktops: &[String]) -> Vec<App> {
         }
     }
     apps.sort_by_cached_key(|a| a.name.to_lowercase());
-    apps
+    (apps, directories)
 }
 
 fn data_dirs() -> Vec<PathBuf> {
@@ -89,7 +96,8 @@ fn data_dirs() -> Vec<PathBuf> {
         .collect()
 }
 
-fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+fn collect(dir: &Path, files: &mut Vec<PathBuf>, directories: &mut Vec<PathBuf>) {
+    directories.push(dir.to_owned());
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -97,7 +105,7 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
     entries.sort();
     for path in entries {
         if path.is_dir() {
-            collect(&path, files);
+            collect(&path, files, directories);
         } else if path.extension().is_some_and(|e| e == "desktop") {
             files.push(path);
         }
@@ -410,7 +418,7 @@ mod tests {
             let entry = format!("[Desktop Entry]\nName={}\nExec=a\n", folder.display());
             std::fs::write(folder.join("demo.desktop"), entry).unwrap();
         }
-        let apps = load_from(vec![dir.clone()], &[]);
+        let (apps, _) = load_from(vec![dir.clone()], &[]);
         std::fs::remove_dir_all(&dir).unwrap();
         let mut ids: Vec<_> = apps.iter().map(App::id).collect();
         ids.sort();
