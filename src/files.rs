@@ -421,7 +421,7 @@ fn search_chunk(
         limit,
         prefix,
     } = chunk;
-    let multiple_words = query.split_whitespace().nth(1).is_some();
+    let words: Vec<&[u8]> = query.split_whitespace().map(str::as_bytes).collect();
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
     let mut indices = Vec::new();
@@ -469,10 +469,10 @@ fn search_chunk(
         }
         // In "projects rn", the parent can supply "projects" while "rn" is
         // the whole name. Such names count even when there are already
-        // enough that match the full query.
-        let close = || std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
-        let whole = multiple_words && close() == 3;
-        if !whole && name_hits.load(Ordering::Relaxed) >= limit {
+        // enough that match the full query. Until then every line gets
+        // here, and the prefilter below drops most of them for less.
+        let is_word = || words.len() > 1 && words.iter().any(|w| name.eq_ignore_ascii_case(w));
+        if name_hits.load(Ordering::Relaxed) >= limit && !is_word() {
             continue;
         }
         let rest = line.strip_prefix(prefix).unwrap_or(line);
@@ -482,12 +482,13 @@ fn search_chunk(
         if let Ok(text) = std::str::from_utf8(rest)
             && let Some(score) = score(text)
         {
-            let (heap, tier) = if whole {
+            let (heap, tier) = if is_word() {
                 (&mut qualified, NAME)
             } else {
                 (&mut heap, PATH)
             };
-            let weight = (weighted(score, close(), trimmed) * 1024.0) as u32;
+            let close = std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
+            let weight = (weighted(score, close, trimmed) * 1024.0) as u32;
             keep(heap, (tier, weight, Reverse(len), at, len, score));
         }
     }
