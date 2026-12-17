@@ -344,7 +344,7 @@ for that view.
 #!/usr/bin/env bash
 # @title    Search text
 # @subtitle rg in a directory
-# @icon     system-search
+# @icon     text-x-generic
 # @mode     live
 # @prefix   t
 # @arg      dir "Directory" ~

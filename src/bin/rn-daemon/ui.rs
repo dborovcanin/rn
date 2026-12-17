@@ -2382,6 +2382,7 @@ impl Launcher {
             Kind::Weather if self.weather.borrow().enabled => RootItem::Weather,
             Kind::Calendar => RootItem::Calendar,
             Kind::Emoji => RootItem::Emoji,
+            Kind::Files => RootItem::Files,
             _ => return,
         };
         self.frecency
@@ -2932,7 +2933,7 @@ impl Launcher {
             .chain(menus.map(RootItem::Menu))
             .chain(scripts.map(RootItem::Script))
             .chain(weather)
-            .chain([RootItem::Calendar, RootItem::Emoji])
+            .chain([RootItem::Files, RootItem::Calendar, RootItem::Emoji])
     }
 
     /// Root's items: those whose name matches first, then those matched only
@@ -4209,6 +4210,8 @@ enum RootItem<'a> {
     Weather,
     Calendar,
     Emoji,
+    /// The files view, for files without apps and the rest around them.
+    Files,
 }
 
 impl RootItem<'_> {
@@ -4220,6 +4223,7 @@ impl RootItem<'_> {
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
             Self::Emoji => Cow::Borrowed("view:emoji"),
+            Self::Files => Cow::Borrowed("view:files"),
         }
     }
 
@@ -4259,6 +4263,14 @@ impl RootItem<'_> {
                 action: Action::OpenView(views::index("emoji").expect("emoji view")),
                 card: None,
             }),
+            Self::Files => Some(Row {
+                title: "Search Files".into(),
+                subtitle: "Files and folders only".into(),
+                icon: Icon::Name("system-search".into()),
+                accessory: "f:".into(),
+                action: Action::OpenView(views::index("files").expect("files view")),
+                card: None,
+            }),
         }
     }
 }
@@ -4272,6 +4284,7 @@ impl rank::Item for RootItem<'_> {
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
             Self::Emoji => "Emoji",
+            Self::Files => "Search Files",
         }
     }
 
@@ -4283,6 +4296,7 @@ impl rank::Item for RootItem<'_> {
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
             Self::Emoji => "emoticon smiley symbol picker",
+            Self::Files => "find folders documents",
         }
     }
 }
