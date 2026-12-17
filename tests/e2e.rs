@@ -102,6 +102,27 @@ fn files_view_finds_indexed_files_newest_edit_first() {
 }
 
 #[test]
+fn empty_files_lists_recent_picks_after_clearing_a_query() {
+    let Some(session) = session_with_files(&["work/report.md", "other.txt"]) else {
+        return;
+    };
+    let mut uses = rn::frecency::Frecency::open(&session.path("data/rn"));
+    let now = rn::clipboard::now();
+    for (name, age) in [("work", 20), ("work", 10), ("work/report.md", 1)] {
+        let path = session.path("home").join(name);
+        uses.record(&format!("file:{}", path.display()), now - age);
+    }
+    drop(uses);
+    session.rn(&["open", "files", ""]);
+    session.wait_titles("recent picks", |t| t == ["report.md", "work"]);
+    wait_for_index(&session);
+    session.rn(&["type", "other"]);
+    session.wait_titles("typed query", |t| t == ["other.txt"]);
+    session.rn(&["type", ""]);
+    session.wait_titles("recent picks again", |t| t == ["report.md", "work"]);
+}
+
+#[test]
 fn files_picked_often_rank_first() {
     let Some(session) = session_with_files(&["new/report.md", "old/report.md"]) else {
         return;
@@ -765,6 +786,8 @@ fn window_dimensions_apply_to_full_and_compact_views() {
     session.rn(&["type", ""]);
     wait_size(&|w, h| w == 760 && h < 150);
 
+    session.rn(&["open", "files", ""]);
+    wait_size(&|w, h| (w, h) == (760, 440));
     session.rn(&["open", "clipboard", ""]);
     wait_size(&|w, h| (w, h) == (760, 440));
     std::fs::write(&config, "[window]\nwidth = 800\nheight = 480\n").unwrap();

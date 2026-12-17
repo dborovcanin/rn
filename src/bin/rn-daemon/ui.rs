@@ -2736,8 +2736,9 @@ impl Launcher {
                 self.rows.set(self.emoji_rows(&text), false);
             }
             Kind::Files if text.trim().is_empty() => {
-                self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
+                self.request_recent_files(generation);
+                searching = true;
             }
             // The rows of the last query stay until this one's arrive.
             Kind::Files => {
@@ -3008,6 +3009,36 @@ impl Launcher {
             now,
             limit,
         );
+        self.show_files(ranked, more, &found.query);
+    }
+
+    fn request_recent_files(&self, generation: u64) {
+        self.files.cancel(generation);
+        let paths: Vec<_> = self
+            .frecency
+            .borrow()
+            .keys_with("file:")
+            .map(|(key, used)| (used.last, key[5..].to_owned()))
+            .collect();
+        let limit = self.files_shown.get();
+        self.in_background(
+            move || files::recent(paths, limit + 1),
+            move |this, mut recent| {
+                if generation != this.generation.get() {
+                    return;
+                }
+                this.loader.set_loading(false);
+                this.settled.set(true);
+                let more = recent.len() > limit;
+                recent.truncate(limit);
+                this.show_files(recent, more, "");
+            },
+        );
+    }
+
+    fn show_files(&self, ranked: Vec<files::Candidate>, more: bool, query: &str) {
+        let kind = self.kind();
+        let now = clipboard::now();
         let mut files: Vec<Row> = ranked
             .into_iter()
             .map(|c| {
@@ -3023,6 +3054,12 @@ impl Launcher {
                     accessory: match kind {
                         Kind::Root if c.hit.is_dir => "Folder".into(),
                         Kind::Root => "File".into(),
+                        Kind::Files if query.is_empty() => self
+                            .frecency
+                            .borrow()
+                            .get(&format!("file:{path}"))
+                            .map(|used| clipboard::age_short(now - used.last))
+                            .unwrap_or_default(),
                         _ => c
                             .modified
                             .map(|t| clipboard::age_short(now - t))
@@ -3037,7 +3074,7 @@ impl Launcher {
             })
             .collect();
         if more {
-            files.push(more_files_row(kind, &found.query));
+            files.push(more_files_row(kind, query));
         }
         if kind == Kind::Root {
             let apps = self.root_apps.borrow();
@@ -3071,8 +3108,12 @@ impl Launcher {
         let shown = self.files_shown.get() + FILES_LIMIT;
         self.files_shown.set(shown);
         let generation = self.next_generation();
-        self.files
-            .request(generation, query, shown * CANDIDATES_PER_RESULT);
+        if query.trim().is_empty() {
+            self.request_recent_files(generation);
+        } else {
+            self.files
+                .request(generation, query, shown * CANDIDATES_PER_RESULT);
+        }
         self.loader.set_loading(true);
         self.settled.set(false);
     }

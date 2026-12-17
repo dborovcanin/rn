@@ -30,6 +30,7 @@ Usable day to day:
   `node_modules`, `target`, the names and paths in `[files] exclude` and the
   like, into a flat list of paths; the daemon maps it and searches it on
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
+  With an empty query, Files lists files and folders picked in rn, newest first.
   Ctrl+Return opens a file's folder, Shift+Return a terminal there.
 - **Clipboard history**: text, links, file copies and images, kept in
   SQLite with thumbnails for images. Password-manager copies are skipped.

@@ -67,7 +67,7 @@ pub const VIEWS: &[View] = &[
         name: "files",
         title: "Files",
         prefix: Some("f"),
-        lists_when_empty: false,
+        lists_when_empty: true,
         kind: Kind::Files,
     },
     View {

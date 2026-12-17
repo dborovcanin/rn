@@ -310,6 +310,29 @@ pub fn rank(
     scored.into_iter().map(|(_, _, _, c)| c).collect()
 }
 
+/// Most recently picked paths still present, with a stable order for ties.
+pub fn recent(mut paths: Vec<(i64, String)>, limit: usize) -> Vec<Candidate> {
+    paths.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    paths
+        .into_iter()
+        .filter_map(|(_, path)| {
+            let meta = std::fs::metadata(&path).ok()?;
+            Some(Candidate {
+                hit: Hit {
+                    path,
+                    is_dir: meta.is_dir(),
+                    name_match: false,
+                    closeness: 0,
+                    score: 0,
+                },
+                modified: None,
+                created: None,
+            })
+        })
+        .take(limit)
+        .collect()
+}
+
 /// Include previously opened paths even when the index left them outside
 /// the text-match limit, then apply the same ranking to both sets.
 pub fn rank_with_history(
@@ -758,6 +781,23 @@ mod tests {
         .map(|c| c.hit.path)
         .collect();
         assert_eq!(order, ["/a/report", "/report/x"]);
+    }
+
+    #[test]
+    fn recent_skips_missing_paths_before_limiting_and_keeps_folders() {
+        let here = env!("CARGO_MANIFEST_DIR");
+        let paths = vec![
+            (1, format!("{here}/README.md")),
+            (3, here.into()),
+            (4, format!("{here}/Cargo.toml/missing")),
+            (2, format!("{here}/Cargo.toml")),
+        ];
+        let rows = recent(paths, 2);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].hit.path, here);
+        assert!(rows[0].hit.is_dir);
+        assert_eq!(rows[1].hit.path, format!("{here}/Cargo.toml"));
+        assert!(!rows[1].hit.is_dir);
     }
 
     #[test]
