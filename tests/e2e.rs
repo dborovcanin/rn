@@ -338,6 +338,34 @@ fn apps_follow_installs_edits_and_removals_without_restarting() {
 }
 
 #[test]
+fn an_app_rescan_waits_for_the_actions_menu_to_close() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    let install = |id: &str, name: &str| {
+        std::fs::write(
+            apps.join(format!("{id}.desktop")),
+            format!("[Desktop Entry]\nType=Application\nName=Zqxmenu {name}\nExec=true\n"),
+        )
+        .unwrap();
+    };
+    install("b", "B");
+    session.rn(&["open", "apps", "Zqxmenu"]);
+    session.wait_titles("one app", |t| t == ["Zqxmenu B"]);
+    session.rn(&["press", "alt+Return"]);
+    let menu = session.wait_titles("its actions", |t| t[0] == "Open application");
+    install("a", "A");
+    // Past the rescan's 500 ms: the menu is still open.
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(session.wait_titles("still its actions", |_| true), menu);
+    session.rn(&["press", "Escape"]);
+    session.wait_titles("both apps", |t| t == ["Zqxmenu A", "Zqxmenu B"]);
+    assert!(session.rows()[1][2].starts_with('*'), "B stays selected");
+}
+
+#[test]
 fn reload_rechecks_try_exec_and_updates_quick_actions() {
     let Some(session) = Session::try_start() else {
         return;

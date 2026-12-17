@@ -206,9 +206,9 @@ pub struct Launcher {
     run_generation: Cell<u64>,
     /// The limit the newest run's output passed, and whether that stopped it.
     output_cut: RefCell<Option<(String, bool)>>,
-    /// The index was rebuilt while the action menu was open; the list is
-    /// searched again once it closes.
-    index_waiting: Cell<bool>,
+    /// The index was rebuilt or the apps changed while the action menu was
+    /// open; the list is searched again once it closes.
+    refresh_waiting: Cell<bool>,
     /// What a list or live script printed.
     script_rows: RefCell<Vec<ScriptRow>>,
     /// The next line of a live run replaces the rows of the last one, so
@@ -439,7 +439,7 @@ impl Launcher {
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: RefCell::default(),
-            index_waiting: Cell::new(false),
+            refresh_waiting: Cell::new(false),
             script_rows: RefCell::default(),
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
@@ -641,10 +641,14 @@ impl Launcher {
             this.apps.replace(apps);
             this.update_menu_summaries();
             if matches!(this.kind(), Kind::Root | Kind::Apps | Kind::Quick) {
-                if this.window.is_visible() {
-                    this.refresh_inner(true);
-                } else {
+                if !this.window.is_visible() {
                     this.settled.set(false);
+                } else if this.actions_open() {
+                    // Not closed under the user: listed again when it is.
+                    this.refresh_waiting.set(true);
+                    this.settled.set(false);
+                } else {
+                    this.refresh_inner(true);
                 }
             }
         });
@@ -2255,7 +2259,7 @@ impl Launcher {
         };
         if self.window.is_visible() && shows_files {
             if self.actions_open() {
-                self.index_waiting.set(true);
+                self.refresh_waiting.set(true);
             } else {
                 self.refresh_inner(true);
             }
@@ -2643,7 +2647,7 @@ impl Launcher {
 
     fn refresh_inner(&self, keep_selection: bool) {
         self.close_actions();
-        self.index_waiting.set(false);
+        self.refresh_waiting.set(false);
         let generation = self.next_generation();
         self.menu_pending.borrow_mut().take();
         self.menu_searching.set(false);
@@ -3427,8 +3431,8 @@ impl Launcher {
             match key {
                 gdk::Key::Escape => {
                     self.close_actions();
-                    if self.index_waiting.get() {
-                        self.refresh();
+                    if self.refresh_waiting.get() {
+                        self.refresh_inner(true);
                     }
                     self.show_hints();
                 }

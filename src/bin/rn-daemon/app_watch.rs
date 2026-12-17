@@ -19,6 +19,9 @@ pub struct AppWatch {
 impl AppWatch {
     pub fn update(&self, dirs: Vec<PathBuf>, launcher: &Weak<Launcher>) {
         let mut old = self.monitors.take();
+        // The first watches follow the daemon's own scan by moments: no
+        // second scan for them.
+        let first = old.is_empty();
         let mut next = HashMap::new();
         let mut added = false;
         for dir in dirs {
@@ -63,7 +66,7 @@ impl AppWatch {
         }
         self.monitors.replace(next);
         // Close the gap between reading a new directory and watching it.
-        if added {
+        if added && !first {
             self.schedule(launcher);
         }
     }
