@@ -191,6 +191,7 @@ impl FileIndex {
                             bytes,
                             start,
                             end,
+                            query,
                             pattern,
                             needles,
                             limit,
@@ -213,7 +214,7 @@ impl FileIndex {
         all.truncate(limit);
         Some(
             all.into_iter()
-                .map(|(tier, score, _, start, len)| {
+                .map(|(tier, _, _, start, len, score)| {
                     let line = &bytes[start..start + len as usize];
                     let is_dir = line.ends_with(b"/");
                     let line = if is_dir {
@@ -268,11 +269,19 @@ pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
 /// score barely tells `~/job/atom` from deep in a project's tree.
 const DEEPER: f64 = 0.85;
 
+/// A match `score` weighted up for a name the query matches closely
+/// (`closeness`) and down for each folder level of `path` (`DEEPER`). The
+/// index picks its candidates by it too, so that a close match is not
+/// dropped for a long path before it is ranked.
+fn weighted(score: u32, closeness: u8, path: &[u8]) -> f64 {
+    let close = [1.0, 1.15, 1.3, 1.5][closeness.min(3) as usize];
+    let depth = memchr_iter(b'/', path).count() as i32;
+    score as f64 * close * DEEPER.powi(depth)
+}
+
 /// The best `limit` of `candidates`: name matches first, then by match
 /// score times `1 + boost`, the boost from use (`uses` gives a path's use
-/// signals) and from the times, weighted up for a name the query matches
-/// closely (`closeness`) and down for each folder level (`DEEPER`).
-/// Duplicate paths count once.
+/// signals) and from the times, and `weighted`. Duplicate paths count once.
 pub fn rank(
     mut candidates: Vec<Candidate>,
     uses: impl Fn(&str) -> crate::rank::Signals,
@@ -291,9 +300,8 @@ pub fn rank(
             };
             let boost = crate::rank::boost(&signals, crate::rank::Weights::FILES, now);
             let len = c.hit.path.len();
-            let close = [1.0, 1.15, 1.3, 1.5][c.hit.closeness.min(3) as usize];
-            let depth = c.hit.path.matches('/').count() as i32;
-            let score = c.hit.score as f64 * (1.0 + boost) * close * DEEPER.powi(depth);
+            let weight = weighted(c.hit.score, c.hit.closeness, c.hit.path.as_bytes());
+            let score = weight * (1.0 + boost);
             (c.hit.name_match, score, len, c)
         })
         .collect();
@@ -335,9 +343,10 @@ pub fn match_paths<'a>(query: &str, paths: impl Iterator<Item = &'a str>) -> Vec
         .unwrap_or_default()
 }
 
-/// Tier (the name matches, or only the directories), score, then shorter
-/// first (as `Reverse` length), then position: the order of results.
-type Entry = (u8, u32, Reverse<u32>, usize, u32);
+/// Tier (the name matches, or only the directories), `weighted` score (in
+/// 1/1024ths), then shorter first (as `Reverse` length), then position:
+/// the order of results. Last, the line's length and its match score.
+type Entry = (u8, u32, Reverse<u32>, usize, u32, u32);
 const NAME: u8 = 1;
 const PATH: u8 = 0;
 /// The best entries so far, the worst on top so it can be dropped.
@@ -348,6 +357,7 @@ struct Chunk<'a> {
     bytes: &'a [u8],
     start: usize,
     end: usize,
+    query: &'a str,
     pattern: &'a Pattern,
     needles: &'a [Vec<u8>],
     limit: usize,
@@ -366,6 +376,7 @@ fn search_chunk(
         bytes,
         start,
         end,
+        query,
         pattern,
         needles,
         limit,
@@ -410,7 +421,9 @@ fn search_chunk(
             && let Some(score) = score(text)
         {
             name_hits.fetch_add(1, Ordering::Relaxed);
-            keep(&mut heap, (NAME, score, Reverse(len), at, len));
+            let weight = weighted(score, closeness(text, query), trimmed);
+            let weight = (weight * 1024.0) as u32;
+            keep(&mut heap, (NAME, weight, Reverse(len), at, len, score));
             continue;
         }
         // Only the directories match. Nothing in this tier can outrank the
@@ -424,7 +437,9 @@ fn search_chunk(
         if let Ok(text) = std::str::from_utf8(rest)
             && let Some(score) = score(text)
         {
-            keep(&mut heap, (PATH, score, Reverse(len), at, len));
+            let close = std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
+            let weight = (weighted(score, close, trimmed) * 1024.0) as u32;
+            keep(&mut heap, (PATH, weight, Reverse(len), at, len, score));
         }
     }
     Some(heap)
@@ -601,6 +616,16 @@ mod tests {
             found(&index, "slate project"),
             ["/home/u/Projects/slate", "/home/u/Projects/slate/slate.pen"]
         );
+    }
+
+    #[test]
+    fn a_close_shallow_match_is_not_cut_for_its_long_path() {
+        let mut paths: Vec<String> = (0..50).map(|i| format!("/a/b/c/d/atomic{i}")).collect();
+        paths.push("/home/someone-with-a-long-name/atom/".into());
+        let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let index = index(&paths);
+        let hits = index.search("atom", 5, &never).unwrap();
+        assert_eq!(hits[0].path, "/home/someone-with-a-long-name/atom");
     }
 
     #[test]
