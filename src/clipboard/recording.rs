@@ -9,7 +9,7 @@ use std::time::Duration;
 
 const SESSION: &str = "RN_CLIP_SESSION";
 /// A resumed watcher reports the clipboard as it starts, within this.
-const SKIP_FRESH: Duration = Duration::from_secs(5);
+pub(super) const SKIP_FRESH: Duration = Duration::from_secs(5);
 
 pub struct Recording {
     state: PathBuf,
@@ -34,7 +34,19 @@ impl Recording {
     }
 
     pub fn configure(command: &mut std::process::Command) -> io::Result<()> {
+        let data = crate::dirs::data();
+        if data.join("clipboard.db").try_exists()? {
+            let store = Store::open(&data).map_err(io::Error::other)?;
+            Self::watch_started(&store, super::now()).map_err(io::Error::other)?;
+        }
         command.env(SESSION, Self::read(crate::dirs::state())?.generation);
+        Ok(())
+    }
+
+    fn watch_started(store: &Store, now: i64) -> rusqlite::Result<()> {
+        store
+            .conn
+            .execute("UPDATE deleted_clipboard SET started = ?1", [now])?;
         Ok(())
     }
 
@@ -120,6 +132,34 @@ impl Recording {
 mod tests {
     use super::*;
     use crate::clipboard::tests::{NO_LIMITS, store};
+
+    #[test]
+    fn deleted_copy_survives_restarts_until_copied_again() {
+        let (mut db, dir) = store("deleted-replay");
+        let session = Recording::read(dir.join("state")).unwrap();
+        let copy = |db: &mut Store, bytes: &[u8], now| {
+            db.insert_if_current("text/plain", bytes, now, NO_LIMITS, Some(&session))
+                .unwrap()
+        };
+        let old = copy(&mut db, b"old", 1).unwrap();
+        let id = copy(&mut db, b"current", 2).unwrap();
+        db.delete(id).unwrap();
+        db.delete(old).unwrap();
+        for now in [10, 20] {
+            db = Store::open(&dir).unwrap();
+            Recording::watch_started(&db, now).unwrap();
+            assert_eq!(copy(&mut db, b"current", now), None);
+            assert!(db.list().unwrap().is_empty());
+        }
+        let fresh = copy(&mut db, b"current", 21).unwrap();
+        db.delete(fresh).unwrap();
+        Recording::watch_started(&db, 30).unwrap();
+        let other = copy(&mut db, b"other", 30).unwrap();
+        db.delete(other).unwrap();
+        Recording::watch_started(&db, 40).unwrap();
+        assert!(copy(&mut db, b"other", 50).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn stale_callbacks_cannot_write_or_consume_the_resume_report() {

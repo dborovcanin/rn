@@ -169,6 +169,9 @@ impl Store {
             }
             tx.commit()?;
         }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS deleted_clipboard (hash TEXT PRIMARY KEY, started INTEGER)",
+        )?;
         Ok(Self {
             conn,
             dir: dir.to_path_buf(),
@@ -261,6 +264,20 @@ impl Store {
         {
             return Ok(None);
         }
+        // A watcher can report the unchanged system clipboard on every
+        // restart. Consume the startup window but retain the hash until
+        // a real copy replaces it.
+        if recording.is_some()
+            && tx.execute(
+                "UPDATE deleted_clipboard SET started = NULL
+             WHERE hash = ?1 AND ?2 - started BETWEEN 0 AND ?3",
+                params![hash, now, recording::SKIP_FRESH.as_secs() as i64],
+            )? != 0
+        {
+            tx.commit()?;
+            return Ok(None);
+        }
+        tx.execute("DELETE FROM deleted_clipboard", [])?;
         let order: i64 = tx.query_row(
             "UPDATE clipboard_sequence SET last_copy = last_copy + 1 RETURNING last_copy",
             [],
@@ -406,6 +423,13 @@ impl Store {
 
     pub fn delete(&self, id: i64) -> rusqlite::Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        // Only the most recent copy can still be on the clipboard.
+        tx.execute(
+            "INSERT OR REPLACE INTO deleted_clipboard (hash)
+             SELECT hash FROM entries WHERE id = ?1
+             AND copy_order = (SELECT last_copy FROM clipboard_sequence)",
+            [id],
+        )?;
         let hash: Option<String> = tx
             .query_row(
                 "DELETE FROM entries WHERE id = ?1 RETURNING hash",
