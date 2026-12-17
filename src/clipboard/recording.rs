@@ -8,12 +8,15 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const SESSION: &str = "RN_CLIP_SESSION";
+/// When the watcher was started, in Unix nanoseconds: it names the watcher.
+const WATCH: &str = "RN_CLIP_WATCH";
 /// A resumed watcher reports the clipboard as it starts, within this.
-pub(super) const SKIP_FRESH: Duration = Duration::from_secs(5);
+const SKIP_FRESH: Duration = Duration::from_secs(5);
 
 pub struct Recording {
     state: PathBuf,
     generation: String,
+    watch: Option<i64>,
 }
 
 impl Recording {
@@ -30,24 +33,54 @@ impl Recording {
             Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
             Err(error) => return Err(error),
         };
-        Ok(Self { state, generation })
+        Ok(Self {
+            state,
+            generation,
+            watch: None,
+        })
     }
 
     pub fn configure(command: &mut std::process::Command) -> io::Result<()> {
-        let data = crate::dirs::data();
-        if data.join("clipboard.db").try_exists()? {
-            let store = Store::open(&data).map_err(io::Error::other)?;
-            Self::watch_started(&store, super::now()).map_err(io::Error::other)?;
-        }
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as i64);
         command.env(SESSION, Self::read(crate::dirs::state())?.generation);
+        command.env(WATCH, started.to_string());
         Ok(())
     }
 
-    fn watch_started(store: &Store, now: i64) -> rusqlite::Result<()> {
-        store
+    pub(super) fn fresh(&self, now: i64) -> bool {
+        self.watch.is_some_and(|watch| {
+            (0..=SKIP_FRESH.as_secs() as i64).contains(&(now - watch / 1_000_000_000))
+        })
+    }
+
+    // A deletion must never reset the watcher. Only its first report can
+    // replay the clipboard, and an empty clipboard may produce no report.
+    pub(super) fn initial_report(&self, tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<bool> {
+        let Some(watch) = self.watch else {
+            return Ok(false);
+        };
+        let changed = tx.execute(
+            "INSERT INTO clipboard_watcher (id, started) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET started = excluded.started
+             WHERE started != excluded.started",
+            [watch],
+        )?;
+        Ok(changed != 0)
+    }
+
+    pub(super) fn ignored_report(&self, store: &mut Store) -> rusqlite::Result<()> {
+        let tx = store
             .conn
-            .execute("UPDATE deleted_clipboard SET started = ?1", [now])?;
-        Ok(())
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if self
+            .current()
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?
+        {
+            self.initial_report(&tx)?;
+        }
+        tx.commit()
     }
 
     pub fn set_paused(paused: bool) -> Result<(), String> {
@@ -93,6 +126,7 @@ impl Recording {
         let session = Self {
             state: crate::dirs::state(),
             generation: std::env::var(SESSION).unwrap_or_default(),
+            watch: std::env::var(WATCH).ok().and_then(|v| v.parse().ok()),
         };
         if !session.current()? {
             return Ok(None);
@@ -108,9 +142,10 @@ impl Recording {
 
     // Only the resumed watcher can consume its initial clipboard report.
     // The marker names that watcher's generation and expires quickly, so a
-    // report that never came cannot drop a later copy.
+    // report that never came cannot drop a later copy. A skipped report also
+    // counts as this watcher's replay of a deleted copy.
     fn skip_initial(&self, store: &mut Store) -> io::Result<bool> {
-        let _tx = store
+        let tx = store
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(io::Error::other)?;
@@ -124,40 +159,143 @@ impl Recording {
             Err(error) => return Err(error),
         };
         fs::remove_file(&path)?;
-        Ok(owner == self.generation && age.is_ok_and(|age| age < SKIP_FRESH))
+        let skip = owner == self.generation && age.is_ok_and(|age| age < SKIP_FRESH);
+        if skip {
+            self.initial_report(&tx).map_err(io::Error::other)?;
+            tx.commit().map_err(io::Error::other)?;
+        }
+        Ok(skip)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clipboard::hash;
     use crate::clipboard::tests::{NO_LIMITS, store};
+
+    fn watcher(state: &Path, started: i64) -> Recording {
+        Recording {
+            watch: Some(started * 1_000_000_000),
+            ..Recording::read(state.to_path_buf()).unwrap()
+        }
+    }
+
+    #[test]
+    fn replay_window_includes_the_fifth_whole_second() {
+        let session = Recording {
+            state: PathBuf::new(),
+            generation: String::new(),
+            watch: Some(10_900_000_000),
+        };
+        assert!(session.fresh(15));
+        assert!(!session.fresh(16));
+    }
+
+    fn deleted(db: &Store) -> Vec<String> {
+        let mut rows = db
+            .conn
+            .prepare("SELECT hash FROM deleted_clipboard")
+            .unwrap();
+        rows.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn deleting_does_not_rearm_the_same_watcher() {
+        let (mut db, dir) = store("deleted-recopy");
+        let session = watcher(&dir.join("state"), 10);
+        let copy = |db: &mut Store| {
+            db.insert_if_current("text/plain", b"copy", 10, NO_LIMITS, Some(&session))
+                .unwrap()
+        };
+        let id = copy(&mut db).unwrap();
+        db.delete(id).unwrap();
+        assert!(copy(&mut db).is_some());
+        assert!(deleted(&db).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn deleted_copy_survives_restarts_until_copied_again() {
         let (mut db, dir) = store("deleted-replay");
-        let session = Recording::read(dir.join("state")).unwrap();
-        let copy = |db: &mut Store, bytes: &[u8], now| {
-            db.insert_if_current("text/plain", bytes, now, NO_LIMITS, Some(&session))
+        let state = dir.join("state");
+        let copy = |db: &mut Store, session: &Recording, bytes: &[u8], now| {
+            db.insert_if_current("text/plain", bytes, now, NO_LIMITS, Some(session))
                 .unwrap()
         };
-        let old = copy(&mut db, b"old", 1).unwrap();
-        let id = copy(&mut db, b"current", 2).unwrap();
-        db.delete(id).unwrap();
+        let first = watcher(&state, 1);
+        let old = copy(&mut db, &first, b"old", 1).unwrap();
+        let id = copy(&mut db, &first, b"current", 2).unwrap();
         db.delete(old).unwrap();
-        for now in [10, 20] {
+        assert!(
+            deleted(&db).is_empty(),
+            "an older copy is not on the clipboard"
+        );
+        db.delete(id).unwrap();
+        assert_eq!(deleted(&db), [hash("text/plain", b"current")]);
+        for started in [10, 20] {
             db = Store::open(&dir).unwrap();
-            Recording::watch_started(&db, now).unwrap();
-            assert_eq!(copy(&mut db, b"current", now), None);
+            let session = watcher(&state, started);
+            assert_eq!(copy(&mut db, &session, b"current", started + 1), None);
             assert!(db.list().unwrap().is_empty());
         }
-        let fresh = copy(&mut db, b"current", 21).unwrap();
+        // The same watcher reports a real copy of the same content.
+        let fresh = copy(&mut db, &watcher(&state, 20), b"current", 22).unwrap();
+        assert!(deleted(&db).is_empty());
         db.delete(fresh).unwrap();
-        Recording::watch_started(&db, 30).unwrap();
-        let other = copy(&mut db, b"other", 30).unwrap();
+        let other = copy(&mut db, &watcher(&state, 30), b"other", 30).unwrap();
+        assert!(
+            deleted(&db).is_empty(),
+            "a new copy replaces the deleted one"
+        );
         db.delete(other).unwrap();
-        Recording::watch_started(&db, 40).unwrap();
-        assert!(copy(&mut db, b"other", 50).is_some());
+        let late = SKIP_FRESH.as_secs() as i64 + 1;
+        assert!(copy(&mut db, &watcher(&state, 40), b"other", 40 + late).is_some());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_ignored_first_report_allows_a_real_copy() {
+        let (mut db, dir) = store("deleted-ignored");
+        let id = db
+            .insert("text/plain", b"copy", 1, NO_LIMITS)
+            .unwrap()
+            .unwrap();
+        db.delete(id).unwrap();
+        let session = watcher(&dir.join("state"), 10);
+        session.ignored_report(&mut db).unwrap();
+        assert!(
+            db.insert_if_current("text/plain", b"copy", 11, NO_LIMITS, Some(&session))
+                .unwrap()
+                .is_some()
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_skipped_resume_report_is_the_replay_of_a_deleted_copy() {
+        let (mut db, dir) = store("deleted-resume");
+        let state = dir.join("state");
+        let first = watcher(&state, 1);
+        let id = db
+            .insert_if_current("text/plain", b"copy", 1, NO_LIMITS, Some(&first))
+            .unwrap()
+            .unwrap();
+        db.delete(id).unwrap();
+        Recording::transition(&mut db, &state, true).unwrap();
+        Recording::transition(&mut db, &state, false).unwrap();
+        let resumed = watcher(&state, 10);
+        assert!(resumed.skip_initial(&mut db).unwrap());
+        let again = db
+            .insert_if_current("text/plain", b"copy", 11, NO_LIMITS, Some(&resumed))
+            .unwrap();
+        assert!(
+            again.is_some(),
+            "a real copy after the skipped report is kept"
+        );
         fs::remove_dir_all(dir).unwrap();
     }
 

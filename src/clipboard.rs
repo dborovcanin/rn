@@ -170,7 +170,8 @@ impl Store {
             tx.commit()?;
         }
         conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS deleted_clipboard (hash TEXT PRIMARY KEY, started INTEGER)",
+            "CREATE TABLE IF NOT EXISTS deleted_clipboard (hash TEXT PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS clipboard_watcher (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)",
         )?;
         Ok(Self {
             conn,
@@ -246,6 +247,11 @@ impl Store {
         recording: Option<&Recording>,
     ) -> rusqlite::Result<Option<i64>> {
         let Some(item) = classify(mime, bytes) else {
+            if let Some(session) = recording
+                && session.fresh(now)
+            {
+                session.ignored_report(self)?;
+            }
             return Ok(None);
         };
         let hash = hash(mime, bytes);
@@ -264,15 +270,14 @@ impl Store {
         {
             return Ok(None);
         }
-        // A watcher can report the unchanged system clipboard on every
-        // restart. Consume the startup window but retain the hash until
-        // a real copy replaces it.
-        if recording.is_some()
-            && tx.execute(
-                "UPDATE deleted_clipboard SET started = NULL
-             WHERE hash = ?1 AND ?2 - started BETWEEN 0 AND ?3",
-                params![hash, now, recording::SKIP_FRESH.as_secs() as i64],
-            )? != 0
+        if let Some(session) = recording
+            && session.fresh(now)
+            && session.initial_report(&tx)?
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deleted_clipboard WHERE hash = ?1)",
+                [&hash],
+                |row| row.get::<_, bool>(0),
+            )?
         {
             tx.commit()?;
             return Ok(None);
@@ -801,8 +806,18 @@ pub fn store_from_wl_paste() -> Result<bool, String> {
     let Some(recording) = Recording::callback().map_err(|e| e.to_string())? else {
         return Ok(false);
     };
+    let ignored = || {
+        if !recording.fresh(now()) {
+            return Ok(false);
+        }
+        let mut store = Store::open(&crate::dirs::data()).map_err(|e| e.to_string())?;
+        recording
+            .ignored_report(&mut store)
+            .map_err(|e| e.to_string())?;
+        Ok(false)
+    };
     match std::env::var("CLIPBOARD_STATE").as_deref() {
-        Ok("sensitive") | Ok("nil") | Ok("clear") => return Ok(false),
+        Ok("sensitive") | Ok("nil") | Ok("clear") => return ignored(),
         _ => {}
     }
     let types = wl_paste(&["--list-types"])?;
@@ -811,7 +826,7 @@ pub fn store_from_wl_paste() -> Result<bool, String> {
         .map(str::to_string)
         .collect();
     let Some(mime) = choose_mime(&types) else {
-        return Ok(false);
+        return ignored();
     };
     let bytes = wl_paste(&["--no-newline", "--type", mime])?;
     let config = crate::config::load();
