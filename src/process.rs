@@ -7,8 +7,8 @@ use crate::scripts::Script;
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -281,16 +281,18 @@ fn run_to_end(
     // Read on its own thread, so a script writing much cannot block on a
     // full pipe; only the last bytes are kept.
     let mut stderr = child.stderr.take().expect("piped");
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let tail = captured.clone();
     let reader = std::thread::spawn(move || {
-        let mut kept = Vec::new();
         let mut buf = [0u8; 4096];
         while let Ok(n @ 1..) = stderr.read(&mut buf) {
+            let mut kept = tail.lock().unwrap();
             kept.extend_from_slice(&buf[..n]);
-            if kept.len() > 2 * STDERR_KEEP {
-                kept.drain(..kept.len() - STDERR_KEEP);
+            let len = kept.len();
+            if len > 2 * STDERR_KEEP {
+                kept.drain(..len - STDERR_KEEP);
             }
         }
-        kept
     });
     let deadline = timeout.map(|t| Instant::now() + t);
     let status = std::thread::scope(|scope| {
@@ -332,17 +334,13 @@ fn run_to_end(
     if status.success() {
         return Outcome::Done;
     }
-    // A child it left running may hold stderr open: then it is not waited
-    // for, and the reader ends with that child.
+    // A child can keep stderr open. Snapshot the tail after the deadline
+    // even if the reader is still waiting for EOF.
     let waited = Instant::now();
     while !reader.is_finished() && waited.elapsed() < DRAIN_WAIT {
         std::thread::sleep(Duration::from_millis(5));
     }
-    let kept = if reader.is_finished() {
-        reader.join().unwrap_or_default()
-    } else {
-        Vec::new()
-    };
+    let kept = captured.lock().unwrap();
     Outcome::Failed {
         code: status.code(),
         stderr: last_lines(&String::from_utf8_lossy(&kept), STDERR_LINES),
@@ -491,6 +489,24 @@ mod tests {
                 code: Some(3),
                 stderr: "line 3\nline 4\nline 5\nline 6\nline 7".into()
             }
+        );
+    }
+
+    #[test]
+    fn a_failure_keeps_stderr_while_a_child_holds_the_pipe() {
+        let (s, dir) = script(
+            "held-stderr",
+            "",
+            "sleep 2 >/dev/null & echo failed >&2; exit 3",
+        );
+        let all = events(s, 10, false);
+        done(&dir);
+        assert_eq!(
+            all,
+            [Event::Ended(Outcome::Failed {
+                code: Some(3),
+                stderr: "failed".into(),
+            })]
         );
     }
 

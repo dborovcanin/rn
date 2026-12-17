@@ -13,6 +13,9 @@ killer. Needs rn-daemon running and /proc/pressure/memory.
 
 import mmap
 import os
+import socket
+import stat
+import struct
 import subprocess
 import sys
 import time
@@ -30,7 +33,8 @@ PRESSURE = "/proc/pressure/memory"
 def meminfo():
     with open("/proc/meminfo") as f:
         fields = (line.split() for line in f)
-        return {name.rstrip(":"): int(kb) * 1024 for name, kb, *_ in fields}
+        info = {name.rstrip(":"): int(kb) * 1024 for name, kb, *_ in fields}
+    return info["MemAvailable"], info["SwapFree"]
 
 
 def stall():
@@ -39,9 +43,37 @@ def stall():
     return float(full.split("avg10=")[1].split()[0])
 
 
+def socket_path():
+    # Match rn::dirs::runtime, without creating any directories.
+    runtime = os.getenv("XDG_RUNTIME_DIR", "")
+    if not os.path.isabs(runtime):
+        runtime = os.path.join(os.getenv("TMPDIR", "/tmp"), f"rn-{os.getuid()}")
+        try:
+            info = os.lstat(runtime)
+        except FileNotFoundError:
+            return os.path.join(runtime, "rn.sock")
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            cache = os.getenv("XDG_CACHE_HOME", "")
+            if not os.path.isabs(cache):
+                cache = os.path.join(os.getenv("HOME", "/"), ".cache")
+            runtime = os.path.join(cache, "rn")
+    return os.path.join(runtime, "rn.sock")
+
+
 def daemon():
-    found = subprocess.run(["pgrep", "-x", "rn-daemon"], capture_output=True, text=True)
-    return found.stdout.split()[0] if found.stdout else None
+    # Measure the server that rn toggle will reach, even with other sessions.
+    path = socket_path()
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        try:
+            client.connect(path)
+        except OSError as error:
+            sys.exit(f"cannot reach rn-daemon at {path}: {error}")
+        creds = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("iII"))
+        pid, uid, _ = struct.unpack("iII", creds)
+    if uid != os.getuid() or pid <= 0:
+        sys.exit(f"cannot identify this user's rn-daemon at {path}")
+    return pid
 
 
 def memory(pid):
@@ -61,11 +93,11 @@ def load(seconds, pid):
     start = time.monotonic()
     reported = -5.0
     while (passed := time.monotonic() - start) < seconds:
-        info = meminfo()
-        if info["MemAvailable"] < GIVE_UP_AVAILABLE or stall() > GIVE_UP_STALL:
-            print(f"ending early: available {info['MemAvailable'] // MB} MB, stalled {stall():.0f}%")
+        available, swap_free = meminfo()
+        if available < GIVE_UP_AVAILABLE or stall() > GIVE_UP_STALL:
+            print(f"ending early: available {available // MB} MB, stalled {stall():.0f}%")
             break
-        if info["MemAvailable"] > KEEP_AVAILABLE + STEP:
+        if available > KEEP_AVAILABLE + STEP:
             blocks.append(mmap.mmap(-1, STEP, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS))
             blocks[-1][:: mmap.PAGESIZE] = b"x" * pages
         else:
@@ -76,8 +108,8 @@ def load(seconds, pid):
         if passed - reported >= 5:
             reported = passed
             line = f"{passed:3.0f} s  load {len(blocks) * STEP // MB} MB"
-            line += f"  available {info['MemAvailable'] // MB} MB"
-            line += f"  swap free {info['SwapFree'] // MB} MB"
+            line += f"  available {available // MB} MB"
+            line += f"  swap free {swap_free // MB} MB"
             line += f"  {memory(pid)}"
             print(line, flush=True)
     for block in blocks:
@@ -97,16 +129,28 @@ def time_opens(pid):
         time.sleep(1)
 
 
+def preflight():
+    pid = daemon()
+    # Check the actual readings before changing OOM priority or allocating.
+    try:
+        stall()
+        meminfo()
+        memory(pid)
+        with open(f"/proc/{pid}/comm") as name:
+            if name.read().strip() != "rn-daemon":
+                sys.exit(f"unexpected process on rn socket (PID {pid})")
+        major_faults(pid)
+    except (OSError, KeyError, IndexError, ValueError, StopIteration) as error:
+        sys.exit(f"cannot measure rn-daemon {pid} or system memory pressure: {error}")
+    return pid
+
+
 def main():
     args = sys.argv[1:]
     opens = "--open" in args
     args = [arg for arg in args if arg != "--open"]
     seconds = float(args[0]) if args else 60
-    if not os.path.exists(PRESSURE):
-        sys.exit(f"no {PRESSURE}: the kernel does not report memory stalls")
-    pid = daemon()
-    if not pid:
-        sys.exit("rn-daemon is not running")
+    pid = preflight()
     with open("/proc/self/oom_score_adj", "w") as f:
         f.write("1000")
     if opens:
@@ -133,5 +177,5 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit(130)
-    except (FileNotFoundError, ProcessLookupError):
+    except (FileNotFoundError, ProcessLookupError, KeyError):
         sys.exit("rn-daemon ended or was restarted meanwhile; run this again")
