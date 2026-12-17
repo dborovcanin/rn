@@ -22,7 +22,7 @@ const KILL_AFTER: Duration = Duration::from_millis(500);
 /// Stdout sent from one run at most; `Limit` says what happens past it.
 pub const OUTPUT_MAX: usize = 1 << 20;
 /// How long stdout may stay open after the script ended (a child it left
-/// running holds it) before the run counts as ended anyway.
+/// running holds it) before the run counts as ended anyway; stderr too.
 const DRAIN_WAIT: Duration = Duration::from_millis(200);
 
 /// Why a script runs: `run`, or `select` for a picked row.
@@ -332,9 +332,12 @@ fn run_to_end(
     if status.success() {
         return Outcome::Done;
     }
-    // A child it left running may hold stderr open: what came so far is
-    // enough, and the reader ends with that child.
-    std::thread::sleep(Duration::from_millis(50));
+    // A child it left running may hold stderr open: then it is not waited
+    // for, and the reader ends with that child.
+    let waited = Instant::now();
+    while !reader.is_finished() && waited.elapsed() < DRAIN_WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let kept = if reader.is_finished() {
         reader.join().unwrap_or_default()
     } else {
@@ -491,28 +494,28 @@ mod tests {
         );
     }
 
-    /// Every event of a streamed run of `s`.
-    fn events(s: Script, lines: usize, stop_after: Option<Duration>) -> Vec<Event> {
+    /// Every event of a streamed run of `s`, stopped after its first with
+    /// `stop`.
+    fn events(s: Script, lines: usize, stop: bool) -> Vec<Event> {
         let drain = false;
-        events_within(s, Limit { lines, drain }, stop_after)
+        events_within(s, Limit { lines, drain }, stop)
     }
 
-    fn events_within(s: Script, limit: Limit, stop_after: Option<Duration>) -> Vec<Event> {
+    fn events_within(s: Script, limit: Limit, stop: bool) -> Vec<Event> {
         let (send, receive) = std::sync::mpsc::channel();
         let send = std::sync::Mutex::new(send);
         let running = stream(s, Phase::Run, Input::default(), limit, None, move |e| {
             let _ = send.lock().unwrap().send(e);
         });
-        if let Some(after) = stop_after {
-            std::thread::sleep(after);
-            running.stop();
-        }
         let mut all = Vec::new();
         while let Ok(event) = receive.recv_timeout(Duration::from_secs(5)) {
             let ended = matches!(event, Event::Ended(_));
             all.push(event);
             if ended {
                 break;
+            }
+            if stop {
+                running.stop();
             }
         }
         all
@@ -521,7 +524,7 @@ mod tests {
     #[test]
     fn a_stream_sends_every_line_then_the_end() {
         let (s, dir) = script("lines", "", "printf 'one\\ntwo\\r\\nthree'; exit 2");
-        let all = events(s, 100, None);
+        let all = events(s, 100, false);
         done(&dir);
         assert_eq!(
             all,
@@ -540,7 +543,7 @@ mod tests {
     #[test]
     fn cuts_an_unterminated_line_before_the_writer_closes() {
         let (s, dir) = script("oversize", "", "head -c 1048577 /dev/zero; sleep 10");
-        let all = events(s, 100, None);
+        let all = events(s, 100, false);
         done(&dir);
         assert!(matches!(
             all.as_slice(),
@@ -551,13 +554,13 @@ mod tests {
     #[test]
     fn a_stream_stops_at_its_line_limit_and_on_stop() {
         let (s, dir) = script("yes", "", "yes");
-        let all = events(s.clone(), 3, None);
+        let all = events(s.clone(), 3, false);
         assert_eq!(all.len(), 5, "{all:?}");
         let at = "3 lines".to_string();
         assert_eq!(all[3], Event::Cut { at, stopped: true });
         done(&dir);
         let (s, dir) = script("sleeper", "", "echo up; sleep 30");
-        let all = events(s, 100, Some(Duration::from_millis(200)));
+        let all = events(s, 100, true);
         done(&dir);
         assert_eq!(
             all,
@@ -573,7 +576,7 @@ mod tests {
             ("head -c 3000000 /dev/zero; exit 3", 2, "1 MB"),
         ] {
             let (s, dir) = script("drained", "", body);
-            let all = events_within(s, Limit { lines, drain: true }, None);
+            let all = events_within(s, Limit { lines, drain: true }, false);
             done(&dir);
             let [.., cut, end] = all.as_slice() else {
                 panic!("{all:?}")

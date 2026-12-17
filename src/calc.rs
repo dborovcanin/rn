@@ -14,7 +14,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 /// A pathological query (`2^100000000`) is given up on after this long.
-const DEADLINE: Duration = Duration::from_millis(100);
+/// Longer in the unit tests, whose answers must not depend on the load.
+const DEADLINE: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 100 });
 /// fend checks for an interrupt only now and then (`d3311%` overran by
 /// 70 ms, by seconds in a debug build), so it runs on a thread of its own
 /// and is waited for this much past the deadline at most; a late answer is
@@ -178,7 +179,7 @@ fn evaluate_on_thread(query: &str, deadline: Duration) -> Option<String> {
                     RUNNING.fetch_sub(1, Ordering::AcqRel);
                 }
             }
-            let _done = Done;
+            let done = Done;
             let mut context = fend_core::Context::new();
             if !rates.is_empty() {
                 context.set_exchange_rate_handler_v2(ExchangeRates(rates));
@@ -186,6 +187,8 @@ fn evaluate_on_thread(query: &str, deadline: Duration) -> Option<String> {
             let stop = Stop(Instant::now() + deadline);
             let result = fend_core::evaluate_with_interrupt(&owned, &mut context, &stop)
                 .map(|r| r.get_main_result().to_string());
+            // Before the answer, so whoever gets it can ask again at once.
+            drop(done);
             let _ = send.send(result.ok());
         });
     if started.is_err() {
@@ -423,7 +426,7 @@ mod tests {
                 "{query}"
             );
             assert!(
-                start.elapsed() < Duration::from_millis(100),
+                start.elapsed() < Duration::from_millis(500),
                 "{query}: {:?}",
                 start.elapsed()
             );

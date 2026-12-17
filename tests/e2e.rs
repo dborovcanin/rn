@@ -908,17 +908,7 @@ fn scripts_run_from_a_key_and_show_in_root_and_their_view() {
     );
     // From a key binding: runs, shows nothing.
     assert_eq!(session.rn(&["run", "mark", "by key"]).0, "");
-    let marks = session.path("home").join("marks");
-    for _ in 0..100 {
-        if marks.exists() {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(
-        std::fs::read_to_string(&marks).unwrap(),
-        "by key by key run\n"
-    );
+    assert_eq!(wait_file(&session, "marks"), "by key by key run\n");
     assert!(
         session.rn(&["rows"]).0.is_empty(),
         "the window stays hidden"

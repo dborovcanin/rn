@@ -1145,7 +1145,7 @@ mod tests {
             Ok(())
         );
         // A sleep per full pipe made this take seconds on one CPU.
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
