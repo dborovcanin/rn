@@ -39,6 +39,7 @@ pub enum Icon {
     File {
         path: String,
         is_dir: bool,
+        executable: bool,
     },
     /// Text drawn at icon size: an emoji.
     Glyph(String),
@@ -58,11 +59,15 @@ pub enum Action {
     Launch(String),
     /// Switches to `VIEWS[i]`.
     OpenView(usize),
-    /// Opens a file or directory.
+    /// Opens a file or directory. A `program` (an executable no app
+    /// starts) runs on Shift+Return, where others open a terminal.
     OpenPath {
         path: String,
         is_dir: bool,
+        program: bool,
     },
+    /// Runs the program at this path, detached.
+    RunProgram(String),
     /// Copies clipboard entry `id` back.
     Clip(i64),
     /// Copies this emoji and counts the pick.
@@ -588,6 +593,9 @@ impl RowList {
                 image.set_paintable(Some(&icon));
             }
             Icon::File { is_dir: true, .. } => icons::set(image, &["folder"]),
+            Icon::File {
+                executable: true, ..
+            } => icons::set(image, &["application-x-executable"]),
             Icon::File { path, .. } => {
                 let (content_type, _) = gio::content_type_guess(Some(path.as_str()), None);
                 let icon = gio::content_type_get_icon(&content_type);

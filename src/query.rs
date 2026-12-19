@@ -191,6 +191,8 @@ impl Search<'_> {
             let (dir, name) = c.hit.path.rsplit_once('/').unwrap_or(("", &c.hit.path));
             let icon = if c.hit.is_dir {
                 "folder"
+            } else if c.executable {
+                "application-x-executable"
             } else {
                 "text-x-generic"
             };

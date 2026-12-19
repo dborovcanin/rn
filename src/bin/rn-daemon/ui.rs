@@ -3083,10 +3083,13 @@ impl Launcher {
     fn show_files(&self, ranked: Vec<files::Candidate>, more: bool, query: &str) {
         let kind = self.kind();
         let now = clipboard::now();
+        let apps = self.apps.borrow();
         let mut files: Vec<Row> = ranked
             .into_iter()
             .map(|c| {
                 let path = c.hit.path;
+                let program =
+                    c.executable && !apps.iter().any(|app| app.runs(std::path::Path::new(&path)));
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
                 Row {
                     title: name.to_string(),
@@ -3094,9 +3097,11 @@ impl Launcher {
                     icon: Icon::File {
                         path: path.clone(),
                         is_dir: c.hit.is_dir,
+                        executable: c.executable,
                     },
                     accessory: match kind {
                         Kind::Root if c.hit.is_dir => "Folder".into(),
+                        Kind::Root if program => "Program".into(),
                         Kind::Root => "File".into(),
                         Kind::Files if query.is_empty() => self
                             .frecency
@@ -3112,11 +3117,13 @@ impl Launcher {
                     action: Action::OpenPath {
                         path,
                         is_dir: c.hit.is_dir,
+                        program,
                     },
                     card: None,
                 }
             })
             .collect();
+        drop(apps);
         if more {
             files.push(more_files_row(kind, query));
         }
@@ -3339,8 +3346,15 @@ impl Launcher {
             alt: String::new(),
         };
         match &action {
-            Action::OpenPath { path, is_dir } => {
+            Action::OpenPath {
+                path,
+                is_dir,
+                program,
+            } => {
                 add("Open", action.clone());
+                if *program {
+                    add("Run", Action::RunProgram(path.clone()));
+                }
                 if !is_dir || self.folder_search().is_some() {
                     add(
                         if *is_dir {
@@ -3522,10 +3536,14 @@ impl Launcher {
             self.copy_output();
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
             && shift
-            && let Some(Action::OpenPath { path, .. }) =
+            && let Some(Action::OpenPath { path, program, .. }) =
                 self.rows.selected().and_then(|i| self.rows.action(i))
         {
-            self.open_terminal(&path);
+            if program {
+                self.execute(Action::RunProgram(path), false);
+            } else {
+                self.open_terminal(&path);
+            }
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if self.menu_searching.get() {
                 self.menu_pick_pending.set(true);
@@ -3689,7 +3707,15 @@ impl Launcher {
                 self.set_query("");
                 self.refresh();
             }
-            Action::OpenPath { path, is_dir } => {
+            Action::RunProgram(path) => {
+                if let Err(error) =
+                    apps::spawn_detached(std::slice::from_ref(&path), unset_for_children())
+                {
+                    eprintln!("rn: cannot run {path}: {error}");
+                }
+                self.record_file_pick(&path, now);
+            }
+            Action::OpenPath { path, is_dir, .. } => {
                 if second
                     && is_dir
                     && let Some((script, arg)) = self.folder_search()
@@ -4129,10 +4155,10 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
             ]);
             hints
         }
-        Action::OpenPath { .. } => vec![
+        Action::OpenPath { program, .. } => vec![
             hint("Open", RETURN),
             hint("Open folder", CTRL_RETURN),
-            hint("Terminal", SHIFT_RETURN),
+            hint(if *program { "Run" } else { "Terminal" }, SHIFT_RETURN),
             hint("Copy path", &["Ctrl", "C"]),
         ],
         Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],
@@ -4159,6 +4185,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         Action::Secondary(_)
         | Action::RunOnFile { .. }
         | Action::Terminal(_)
+        | Action::RunProgram(_)
         | Action::Unavailable
         | Action::Nothing => Vec::new(),
     }

@@ -233,6 +233,19 @@ impl App {
         spawn_detached(&argv, unset)
     }
 
+    /// Whether the entry starts the program at `path`: its `Exec` names
+    /// that path, or that file's name to find on `PATH`.
+    pub fn runs(&self, path: &Path) -> bool {
+        split(&self.exec).first().is_some_and(|program| {
+            if program.contains('/') {
+                Path::new(program) == path
+            } else {
+                path.file_name()
+                    .is_some_and(|name| name == program.as_str())
+            }
+        })
+    }
+
     /// The key frecency is kept under: the desktop id.
     pub fn key(&self) -> String {
         format!("app:{}", self.id)
