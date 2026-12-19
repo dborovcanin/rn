@@ -33,7 +33,11 @@ Usable day to day:
   like, into a flat list of paths; the daemon maps it and searches it on
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
   With an empty query, Files lists files and folders picked in rn, newest first.
-  Ctrl+Return opens a file's folder, Shift+Return a terminal there.
+  Return opens a file and Ctrl+Return opens its folder. Shift+Return runs
+  the selected program directly when the footer shows **Run**. This includes
+  executable ELF files and executables in `PATH` without a matching desktop
+  entry. For other files and folders, Shift+Return opens a terminal.
+  Alt+Return → **Open terminal** works for programs too.
 - **Clipboard history**: text, links, file copies and images, kept in
   SQLite with thumbnails for images. Password-manager copies are skipped.
   A split view lists the history beside a preview of the selected entry and
@@ -161,7 +165,7 @@ Used when present, each for one feature:
 | `curl` | weather |
 | `bash` | `!` commands |
 | `notify-send` | a script's failure |
-| `foot`, or `[files] terminal` | Shift+Return on a file or folder |
+| `foot`, or `[files] terminal` | Open terminal on a file or folder |
 | `codex`, `claude` | the AI chat, signed in with your own account |
 
 ```sh
@@ -283,7 +287,7 @@ The engines and their prefixes are `[web]` in the config.
 | Return | activate the selected result or run a `!` command and show its output |
 | Alt+Return | open [actions for the selected result](#actions-on-a-result) |
 | Ctrl+Return | run a `!` command silently, search text in a folder, open a file's folder, or copy a calculation with its expression (just the number for temperatures) |
-| Shift+Return | run a `!` command in the configured terminal or open the terminal in the selected folder or a file's parent folder |
+| Shift+Return | run a `!` command in the configured terminal, run a selected program directly, or open a terminal for other files and folders |
 | Ctrl+C | copy selected text, a file or folder path, or finished command output |
 | Ctrl+W | delete the word before the cursor, in any field |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
@@ -315,7 +319,7 @@ choose an action, then Return to run it. Escape restores the result list.
 
 | Selected result | Available actions |
 |---|---|
-| File | Open, open containing folder, open terminal, copy path, copy filename, run a file action script |
+| File | Open, run (programs only), open containing folder, open terminal, copy path, copy filename, run a file action script |
 | Folder | Open, search text, open terminal, copy path, copy folder name, run a file action script |
 | Application | Open application, copy application name, copy desktop ID |
 | Web search | Open in browser, copy URL |

@@ -18,6 +18,7 @@ pub struct App {
     /// Name, subtitle and keywords, for matching.
     pub haystack: String,
     exec: String,
+    program: Option<crate::files::FileId>,
     terminal: bool,
     /// The desktop id: the entry's path below `applications/`, with / as -.
     id: String,
@@ -40,11 +41,20 @@ const OWN_ENTRY: &str = "rn.desktop";
 /// Every entry to show, from the data directories in priority order; an
 /// entry id found again in a later directory is the same app and skipped.
 pub fn load() -> Vec<App> {
-    scan().0
+    desktop_entries().0
 }
 
 /// Applications and the directories to monitor, including missing XDG roots.
 pub fn scan() -> (Vec<App>, Vec<PathBuf>) {
+    let (mut apps, dirs) = desktop_entries();
+    let path = std::env::var_os("PATH").unwrap_or_else(|| "/bin:/usr/bin".into());
+    for app in &mut apps {
+        app.program = app.resolve_program(&path);
+    }
+    (apps, dirs)
+}
+
+fn desktop_entries() -> (Vec<App>, Vec<PathBuf>) {
     let desktops: Vec<String> = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .split(':')
@@ -158,6 +168,7 @@ pub fn parse(text: &str, path: &Path, desktops: &[String]) -> Option<App> {
         icon: icon.unwrap_or_else(|| "application-x-executable".into()),
         haystack,
         exec: exec?,
+        program: None,
         terminal,
         id: path
             .file_name()
@@ -233,17 +244,26 @@ impl App {
         spawn_detached(&argv, unset)
     }
 
-    /// Whether the entry starts the program at `path`: its `Exec` names
-    /// that path, or that file's name to find on `PATH`.
-    pub fn runs(&self, path: &Path) -> bool {
-        split(&self.exec).first().is_some_and(|program| {
-            if program.contains('/') {
-                Path::new(program) == path
-            } else {
-                path.file_name()
-                    .is_some_and(|name| name == program.as_str())
-            }
-        })
+    /// Resolve once per desktop scan, outside the file search rendering loop.
+    fn resolve_program(&self, path: &std::ffi::OsStr) -> Option<crate::files::FileId> {
+        let argv = self.argv();
+        let program = argv.first()?;
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let executable = |file: PathBuf| {
+            let meta = home.join(file).metadata().ok()?;
+            crate::files::FileId::executable(&meta)
+        };
+        if program.contains('/') {
+            executable(program.into())
+        } else {
+            std::env::split_paths(path).find_map(|dir| executable(dir.join(program)))
+        }
+    }
+
+    pub fn runs(&self, program: crate::files::FileId) -> bool {
+        self.program == Some(program)
     }
 
     /// The key frecency is kept under: the desktop id.
@@ -388,6 +408,35 @@ mod tests {
             &["sway".into()],
         )
         .unwrap()
+    }
+
+    #[test]
+    fn desktop_command_matches_only_the_first_executable_on_path_and_its_links() {
+        let root = std::env::temp_dir().join(format!("rn-app-path-{}", std::process::id()));
+        let dirs = ["first", "bin", "build"].map(|name| root.join(name));
+        for dir in &dirs {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let path = std::env::join_paths(&dirs).unwrap();
+        std::fs::write(dirs[0].join("tool"), "plain").unwrap();
+        let installed = dirs[1].join("tool");
+        let local = dirs[2].join("tool");
+        for file in [&installed, &local] {
+            crate::testing::write_script(file, "#!/bin/sh\n");
+        }
+        let link = root.join("alias");
+        std::os::unix::fs::symlink(&installed, &link).unwrap();
+        let mut entry = app("tool %U");
+        entry.program = entry.resolve_program(&path);
+        let id = |file: &Path| crate::files::FileId::executable(&file.metadata().unwrap()).unwrap();
+        assert!(entry.runs(id(&installed)));
+        assert!(entry.runs(id(&link)));
+        assert!(!entry.runs(id(&local)));
+        assert_eq!(
+            app(local.to_str().unwrap()).resolve_program(&path),
+            Some(id(&local))
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

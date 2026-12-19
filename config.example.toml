@@ -23,8 +23,8 @@ dirs = ["~"]
 exclude = []
 # How often the daemon rebuilds the index, in minutes (at least 1).
 rescan_minutes = 30
-# The terminal Shift+Return starts in a folder (a file's: the folder it is
-# in): a command and its arguments, run in that folder.
+# Open terminal runs this command in the selected folder or a file's parent.
+# Shift+Return does the same unless the footer shows Run for a program.
 terminal = "foot"
 
 [clipboard]

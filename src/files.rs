@@ -255,32 +255,34 @@ pub struct Candidate {
     pub hit: Hit,
     pub modified: Option<i64>,
     pub created: Option<i64>,
-    /// A program to run rather than a document to open: `is_program`.
-    pub executable: bool,
+    pub executable: Option<FileId>,
 }
 
-/// Whether `path` is a program to run rather than a document to open: an
-/// executable regular file, a link to one included, that is a compiled
-/// binary or sits in a `PATH` directory. Scripts elsewhere stay documents,
-/// opened to be edited.
-pub fn is_program(path: &str) -> bool {
-    use std::io::Read;
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
-        return false;
+/// Device and inode identify the same executable through links and aliases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId(u64, u64);
+
+impl FileId {
+    pub(crate) fn executable(meta: &std::fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        (meta.is_file() && meta.mode() & 0o111 != 0).then(|| Self(meta.dev(), meta.ino()))
     }
+}
+
+/// Scripts outside PATH stay documents. ELF executables can run anywhere.
+fn program_id(path: &str, meta: &std::fs::Metadata) -> Option<FileId> {
+    use std::io::Read;
+    let id = FileId::executable(meta)?;
     let in_path = Path::new(path).parent().is_some_and(|dir| {
         std::env::var_os("PATH")
             .is_some_and(|paths| std::env::split_paths(&paths).any(|d| d == dir))
     });
     let mut magic = [0; 4];
-    in_path
+    (in_path
         || std::fs::File::open(path)
             .and_then(|mut file| file.read_exact(&mut magic))
-            .is_ok_and(|()| magic == *b"\x7fELF")
+            .is_ok_and(|()| magic == *b"\x7fELF"))
+    .then_some(id)
 }
 
 /// `hits` with their modified and created times; paths that no longer exist
@@ -293,14 +295,18 @@ pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
     };
     hits.into_iter()
         .filter_map(|hit| {
-            use std::os::unix::fs::PermissionsExt;
             let meta = std::fs::symlink_metadata(&hit.path).ok()?;
             let mut hit = hit;
             hit.is_dir |= meta.is_dir();
-            // Only a link or a file with an execute bit costs more reads.
-            let executable = !hit.is_dir
-                && (meta.is_symlink() || meta.permissions().mode() & 0o111 != 0)
-                && is_program(&hit.path);
+            let executable = if hit.is_dir {
+                None
+            } else if meta.is_symlink() {
+                std::fs::metadata(&hit.path)
+                    .ok()
+                    .and_then(|target| program_id(&hit.path, &target))
+            } else {
+                program_id(&hit.path, &meta)
+            };
             Some(Candidate {
                 modified: secs(meta.modified()),
                 created: secs(meta.created()),
@@ -364,7 +370,7 @@ pub fn recent(mut paths: Vec<(i64, String)>, limit: usize) -> Vec<Candidate> {
         .filter_map(|(_, path)| {
             let meta = std::fs::metadata(&path).ok()?;
             Some(Candidate {
-                executable: !meta.is_dir() && is_program(&path),
+                executable: program_id(&path, &meta),
                 hit: Hit {
                     path,
                     is_dir: meta.is_dir(),
@@ -777,7 +783,7 @@ mod tests {
                 },
                 modified: Some(now - age_days * 86_400),
                 created: Some(now - age_days * 86_400),
-                executable: false,
+                executable: None,
             }
         };
         let order: Vec<String> = rank(
@@ -813,25 +819,25 @@ mod tests {
                 hit: hit("/a/report-old.md", 100),
                 modified: Some(now - 400 * 86_400),
                 created: None,
-                executable: false,
+                executable: None,
             },
             Candidate {
                 hit: hit("/a/report-new.md", 95),
                 modified: Some(now - 3600),
                 created: None,
-                executable: false,
+                executable: None,
             },
             Candidate {
                 hit: hit("/a/report-used.md", 90),
                 modified: None,
                 created: None,
-                executable: false,
+                executable: None,
             },
             Candidate {
                 hit: hit("/a/report.md", 300),
                 modified: None,
                 created: None,
-                executable: false,
+                executable: None,
             },
         ];
         let uses = |path: &str| crate::rank::Signals {
@@ -868,7 +874,7 @@ mod tests {
             },
             modified: None,
             created: None,
-            executable: false,
+            executable: None,
         };
         let uses = |path: &str| crate::rank::Signals {
             uses: if path == "/report/x" { 100 } else { 0 },
@@ -1000,6 +1006,7 @@ mod tests {
         std::os::unix::fs::symlink(path("binary"), path("link")).unwrap();
         crate::testing::write_script(Path::new(&path("script")), "#!/bin/sh\n");
         std::fs::write(path("plain"), b"\x7fELF").unwrap();
+        let is_program = |path: &str| program_id(path, &std::fs::metadata(path).unwrap()).is_some();
         assert!(is_program(&path("binary")));
         assert!(is_program(&path("link")));
         assert!(!is_program(&path("script")));

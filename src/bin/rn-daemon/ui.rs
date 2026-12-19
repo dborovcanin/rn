@@ -231,7 +231,7 @@ pub struct Launcher {
     root_wait: RefCell<Option<glib::SourceId>>,
     /// Keep the same action when rescanning or adding files to the same query.
     root_keep_selection: Cell<bool>,
-    root_files_pending: Cell<bool>,
+    files_pending: Cell<bool>,
     /// Files `f:` lists for the query: `FILES_LIMIT` more each time its
     /// last row is picked, back to `FILES_LIMIT` with every new query.
     files_shown: Cell<usize>,
@@ -453,7 +453,7 @@ impl Launcher {
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
             root_keep_selection: Cell::new(false),
-            root_files_pending: Cell::new(false),
+            files_pending: Cell::new(false),
             files_shown: Cell::new(FILES_LIMIT),
             settled: Cell::new(true),
             listed: Cell::new(Kind::Root),
@@ -640,7 +640,10 @@ impl Launcher {
             }
             this.apps.replace(apps);
             this.update_menu_summaries();
-            if matches!(this.kind(), Kind::Root | Kind::Apps | Kind::Quick) {
+            if matches!(
+                this.kind(),
+                Kind::Root | Kind::Apps | Kind::Quick | Kind::Files
+            ) {
                 if !this.window.is_visible() {
                     this.settled.set(false);
                 } else if this.actions_open() {
@@ -2654,7 +2657,7 @@ impl Launcher {
         self.menu_pick_pending.set(false);
         self.calc_pending.borrow_mut().take();
         self.calculating.set(false);
-        self.root_files_pending.set(false);
+        self.files_pending.set(false);
         self.files_shown.set(FILES_LIMIT);
         self.stop_root_wait();
         let text = self.entry.text().to_string();
@@ -2769,7 +2772,7 @@ impl Launcher {
                     self.show_root_apps();
                 }
                 if files {
-                    self.root_files_pending.set(true);
+                    self.files_pending.set(true);
                     self.files
                         .request(generation, text, ROOT_FILES * CANDIDATES_PER_RESULT);
                     searching = true;
@@ -2793,6 +2796,7 @@ impl Launcher {
             }
             // The rows of the last query stay until this one's arrive.
             Kind::Files => {
+                self.files_pending.set(true);
                 self.files
                     .request(generation, text, FILES_LIMIT * CANDIDATES_PER_RESULT);
                 searching = true;
@@ -2872,7 +2876,7 @@ impl Launcher {
 
     fn calculation_found(&self, answers: Vec<Answer>) {
         self.calculating.set(false);
-        let files_pending = self.root_files_pending.get();
+        let files_pending = self.files_pending.get();
         self.loader.set_loading(files_pending);
         self.settled.set(!files_pending);
         let rows = calc_rows(answers);
@@ -3033,7 +3037,7 @@ impl Launcher {
         if found.generation != self.generation.get() {
             return;
         }
-        self.root_files_pending.set(false);
+        self.files_pending.set(false);
         self.loader.set_loading(self.calculating.get());
         self.stop_root_wait();
         self.settled.set(!self.calculating.get());
@@ -3088,8 +3092,9 @@ impl Launcher {
             .into_iter()
             .map(|c| {
                 let path = c.hit.path;
-                let program =
-                    c.executable && !apps.iter().any(|app| app.runs(std::path::Path::new(&path)));
+                let program = c
+                    .executable
+                    .is_some_and(|id| !apps.iter().any(|app| app.runs(id)));
                 let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
                 Row {
                     title: name.to_string(),
@@ -3097,7 +3102,7 @@ impl Launcher {
                     icon: Icon::File {
                         path: path.clone(),
                         is_dir: c.hit.is_dir,
-                        executable: c.executable,
+                        executable: c.executable.is_some(),
                     },
                     accessory: match kind {
                         Kind::Root if c.hit.is_dir => "Folder".into(),
@@ -3352,8 +3357,8 @@ impl Launcher {
                 program,
             } => {
                 add("Open", action.clone());
-                if *program {
-                    add("Run", Action::RunProgram(path.clone()));
+                if *program && let Some(run) = action.shift_return(self.files_pending.get()) {
+                    add("Run", run);
                 }
                 if !is_dir || self.folder_search().is_some() {
                     add(
@@ -3536,13 +3541,12 @@ impl Launcher {
             self.copy_output();
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
             && shift
-            && let Some(Action::OpenPath { path, program, .. }) =
+            && let Some(action @ Action::OpenPath { .. }) =
                 self.rows.selected().and_then(|i| self.rows.action(i))
         {
-            if program {
-                self.execute(Action::RunProgram(path), false);
-            } else {
-                self.open_terminal(&path);
+            // Consume the shortcut even while old rows are still visible.
+            if let Some(action) = action.shift_return(self.files_pending.get()) {
+                self.execute(action, false);
             }
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if self.menu_searching.get() {

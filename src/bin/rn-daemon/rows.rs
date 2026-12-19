@@ -104,6 +104,20 @@ pub enum Action {
     Nothing,
 }
 
+impl Action {
+    pub fn shift_return(&self, files_pending: bool) -> Option<Self> {
+        match self {
+            Self::OpenPath {
+                program: true,
+                path,
+                ..
+            } => (!files_pending).then(|| Self::RunProgram(path.clone())),
+            Self::OpenPath { path, .. } => Some(Self::Terminal(path.clone())),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Row {
     pub title: String,
@@ -763,6 +777,23 @@ fn set_text(label: &gtk::Label, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shift_return_never_runs_a_program_from_the_previous_query() {
+        let file = |program| Action::OpenPath {
+            path: "/tmp/tool".into(),
+            is_dir: false,
+            program,
+        };
+        assert!(file(true).shift_return(true).is_none());
+        assert!(
+            matches!(file(true).shift_return(false), Some(Action::RunProgram(path)) if path == "/tmp/tool")
+        );
+        assert!(matches!(
+            file(false).shift_return(false),
+            Some(Action::Terminal(_))
+        ));
+    }
 
     #[test]
     fn operators_are_dimmed_and_markup_is_escaped() {
