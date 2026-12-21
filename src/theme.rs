@@ -223,6 +223,8 @@ list.rows > row.card.selected .calc {{ background: {selected}; }}
   padding: 1px 8px; font-size: {small}; opacity: 0.8;
 }}
 .accessory {{ opacity: 0.6; font-size: {small}; margin-left: 8px; }}
+.countdown .title, .countdown .accessory {{ color: {accent_hex}; font-weight: 600; }}
+.countdown .accessory {{ opacity: 1; font-feature-settings: "tnum"; }}
 .glyph {{ font-size: 24px; }}
 .accessory .pinned-star {{ transform: translateY(-2px); }}
 .preview {{ margin-left: 12px; padding-left: 12px; border-left: 1px solid {line}; }}

@@ -2792,3 +2792,57 @@ fn calendar_offsets_show_target_time_beside_the_live_clock() {
     let footer = session.rn(&["footer"]).0;
     assert_eq!(footer.split('\t').nth(1), Some(""));
 }
+
+#[test]
+fn quick_timer_lists_and_selects_individual_timers() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(&session, "timer", include_str!("../examples/scripts/timer"));
+    add_script(
+        &session,
+        "timers",
+        r#"#!/bin/sh
+# @mode list
+# @countdown yes
+if [ "$RN_PHASE" = select ]; then echo "$2" > "$HOME/picked"; exit; fi
+now=$(date +%s)
+printf '%s\tActive 5m\tFirst\t\tunit1\n' "$((now + 2))"
+printf '%s\tActive 5m\tSecond\t\tunit2\n' "$((now + 300))"
+"#,
+    );
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        include_str!("../examples/timers.toml"),
+    )
+    .unwrap();
+    session.rn(&["quick", "timer"]);
+    let rows = session.wait_titles("timer", |t| t.len() == 5);
+    assert_eq!(
+        rows,
+        [
+            "5 minutes",
+            "Pomodoro (25 minutes)",
+            "Custom timer",
+            "Active 5m",
+            "Active 5m"
+        ]
+    );
+    session.rn(&["type", "active"]);
+    session.wait_titles("active", |t| t.len() == 2);
+    session.rn(&["press", "Down"]);
+    let before = session.rows()[1][2].clone();
+    assert!(before.starts_with('*') && before.contains(':'));
+    session.wait_titles("first timer expired", |t| t.len() == 1);
+    let remaining = &session.rows()[0];
+    assert_eq!(remaining[1], "Second");
+    assert!(remaining[2].starts_with('*') && remaining[2] < before);
+    assert!(session.rn(&["footer"]).0.contains("Cancel timer Ctrl+C"));
+    session.rn(&["press", "Return"]);
+    assert!(!session.path("home/picked").exists());
+    session.rn(&["press", "ctrl+c"]);
+    assert_eq!(wait_file(&session, "picked"), "unit2\n");
+    session.wait_titles("cancelled", |t| t.is_empty());
+    assert_eq!(session.rn(&["type", ""]).0, "");
+    session.wait_titles("still in Timer", |t| t.len() == 3 && t[0] == "5 minutes");
+}

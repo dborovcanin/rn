@@ -1,21 +1,20 @@
 [quick.timer]
-icon = "alarm"
+icon = "preferences-system-time-symbolic"
+list = "timers"
 
 [[quick.timer.actions]]
 key = "5"
 title = "5 minutes"
+icon = "preferences-system-time-symbolic"
 command = "rn run timer 5m"
 
 [[quick.timer.actions]]
 key = "p"
 title = "Pomodoro (25 minutes)"
+icon = "preferences-system-time-symbolic"
 command = "rn run timer 25m"
 
 [[quick.timer.actions]]
 key = "c"
 title = "Custom timer"
 script = "timer"
-
-[[quick.timer.actions]]
-key = "l"
-script = "timers"

@@ -31,6 +31,8 @@ pub struct Menu {
     pub icon: String,
     /// Listed in root search; `rn quick` opens it either way.
     pub enabled: bool,
+    /// List script whose results follow the shortcuts.
+    pub list: Option<String>,
     /// What its actions are called, to find it by and shown under its title.
     pub summary: String,
     pub actions: Vec<Action>,
@@ -246,6 +248,7 @@ impl Menu {
             title: first.chain(chars).collect(),
             icon: MENU_ICON.into(),
             enabled: true,
+            list: None,
             summary: String::new(),
             actions: Vec::new(),
         }
@@ -264,9 +267,12 @@ impl Menu {
                 ("icon", toml::Value::String(icon)) if !icon.trim().is_empty() => {
                     self.icon = icon.clone();
                 }
+                ("list", toml::Value::String(name)) if !name.trim().is_empty() => {
+                    self.list = Some(name.clone());
+                }
                 ("enabled", toml::Value::Boolean(enabled)) => self.enabled = *enabled,
                 ("actions", toml::Value::Array(list)) => actions = list,
-                ("icon" | "enabled" | "actions", _) => {
+                ("icon" | "enabled" | "list" | "actions", _) => {
                     warn(format!("{field} cannot be {value}; it is ignored"));
                 }
                 _ => warn(format!("there is no setting {field}; it is ignored")),

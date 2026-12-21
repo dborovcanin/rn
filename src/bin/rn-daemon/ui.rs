@@ -108,6 +108,7 @@ pub struct Launcher {
     /// Keep keyboard focus until Escape is up so the next window never
     /// receives a held Escape when the compositor restores focus.
     hide_on_escape_release: Cell<bool>,
+    cancel_held: Cell<bool>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
     text_scale: Cell<f32>,
@@ -216,6 +217,7 @@ pub struct Launcher {
     rows_fresh: Cell<bool>,
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
+    countdown_tick: RefCell<Option<glib::SourceId>>,
     dmenu: RefCell<Option<Menu>>,
     menu_pending: RefCell<Option<(u64, String)>>,
     menu_running: Cell<bool>,
@@ -254,6 +256,7 @@ pub struct Launcher {
 /// A quick action menu as shown, and the action its warning is about.
 struct QuickView {
     menu: quick::Menu,
+    list: Option<Script>,
     asked: Option<usize>,
 }
 
@@ -364,6 +367,7 @@ impl Launcher {
             window,
             hidden_since: Cell::new(prefault::since_boot()),
             hide_on_escape_release: Cell::new(false),
+            cancel_held: Cell::new(false),
             css,
             clipboard_match: Cell::new(clipboard_match),
             text_scale: Cell::new(text_scale),
@@ -443,6 +447,7 @@ impl Launcher {
             script_rows: RefCell::default(),
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
+            countdown_tick: RefCell::default(),
             dmenu: RefCell::default(),
             menu_pending: RefCell::default(),
             menu_running: Cell::new(false),
@@ -801,21 +806,49 @@ impl Launcher {
         self.ask.set_visible(false);
         self.chip.set_text(&menu.title);
         self.chip.set_visible(true);
-        *self.quick.borrow_mut() = Some(QuickView { menu, asked: None });
+        let list = menu.list.as_ref().and_then(|name| {
+            self.scripts
+                .borrow()
+                .get(name)
+                .filter(|s| s.mode == Mode::List && s.args.is_empty())
+                .cloned()
+        });
+        let missing = menu.list.is_some() && list.is_none();
+        *self.quick.borrow_mut() = Some(QuickView {
+            menu,
+            list: list.clone(),
+            asked: None,
+        });
         self.set_query("");
         self.refresh();
         self.show_hints();
         self.present();
+        if let Some(script) = list {
+            self.rows_fresh.set(false);
+            let input = self.input(&script, Vec::new(), "");
+            self.stream_script(script, Phase::Run, input, None, false, Self::row_events);
+        } else if missing {
+            self.footer
+                .set_status("Menu needs a list script without arguments");
+        }
     }
 
     /// The menu's actions `query` finds.
     fn quick_rows(&self, query: &str) -> Vec<Row> {
         let quick = self.quick.borrow();
-        let Some(QuickView { menu, .. }) = quick.as_ref() else {
+        let Some(QuickView { menu, list, .. }) = quick.as_ref() else {
             return Vec::new();
         };
         let rows = menu.actions.iter().enumerate();
-        let rows: Vec<Row> = rows.map(|(i, a)| self.quick_row(a, i)).collect();
+        let mut rows: Vec<Row> = rows.map(|(i, a)| self.quick_row(a, i)).collect();
+        if let Some(script) = list {
+            rows.extend(
+                self.script_rows
+                    .borrow()
+                    .iter()
+                    .map(|row| list_row(script, row)),
+            );
+        }
         let found = self.ranker.borrow_mut().rank(&rows, query, usize::MAX);
         found.into_iter().map(|i| rows[i].clone()).collect()
     }
@@ -1925,9 +1958,17 @@ impl Launcher {
 
     /// Lines of a list or live run, as rows.
     fn row_events(&self, events: Vec<Event>) {
-        let Some(mode) = self.script.borrow().as_ref().map(|s| s.mode) else {
-            return;
-        };
+        let countdown = self
+            .script
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.countdown && s.mode == Mode::List)
+            || self
+                .quick
+                .borrow()
+                .as_ref()
+                .and_then(|q| q.list.as_ref())
+                .is_some_and(|s| s.countdown);
         let mut replaced = false;
         for event in events {
             let fresh = self.rows_fresh.get() && matches!(event, Event::Line(_) | Event::Ended(_));
@@ -1937,7 +1978,20 @@ impl Launcher {
                 replaced = true;
             }
             match event {
-                Event::Line(line) => self.script_rows.borrow_mut().push(ScriptRow::parse(&line)),
+                Event::Line(line) => {
+                    let row = if countdown {
+                        let Some((end, fields)) = line.split_once('\t') else {
+                            continue;
+                        };
+                        let Ok(end) = end.parse() else { continue };
+                        let mut row = ScriptRow::parse(fields);
+                        row.deadline = Some(end);
+                        row
+                    } else {
+                        ScriptRow::parse(&line)
+                    };
+                    self.script_rows.borrow_mut().push(row);
+                }
                 Event::Cut { .. } => self
                     .footer
                     .set_status(&format!("The first {SCRIPT_ROWS} rows")),
@@ -1950,7 +2004,14 @@ impl Launcher {
                 }
             }
         }
-        let rows = if mode == Mode::Live {
+        if countdown {
+            self.update_countdowns();
+            return;
+        }
+        let mode = self.script.borrow().as_ref().map(|s| s.mode);
+        let rows = if self.quick.borrow().is_some() {
+            self.quick_rows(&self.entry.text())
+        } else if mode == Some(Mode::Live) {
             let script = self.script.borrow();
             let script = script.as_ref().expect("a script's view");
             self.script_rows
@@ -1963,6 +2024,33 @@ impl Launcher {
         };
         self.rows.set(rows, !replaced);
         self.show_hints();
+    }
+
+    fn update_countdowns(&self) {
+        let now = chrono::Utc::now();
+        self.script_rows
+            .borrow_mut()
+            .retain(|row| row.deadline.is_some_and(|end| end > now.timestamp()));
+        let query = self.entry.text();
+        let rows = if self.quick.borrow().is_some() {
+            self.quick_rows(&query)
+        } else {
+            self.list_rows(&query)
+        };
+        self.rows.set_results(rows, true);
+        self.show_hints();
+        if self.script_rows.borrow().is_empty() || self.countdown_tick.borrow().is_some() {
+            return;
+        }
+        let delay = Duration::from_millis(1001 - u64::from(now.timestamp_subsec_millis()));
+        let me = self.me.clone();
+        let source = glib::timeout_add_local_once(delay, move || {
+            if let Some(this) = me.upgrade() {
+                this.countdown_tick.take();
+                this.update_countdowns();
+            }
+        });
+        self.countdown_tick.replace(Some(source));
     }
 
     /// A list script's rows that `query` finds, best first.
@@ -2112,14 +2200,33 @@ impl Launcher {
             self.hide_with_pick(Some(value));
             return;
         }
-        let script = self.script.borrow().clone();
+        let script = self
+            .script
+            .borrow()
+            .clone()
+            .or_else(|| self.quick.borrow().as_ref()?.list.clone());
         if let Some(script) = script {
             let mut input = self.input(&script, Vec::new(), &self.entry.text());
-            input.args = vec!["select".into(), value];
+            input.args = vec!["select".into(), value.clone()];
             let phase = Phase::Select {
                 secondary,
                 terminal: self.terminal.borrow().clone(),
             };
+            if script.countdown && script.mode == Mode::List {
+                let generation = self.run_generation.get();
+                self.in_background(
+                    move || process::run_silent_sync(script, phase, input),
+                    move |this, outcome| {
+                        if this.run_generation.get() == generation && outcome == Outcome::Done {
+                            this.script_rows
+                                .borrow_mut()
+                                .retain(|row| row.value != value);
+                            this.update_countdowns();
+                        }
+                    },
+                );
+                return;
+            }
             drop(process::run_silent(script, phase, input));
         }
         self.hide();
@@ -2242,6 +2349,9 @@ impl Launcher {
     /// Stops the running script, if any; its events are dropped.
     fn stop_run(&self) {
         self.run_generation.set(self.run_generation.get() + 1);
+        if let Some(source) = self.countdown_tick.take() {
+            source.remove();
+        }
         if let Some(source) = self.live_wait.borrow_mut().take() {
             source.remove();
         }
@@ -2338,6 +2448,7 @@ impl Launcher {
     /// requesting client, so their input and results are dropped on close.
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.hide_on_escape_release.set(false);
+        self.cancel_held.set(false);
         self.close_actions();
         self.close_directory_picker();
         if self.window.is_visible() {
@@ -2386,10 +2497,10 @@ impl Launcher {
         self.stop_run();
         self.engine.set(None);
         self.quick.take();
+        self.script_rows.take();
         self.dialog.close();
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
-            self.script_rows.take();
             self.output.root.set_visible(false);
             self.output.clear();
         }
@@ -3422,6 +3533,9 @@ impl Launcher {
     }
 
     fn key_released(self: &Rc<Self>, key: gdk::Key) {
+        if matches!(key, gdk::Key::c | gdk::Key::C) {
+            self.cancel_held.set(false);
+        }
         if key == gdk::Key::Escape && self.hide_on_escape_release.take() {
             self.hide();
         }
@@ -3503,6 +3617,18 @@ impl Launcher {
             }
         } else if self.kind() == Kind::Ai {
             return self.chat_key(key, ctrl);
+        } else if ctrl
+            && !shift
+            && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
+            && matches!(key, gdk::Key::c | gdk::Key::C)
+            && self.entry.selection_bounds().is_none()
+            && !self.field_has_selection()
+            && let Some(Action::Countdown(value)) =
+                self.rows.selected().and_then(|i| self.rows.action(i))
+        {
+            if !self.cancel_held.replace(true) {
+                self.select(value, false);
+            }
         } else if self.kind() == Kind::Quick && self.quick_key(key, state)
             || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
         {
@@ -3762,6 +3888,7 @@ impl Launcher {
                 }
             }
             Action::Select(value) => self.select(value, second),
+            Action::Countdown(_) => {}
             Action::OpenUrl(url) => {
                 if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
                     eprintln!("rn: cannot open {url}: {error}");
@@ -4183,6 +4310,7 @@ fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
         ],
         Action::Script(_) => vec![hint("Run script", RETURN)],
         Action::Select(_) => vec![hint("Select", RETURN)],
+        Action::Countdown(_) => vec![hint("Cancel timer", &["Ctrl", "C"])],
         Action::OpenQuick(_) => vec![hint("Open menu", RETURN)],
         Action::Quick(_) => vec![hint("Run", RETURN)],
         Action::MoreFiles => vec![hint("Show more", RETURN)],
@@ -4499,8 +4627,23 @@ fn list_row(script: &Script, row: &ScriptRow) -> Row {
         title: row.label.clone(),
         subtitle: row.subtitle.clone(),
         icon: named_icon(icon),
-        accessory: String::new(),
-        action: Action::Select(row.value.clone()),
+        accessory: row
+            .deadline
+            .map(|end| {
+                let seconds = (end - chrono::Utc::now().timestamp()).max(0);
+                let minutes = format!("{:02}:{:02}", seconds / 60 % 60, seconds % 60);
+                if seconds >= 3600 {
+                    format!("{}:{minutes}", seconds / 3600)
+                } else {
+                    minutes
+                }
+            })
+            .unwrap_or_default(),
+        action: if row.deadline.is_some() {
+            Action::Countdown(row.value.clone())
+        } else {
+            Action::Select(row.value.clone())
+        },
         card: None,
     }
 }

@@ -83,6 +83,7 @@ pub enum Action {
     OpenScript(String),
     /// `script select <value>` for the script whose view is shown.
     Select(String),
+    Countdown(String),
     /// Opens a web page in the browser.
     OpenUrl(String),
     /// Shows the view of web search engine `i`.
@@ -449,6 +450,11 @@ impl RowList {
                 } else {
                     1.0
                 });
+            if matches!(row.action, Action::Countdown(_)) {
+                slot.row.add_css_class("countdown");
+            } else {
+                slot.row.remove_css_class("countdown");
+            }
             slot.show_card(row.card.as_ref());
             if row.card.is_some() {
                 slot.row.set_visible(true);

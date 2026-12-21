@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # @title Start timer
+# @icon preferences-system-time-symbolic
 # @prefix timer
 # @arg duration "Duration (e.g. 25m)" 25m
 set -eu

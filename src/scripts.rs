@@ -67,6 +67,7 @@ pub struct Script {
     pub subtitle: String,
     pub icon: String,
     pub mode: Mode,
+    pub countdown: bool,
     /// Opens the script from the window as `<prefix>:`.
     pub prefix: Option<String>,
     pub args: Vec<Arg>,
@@ -117,6 +118,7 @@ impl Script {
             subtitle: String::new(),
             icon: "utilities-terminal".into(),
             mode: Mode::Silent,
+            countdown: false,
             prefix: None,
             args: Vec::new(),
             root: true,
@@ -143,6 +145,7 @@ impl Script {
                 "prefix" if !value.is_empty() => script.prefix = Some(value.into()),
                 "arg" => script.args.extend(parse_arg(value)),
                 "keywords" => keywords = value.into(),
+                "countdown" => script.countdown = yes(value),
                 "root" => script.root = yes(value),
                 "action" if value == "file" => script.file_action = true,
                 "api" => script.api = yes(value),
@@ -202,6 +205,7 @@ pub struct ScriptRow {
     pub subtitle: String,
     pub icon: String,
     pub value: String,
+    pub deadline: Option<i64>,
 }
 
 impl ScriptRow {
@@ -219,6 +223,7 @@ impl ScriptRow {
             subtitle,
             icon,
             value,
+            deadline: None,
         }
     }
 }
@@ -572,6 +577,7 @@ mod tests {
                 subtitle: "12°C, clear".into(),
                 icon: "weather-clear".into(),
                 value: "44.8,20.5".into(),
+                deadline: None,
             }
         );
         let plain = ScriptRow::parse("notes.txt");

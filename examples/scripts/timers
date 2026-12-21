@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
-# @title Cancel a timer
+# @title Active timers
+# @icon preferences-system-time-symbolic
 # @prefix timers
 # @mode list
+# @countdown yes
 set -eu
 if [[ $RN_PHASE == select ]]; then
     [[ $2 =~ ^rn-timer-[0-9]+[smh]-[0-9]+\.timer$ ]]
     exec systemctl --user stop "$2"
 fi
 systemctl --user list-timers 'rn-timer-*.timer' --output=json |
-    jq -r '.[] | [.unit, "Enter to cancel", "alarm", .unit] | @tsv'
+    jq -r '.[] | select(.next > 0 and .next < 1e19) |
+        (.unit | capture("^rn-timer-(?<duration>[0-9]+[smh])-[0-9]+\\.timer$")) as $timer |
+        (.next / 1000000 | ceil) as $deadline |
+        ($deadline | strflocaltime("%H:%M:%S")) as $end |
+        [$deadline, "Active timer · \($timer.duration)", "Ends at \($end) · Ctrl+C to cancel", "", .unit] | @tsv'

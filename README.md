@@ -369,6 +369,7 @@ if [ "$RN_PHASE" = select ]; then exec xdg-open "$2"; fi
 | `@keywords` | more words to find it by in root |
 | `@root no` | only in `s:`, not in root |
 | `@timeout 10` | seconds before a `silent` or `output` run is stopped (default 30) |
+| `@countdown yes` | For list scripts, prepend a Unix deadline in seconds and a tab to each row. rn highlights the row, counts down once a second and removes it at expiry. Ctrl+C runs the selection handler and removes the row on success while keeping the view open. Return does nothing. |
 | `@every 6h` | also run in the background this often and when the daemon starts (`s`, `m`, `h`, `d`; at least 1 minute) |
 
 - **Directory fields:** An argument named `dir` or `directory` has a folder
@@ -447,6 +448,7 @@ quotes: `[quick."my menu"]`. Its own settings, all optional:
 | Key | What it does |
 |---|---|
 | `icon` | the menu's icon in root search, a name or a path as above |
+| `list` | Name of a list script without arguments. Opening the menu loads its rows below the shortcuts. Return runs the script’s selection handler. |
 | `enabled` | `false` keeps it out of root search; `rn quick` still opens it |
 
 Root search lists the menus among the apps, found by name or by an action's

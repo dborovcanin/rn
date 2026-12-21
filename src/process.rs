@@ -172,12 +172,15 @@ pub fn stop_group(pid: u32) {
 /// Runs `script` in the background with stdout dropped, stopping it after
 /// its timeout; a failure is notified. The thread ends with the outcome.
 pub fn run_silent(script: Script, phase: Phase, input: Input) -> JoinHandle<Outcome> {
-    std::thread::spawn(move || {
-        let never = AtomicBool::new(false);
-        let outcome = run_to_end(&script, phase, &input, None, Some(script.timeout), &never);
-        notify_failure(&script, &outcome);
-        outcome
-    })
+    std::thread::spawn(move || run_silent_sync(script, phase, input))
+}
+
+/// For callers already on a worker thread.
+pub fn run_silent_sync(script: Script, phase: Phase, input: Input) -> Outcome {
+    let never = AtomicBool::new(false);
+    let outcome = run_to_end(&script, phase, &input, None, Some(script.timeout), &never);
+    notify_failure(&script, &outcome);
+    outcome
 }
 
 /// `run_silent` for a script run on its own (`@every`): a failure is only
