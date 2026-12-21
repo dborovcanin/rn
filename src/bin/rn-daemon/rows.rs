@@ -319,10 +319,8 @@ impl RowList {
     /// desktop ID. Keep the selected action wherever it moved.
     pub fn set_results(&self, rows: Vec<Row>, keep: bool) {
         let selected = if keep {
-            let old = self.rows.borrow();
             self.selected()
-                .and_then(|i| old.get(i))
-                .and_then(|row| rows.iter().position(|r| r.action == row.action))
+                .and_then(|i| same_action(&self.rows.borrow(), i, &rows))
         } else {
             None
         };
@@ -330,6 +328,21 @@ impl RowList {
         if selected.is_some() && selected != self.selected() {
             self.select(selected);
         }
+    }
+
+    /// `set_results` for a countdown's rows, which go away on their own. In
+    /// place of a selected row that is gone the nearest countdown left is
+    /// selected, else the nearest row; true when that happened.
+    pub fn set_countdowns(&self, rows: Vec<Row>) -> bool {
+        let old = self.selected().filter(|&i| i < self.len());
+        let kept = old.and_then(|i| same_action(&self.rows.borrow(), i, &rows));
+        let moved = old.is_some() && kept.is_none();
+        let next = kept.or_else(|| nearest_countdown(&rows, old?));
+        self.set(rows, true);
+        if next.is_some() && next != self.selected() {
+            self.select(next);
+        }
+        moved
     }
 
     pub fn visible_clipboard_links(&self) -> Vec<i64> {
@@ -780,9 +793,61 @@ fn set_text(label: &gtk::Label, text: &str) {
     }
 }
 
+/// Where the action of `old[i]` is in `new`. Of several rows with the same
+/// action it is the one as far along among them, or the last left.
+fn same_action(old: &[Row], i: usize, new: &[Row]) -> Option<usize> {
+    let action = &old.get(i)?.action;
+    let nth = old[..i].iter().filter(|r| r.action == *action).count();
+    let same = new.iter().enumerate().filter(|(_, r)| r.action == *action);
+    same.map(|(j, _)| j).take(nth + 1).last()
+}
+
+/// The countdown closest to where row `i` was, else the row there now.
+fn nearest_countdown(rows: &[Row], i: usize) -> Option<usize> {
+    let countdowns = (0..rows.len()).filter(|&j| matches!(rows[j].action, Action::Countdown(_)));
+    countdowns
+        .min_by_key(|j| j.abs_diff(i))
+        .or_else(|| Some(i.min(rows.len().checked_sub(1)?)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn rows(actions: &[Action]) -> Vec<Row> {
+        let row = |action: &Action| Row {
+            title: String::new(),
+            subtitle: String::new(),
+            icon: Icon::Name(String::new()),
+            accessory: String::new(),
+            action: action.clone(),
+            card: None,
+        };
+        actions.iter().map(row).collect()
+    }
+
+    #[test]
+    fn rows_with_the_same_action_keep_their_own_selection() {
+        let tea = || Action::Countdown("Tea".into());
+        let old = rows(&[Action::Unavailable, Action::Unavailable, tea(), tea()]);
+        for i in 0..old.len() {
+            assert_eq!(same_action(&old, i, &old), Some(i));
+        }
+        assert_eq!(same_action(&old, 3, &old[..3]), Some(2));
+        assert_eq!(same_action(&old, 3, &old[..2]), None);
+        assert_eq!(same_action(&[], 0, &old), None);
+    }
+
+    #[test]
+    fn a_countdown_that_is_gone_passes_the_selection_to_the_nearest_one() {
+        let timer = |name: &str| Action::Countdown(name.into());
+        let left = rows(&[Action::Quick(0), Action::Quick(1), timer("a"), timer("b")]);
+        assert_eq!(nearest_countdown(&left, 4), Some(3));
+        assert_eq!(nearest_countdown(&left, 3), Some(3));
+        assert_eq!(nearest_countdown(&left, 0), Some(2));
+        assert_eq!(nearest_countdown(&left[..2], 2), Some(1));
+        assert_eq!(nearest_countdown(&[], 2), None);
+    }
 
     #[test]
     fn shift_return_never_runs_a_program_from_the_previous_query() {

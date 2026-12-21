@@ -39,6 +39,7 @@ use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FRO
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -56,6 +57,9 @@ const FILES_LIMIT: usize = 1000;
 const MAX_EMOJI: usize = 100;
 /// Rows a list or live script may print in one run.
 const SCRIPT_ROWS: usize = 2000;
+/// How long Return and Ctrl+C are ignored on a row that took the selection
+/// from a countdown that ended: they were meant for the one before.
+const MOVED_GRACE: Duration = Duration::from_millis(500);
 /// The `bash` a `!` command runs in, standing for its script.
 const BASH: &str = "bash";
 /// How often `@every` scripts are checked for being due.
@@ -108,6 +112,7 @@ pub struct Launcher {
     /// Keep keyboard focus until Escape is up so the next window never
     /// receives a held Escape when the compositor restores focus.
     hide_on_escape_release: Cell<bool>,
+    /// The C of a Ctrl+C that cancels is still down.
     cancel_held: Cell<bool>,
     css: gtk::CssProvider,
     clipboard_match: Cell<Color>,
@@ -218,6 +223,13 @@ pub struct Launcher {
     /// A live run waiting for the next key.
     live_wait: RefCell<Option<glib::SourceId>>,
     countdown_tick: RefCell<Option<glib::SourceId>>,
+    /// Script and value of each countdown being cancelled.
+    cancelling: RefCell<Vec<(PathBuf, String)>>,
+    /// Values cancelled since the shown list's run started, which that run
+    /// may still print.
+    cancelled: RefCell<Vec<String>>,
+    /// When a countdown's end moved the selection, and to which row.
+    selection_moved: Cell<Option<(Instant, Option<usize>)>>,
     dmenu: RefCell<Option<Menu>>,
     menu_pending: RefCell<Option<(u64, String)>>,
     menu_running: Cell<bool>,
@@ -448,6 +460,9 @@ impl Launcher {
             rows_fresh: Cell::new(false),
             live_wait: RefCell::default(),
             countdown_tick: RefCell::default(),
+            cancelling: RefCell::default(),
+            cancelled: RefCell::default(),
+            selection_moved: Cell::new(None),
             dmenu: RefCell::default(),
             menu_pending: RefCell::default(),
             menu_running: Cell::new(false),
@@ -1928,6 +1943,7 @@ impl Launcher {
     ) {
         let generation = self.run_generation.get() + 1;
         self.run_generation.set(generation);
+        self.cancelled.take();
         let (send, receive) = async_channel::unbounded();
         let limit = Limit {
             lines: SCRIPT_ROWS,
@@ -1956,19 +1972,17 @@ impl Launcher {
         });
     }
 
+    /// The script whose rows are shown: the view's, or a quick menu's list.
+    fn rows_script(&self) -> Option<Script> {
+        let script = self.script.borrow().clone();
+        script.or_else(|| self.quick.borrow().as_ref()?.list.clone())
+    }
+
     /// Lines of a list or live run, as rows.
     fn row_events(&self, events: Vec<Event>) {
         let countdown = self
-            .script
-            .borrow()
-            .as_ref()
-            .is_some_and(|s| s.countdown && s.mode == Mode::List)
-            || self
-                .quick
-                .borrow()
-                .as_ref()
-                .and_then(|q| q.list.as_ref())
-                .is_some_and(|s| s.countdown);
+            .rows_script()
+            .is_some_and(|s| s.countdown && s.mode == Mode::List);
         let mut replaced = false;
         for event in events {
             let fresh = self.rows_fresh.get() && matches!(event, Event::Line(_) | Event::Ended(_));
@@ -2008,10 +2022,15 @@ impl Launcher {
             self.update_countdowns();
             return;
         }
+        if self.quick.borrow().is_some() {
+            // Ranked in among the shortcuts, not added below them.
+            self.rows
+                .set_results(self.quick_rows(&self.entry.text()), true);
+            self.show_hints();
+            return;
+        }
         let mode = self.script.borrow().as_ref().map(|s| s.mode);
-        let rows = if self.quick.borrow().is_some() {
-            self.quick_rows(&self.entry.text())
-        } else if mode == Some(Mode::Live) {
+        let rows = if mode == Some(Mode::Live) {
             let script = self.script.borrow();
             let script = script.as_ref().expect("a script's view");
             self.script_rows
@@ -2028,16 +2047,21 @@ impl Launcher {
 
     fn update_countdowns(&self) {
         let now = chrono::Utc::now();
-        self.script_rows
-            .borrow_mut()
-            .retain(|row| row.deadline.is_some_and(|end| end > now.timestamp()));
+        let cancelled = self.cancelled.borrow();
+        self.script_rows.borrow_mut().retain(|row| {
+            row.deadline.is_some_and(|end| end > now.timestamp()) && !cancelled.contains(&row.value)
+        });
+        drop(cancelled);
         let query = self.entry.text();
         let rows = if self.quick.borrow().is_some() {
             self.quick_rows(&query)
         } else {
             self.list_rows(&query)
         };
-        self.rows.set_results(rows, true);
+        if self.rows.set_countdowns(rows) {
+            self.selection_moved
+                .set(Some((Instant::now(), self.rows.selected())));
+        }
         self.show_hints();
         if self.script_rows.borrow().is_empty() || self.countdown_tick.borrow().is_some() {
             return;
@@ -2200,12 +2224,7 @@ impl Launcher {
             self.hide_with_pick(Some(value));
             return;
         }
-        let script = self
-            .script
-            .borrow()
-            .clone()
-            .or_else(|| self.quick.borrow().as_ref()?.list.clone());
-        if let Some(script) = script {
+        if let Some(script) = self.rows_script() {
             let mut input = self.input(&script, Vec::new(), &self.entry.text());
             input.args = vec!["select".into(), value.clone()];
             let phase = Phase::Select {
@@ -2213,14 +2232,21 @@ impl Launcher {
                 terminal: self.terminal.borrow().clone(),
             };
             if script.countdown && script.mode == Mode::List {
-                let generation = self.run_generation.get();
+                let target = (script.path.clone(), value);
+                if self.cancelling.borrow().contains(&target) {
+                    return;
+                }
+                self.cancelling.borrow_mut().push(target.clone());
                 self.in_background(
                     move || process::run_silent_sync(script, phase, input),
                     move |this, outcome| {
-                        if this.run_generation.get() == generation && outcome == Outcome::Done {
-                            this.script_rows
-                                .borrow_mut()
-                                .retain(|row| row.value != value);
+                        this.cancelling.borrow_mut().retain(|t| *t != target);
+                        let (path, value) = target;
+                        // The list may have been opened again meanwhile.
+                        let shown = this.window.is_visible()
+                            && this.rows_script().is_some_and(|s| s.path == path);
+                        if shown && outcome == Outcome::Done {
+                            this.cancelled.borrow_mut().push(value);
                             this.update_countdowns();
                         }
                     },
@@ -2349,6 +2375,7 @@ impl Launcher {
     /// Stops the running script, if any; its events are dropped.
     fn stop_run(&self) {
         self.run_generation.set(self.run_generation.get() + 1);
+        self.selection_moved.set(None);
         if let Some(source) = self.countdown_tick.take() {
             source.remove();
         }
@@ -3541,9 +3568,21 @@ impl Launcher {
         }
     }
 
+    /// The selected row took the place of a countdown that ended only now.
+    fn selection_just_moved(&self) -> bool {
+        self.selection_moved
+            .get()
+            .is_some_and(|(at, row)| at.elapsed() < MOVED_GRACE && row == self.rows.selected())
+    }
+
     fn key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> glib::Propagation {
         if self.dialog.is_open() {
             self.dialog_key(key);
+            return glib::Propagation::Stop;
+        }
+        // Repeats of a cancelling Ctrl+C, also once Ctrl is up: a plain C
+        // could be a menu's key.
+        if self.cancel_held.get() && matches!(key, gdk::Key::c | gdk::Key::C) {
             return glib::Propagation::Stop;
         }
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
@@ -3583,6 +3622,19 @@ impl Launcher {
             }
             return glib::Propagation::Stop;
         }
+        let copies = ctrl
+            && matches!(key, gdk::Key::c | gdk::Key::C)
+            && self.entry.selection_bounds().is_none()
+            && !self.field_has_selection();
+        if (copies || matches!(key, gdk::Key::Return | gdk::Key::KP_Enter))
+            && self.selection_just_moved()
+        {
+            // Held past the grace period it must not cancel this row either.
+            if copies {
+                self.cancel_held.set(true);
+            }
+            return glib::Propagation::Stop;
+        }
         if state.contains(gdk::ModifierType::ALT_MASK)
             && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
             && self.rows.scroller.get_visible()
@@ -3617,18 +3669,14 @@ impl Launcher {
             }
         } else if self.kind() == Kind::Ai {
             return self.chat_key(key, ctrl);
-        } else if ctrl
+        } else if copies
             && !shift
             && !state.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
-            && matches!(key, gdk::Key::c | gdk::Key::C)
-            && self.entry.selection_bounds().is_none()
-            && !self.field_has_selection()
             && let Some(Action::Countdown(value)) =
                 self.rows.selected().and_then(|i| self.rows.action(i))
         {
-            if !self.cancel_held.replace(true) {
-                self.select(value, false);
-            }
+            self.cancel_held.set(true);
+            self.select(value, false);
         } else if self.kind() == Kind::Quick && self.quick_key(key, state)
             || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
         {

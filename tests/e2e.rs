@@ -2846,3 +2846,115 @@ printf '%s\tActive 5m\tSecond\t\tunit2\n' "$((now + 300))"
     assert_eq!(session.rn(&["type", ""]).0, "");
     session.wait_titles("still in Timer", |t| t.len() == 3 && t[0] == "5 minutes");
 }
+
+/// The titles of the selected rows: one, or none in an empty list.
+fn selected_titles(session: &Session) -> Vec<String> {
+    let rows = session.rows();
+    let selected = rows.iter().filter(|row| row[2].starts_with('*'));
+    selected.map(|row| row[0].clone()).collect()
+}
+
+#[test]
+fn a_timer_ending_under_the_selection_does_not_pass_keys_to_another() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "timers",
+        r#"#!/bin/sh
+# @mode list
+# @countdown yes
+if [ "$RN_PHASE" = select ]; then echo "$2" > "$HOME/picked"; exit; fi
+now=$(date +%s)
+echo "$((now + 3))" > "$HOME/deadline"
+printf '%s\tFirst\t\t\tunit1\n' "$((now + 300))"
+printf '%s\tSecond\t\t\tunit2\n' "$((now + 3))"
+printf '%s\tThird\t\t\tunit3\n' "$((now + 300))"
+"#,
+    );
+    session.rn(&["run", "timers"]);
+    session.wait_titles("timers", |t| t.len() == 3);
+    session.rn(&["press", "Down"]);
+    assert_eq!(selected_titles(&session), ["Second"]);
+    session.wait_titles("second expired", |t| t == ["First", "Third"]);
+    session.rn(&["press", "ctrl+c"]);
+    // Only a press known to be within the grace period says anything.
+    let deadline: u64 = wait_file(&session, "deadline").trim().parse().unwrap();
+    let since = std::time::UNIX_EPOCH + Duration::from_secs(deadline);
+    let in_time = since.elapsed().unwrap() < Duration::from_millis(450);
+    assert_eq!(selected_titles(&session), ["Third"]);
+    std::thread::sleep(Duration::from_millis(600));
+    if in_time {
+        assert!(!session.path("home/picked").exists());
+        session.rn(&["press", "ctrl+c"]);
+    }
+    assert_eq!(wait_file(&session, "picked"), "unit3\n");
+}
+
+#[test]
+fn a_slow_cancel_runs_once_and_reaches_a_reopened_menu() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "timers",
+        r#"#!/bin/sh
+# @mode list
+# @countdown yes
+if [ "$RN_PHASE" = select ]; then
+    echo "$2" >> "$HOME/picked"
+    while [ ! -e "$HOME/go" ]; do sleep 0.05; done
+    exit
+fi
+now=$(date +%s)
+printf '%s\tFirst\t\t\tunit1\n' "$((now + 300))"
+printf '%s\tSecond\t\t\tunit2\n' "$((now + 300))"
+"#,
+    );
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        "[quick.timer]\nlist = \"timers\"\n\n[[quick.timer.actions]]\nkey = \"5\"\n\
+         title = \"5 minutes\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    session.rn(&["quick", "timer"]);
+    session.wait_titles("timer", |t| t.len() == 3);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "ctrl+c"]);
+    assert_eq!(wait_file(&session, "picked"), "unit1\n");
+    session.rn(&["press", "ctrl+c"]);
+    session.rn(&["quick", "timer"]);
+    session.rn(&["quick", "timer"]);
+    session.wait_titles("reopened", |t| t.len() == 3);
+    std::fs::write(session.path("home/go"), "").unwrap();
+    session.wait_titles("cancelled", |t| t == ["5 minutes", "Second"]);
+    assert_eq!(wait_file(&session, "picked"), "unit1\n");
+}
+
+#[test]
+fn late_rows_of_a_quick_menu_keep_the_selected_action() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "projects",
+        "#!/bin/sh\n# @mode list\n\
+         while [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\necho fire\n",
+    );
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        "[quick.work]\nlist = \"projects\"\n\n[[quick.work.actions]]\nkey = \"f\"\n\
+         title = \"Campfire\"\ncommand = \"true\"\n",
+    )
+    .unwrap();
+    session.rn(&["quick", "work"]);
+    session.wait_titles("work", |t| t == ["Campfire"]);
+    session.rn(&["type", "fire"]);
+    session.wait_titles("filtered", |t| t == ["Campfire"]);
+    std::fs::write(session.path("home/go"), "").unwrap();
+    session.wait_titles("late row first", |t| t == ["fire", "Campfire"]);
+    assert_eq!(selected_titles(&session), ["Campfire"]);
+}
