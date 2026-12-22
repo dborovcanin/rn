@@ -1,1 +1,5 @@
 /target
+# What makepkg leaves beside a PKGBUILD.
+/packaging/aur/*/*
+!/packaging/aur/*/PKGBUILD
+!/packaging/aur/*/.SRCINFO

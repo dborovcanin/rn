@@ -5,6 +5,7 @@ APPDIR ?= $(PREFIX)/share/applications
 CARGO ?= cargo
 # Seconds per fuzz target for `make fuzz`.
 FUZZ_TIME ?= 30
+VERSION := $(shell sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -n 1)
 
 BINS := rn rn-daemon
 # The logo at each size, from assets/icon.svg: hicolor/<size>/apps/rn.png.
@@ -12,7 +13,7 @@ ICONS := $(patsubst assets/icons/hicolor/%,%,$(wildcard assets/icons/hicolor/*/a
 FUZZ_TARGETS := $(basename $(notdir $(wildcard fuzz/fuzz_targets/*.rs)))
 PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard --test perf_calc
 
-.PHONY: all build debug test perf fuzz lint fmt install uninstall clean
+.PHONY: all build debug test perf fuzz lint fmt install uninstall aur aur-check clean
 
 all: build
 
@@ -63,6 +64,14 @@ uninstall:
 	for bin in $(BINS); do rm -f $(DESTDIR)$(BINDIR)/$$bin; done
 	for icon in $(ICONS); do rm -f $(DESTDIR)$(ICONDIR)/$$icon; done
 	rm -f $(DESTDIR)$(APPDIR)/rn.desktop
+
+# Updates the AUR packages to the released VERSION; the release workflow does
+# this for a tag. aur-check only rewrites packaging/aur, for review.
+aur:
+	packaging/aur/publish.sh $(VERSION)
+
+aur-check:
+	packaging/aur/publish.sh --no-push $(VERSION)
 
 clean:
 	$(CARGO) clean
