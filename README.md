@@ -137,6 +137,17 @@ not run on GNOME or KDE Plasma without layer-shell, nor on Windows or macOS:
 its window is a layer-shell surface and its clipboard history needs
 `wl-clipboard`.
 
+On Arch Linux, install from the AUR:
+[`rn-launcher`](https://aur.archlinux.org/packages/rn-launcher) builds the
+release from source,
+[`rn-launcher-bin`](https://aur.archlinux.org/packages/rn-launcher-bin) takes
+its binaries. (The AUR's `rn` is an unrelated file renamer; as it has the same
+command, the two cannot be installed together.)
+
+```sh
+paru -S rn-launcher-bin    # or rn-launcher
+```
+
 Each [release](https://github.com/dborovcanin/rn/releases) has, for x86_64
 and aarch64:
 
@@ -144,7 +155,7 @@ and aarch64:
 |---|---|
 | `rn_<version>_<arch>.deb` | Debian 13, Ubuntu 25.10 and later: `sudo apt install ./rn_*.deb` |
 | `rn-<version>-1.<arch>.rpm` | Fedora: `sudo dnf install ./rn-*.rpm` |
-| `rn-<version>-linux-<arch>.tar.gz` | any other distribution, e.g. Arch: `tar -xzf rn-*.tar.gz -C ~/.local --strip-components=1` |
+| `rn-<version>-linux-<arch>.tar.gz` | any other distribution: `tar -xzf rn-*.tar.gz -C ~/.local --strip-components=1` |
 
 The packages pull in GTK, `gtk4-layer-shell` and `wl-clipboard`. With the
 tarball, install them yourself (on Arch:
@@ -179,7 +190,9 @@ scalable, into `~/.local/share/icons/hicolor`) and a desktop entry that
 toggles the window, and restarts a daemon already running, so the new build
 takes over at once. `packaging/release.sh VERSION` builds the release
 files into `dist/`; pushing a `v*` tag builds them for both architectures
-and publishes the release.
+and publishes the release, then updates the AUR packages (with the
+`AUR_SSH_PRIVATE_KEY` secret set). `make aur-check` rewrites `packaging/aur`
+for the current release without publishing; `make aur` also pushes it.
 
 ## Usage
 

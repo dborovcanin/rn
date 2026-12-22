@@ -52,3 +52,37 @@ jobs:
           sha256sum -- * > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --title "rn $GITHUB_REF_NAME" --generate-notes -- *
+
+  # Updates rn-launcher and rn-launcher-bin on the AUR. Skipped for
+  # prereleases, whose hyphen pkgver does not allow, and does nothing where
+  # the AUR_SSH_PRIVATE_KEY secret is not set.
+  aur:
+    needs: publish
+    if: ${{ !contains(github.ref_name, '-') }}
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    permissions:
+      contents: read
+    steps:
+      - name: Install dependencies
+        run: pacman -Syu --noconfirm --needed git openssh pacman-contrib
+      - uses: actions/checkout@v7
+      - name: Publish to the AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "AUR_SSH_PRIVATE_KEY is not set; not publishing to the AUR"
+            exit 0
+          fi
+          # makepkg refuses to run as root.
+          useradd -m builder
+          chown -R builder:builder "$GITHUB_WORKSPACE"
+          install -m600 -o builder -g builder /dev/null /home/builder/aur-key
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > /home/builder/aur-key
+          runuser -u builder -- env -u AUR_SSH_PRIVATE_KEY HOME=/home/builder \
+            AUR_SSH_KEY=/home/builder/aur-key \
+            GIT_AUTHOR_NAME="rn release" GIT_COMMITTER_NAME="rn release" \
+            GIT_AUTHOR_EMAIL="$GITHUB_ACTOR@users.noreply.github.com" \
+            GIT_COMMITTER_EMAIL="$GITHUB_ACTOR@users.noreply.github.com" \
+            packaging/aur/publish.sh "${GITHUB_REF_NAME#v}"
