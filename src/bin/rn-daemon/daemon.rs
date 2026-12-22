@@ -7,7 +7,7 @@ use crate::{background::Background, prefault, ui};
 use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::process::ExitCode;
@@ -43,7 +43,7 @@ fn lock_socket(path: &std::path::Path) -> std::io::Result<std::fs::File> {
 
 pub fn run() -> ExitCode {
     let path = ipc::socket_path();
-    let _lock = match lock_socket(&path) {
+    let lock = match lock_socket(&path) {
         Ok(file) => file,
         Err(error) => {
             if error.kind() == std::io::ErrorKind::WouldBlock {
@@ -92,6 +92,9 @@ pub fn run() -> ExitCode {
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
     let quit = main_loop.clone();
+    // The clients that asked the daemon to quit, answered once it has.
+    let quitting = Rc::new(RefCell::new(Vec::new()));
+    let quitters = quitting.clone();
     let clients = Rc::new(Cell::new(0));
     glib_unix::unix_fd_add_local(fd, glib::IOCondition::IN, move |_, _| {
         for _ in 0..ACCEPT_BATCH {
@@ -106,9 +109,13 @@ pub fn run() -> ExitCode {
             };
             let connection = socket.connection_factory_create_connection();
             let (launcher, quit, clients) = (launcher.clone(), quit.clone(), clients.clone());
+            let quitters = quitters.clone();
             clients.set(clients.get() + 1);
             glib::spawn_future_local(async move {
-                serve(&launcher, connection, &quit).await;
+                if serve(&launcher, &connection).await {
+                    quitters.borrow_mut().push(connection);
+                    quit.quit();
+                }
                 clients.set(clients.get() - 1);
             });
         }
@@ -117,6 +124,14 @@ pub fn run() -> ExitCode {
     main_loop.run();
     background.stop();
     let _ = std::fs::remove_file(&path);
+    drop(lock);
+    // Only now: a command run after `rn quit` returns must neither reach
+    // this daemon nor find its lock held when starting the next one.
+    for connection in quitting.take() {
+        let _ = connection
+            .output_stream()
+            .write_all(b"\n", gio::Cancellable::NONE);
+    }
     ExitCode::SUCCESS
 }
 
@@ -152,24 +167,20 @@ async fn read_request(input: gio::InputStream) -> Result<Vec<u8>, String> {
 }
 
 /// Answers one client asynchronously on the main context. A menu waits
-/// for the user before its reply starts.
-async fn serve(
-    launcher: &Rc<ui::Launcher>,
-    connection: gio::SocketConnection,
-    main_loop: &glib::MainLoop,
-) {
+/// for the user before its reply starts. True when the client asked the
+/// daemon to quit: its reply is left to the end of `run`.
+async fn serve(launcher: &Rc<ui::Launcher>, connection: &gio::SocketConnection) -> bool {
     let request = match glib::future_with_timeout(
         IO_TIMEOUT,
         read_request(connection.input_stream()),
     )
     .await
     {
-        Ok(Ok(line)) if line.is_empty() => return,
+        Ok(Ok(line)) if line.is_empty() => return false,
         Ok(Ok(line)) => serde_json::from_slice::<Request>(&line).map_err(|e| e.to_string()),
         Ok(Err(error)) => Err(error),
-        Err(_) => return,
+        Err(_) => return false,
     };
-    let quit = matches!(request, Ok(Request::Quit));
     if request.as_ref().is_ok_and(opens_window)
         && let Some(idle) = launcher.hidden_for()
     {
@@ -213,7 +224,7 @@ async fn serve(
         Ok(Request::Type { text }) => launcher.type_text(&text),
         Ok(Request::Quit) => {
             launcher.release_chat();
-            String::new()
+            return true;
         }
         Err(error) => format!("error: {error}"),
     };
@@ -223,9 +234,7 @@ async fn serve(
         output.write_all_future(format!("{reply}\n"), glib::Priority::DEFAULT),
     )
     .await;
-    if quit {
-        main_loop.quit();
-    }
+    false
 }
 
 fn opens_window(request: &Request) -> bool {
