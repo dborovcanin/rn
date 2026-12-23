@@ -13,8 +13,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rn run <script> [args]", "open or run one of your scripts"),
     ("rn quick <menu>", "show or hide a quick action menu"),
     (
-        "rn dmenu [-p text] [-n title]",
-        "pick one of stdin's lines and print it",
+        "<command> | rn dmenu [-p text] [-n title]",
+        "a menu of the command's lines; prints the one picked",
     ),
     (
         "rn clip [status | pause | resume | toggle]",

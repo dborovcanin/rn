@@ -185,7 +185,9 @@ fn api(data: std::path::PathBuf) -> ExitCode {
 /// `rn dmenu`: rows from stdin, the picked row's value on stdout; exit 1
 /// when the menu closes without a pick. The options are `vicinae dmenu`'s.
 fn dmenu(options: &[&str]) -> ExitCode {
-    use std::io::Read;
+    use std::io::{IsTerminal, Read};
+    const USAGE: &str = "usage: <command> | rn dmenu [-p placeholder] [-n title]\n\
+        example: printf 'one\\ntwo\\n' | rn dmenu -p Pick";
     let (mut title, mut placeholder) = ("Menu".to_string(), String::new());
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -194,11 +196,16 @@ fn dmenu(options: &[&str]) -> ExitCode {
             "-n" | "--navigation-title" => &mut title,
             "--no-quick-look" => continue,
             _ => {
-                eprintln!("usage: rn dmenu [-p placeholder] [-n title]");
+                eprintln!("{USAGE}");
                 return ExitCode::from(2);
             }
         };
         *target = options.next().unwrap_or(&"").to_string();
+    }
+    // Nothing piped in: reading would wait for typed lines without a word.
+    if std::io::stdin().is_terminal() {
+        eprintln!("rn dmenu: the menu's lines come from stdin\n{USAGE}");
+        return ExitCode::from(2);
     }
     let mut input = Vec::new();
     if let Err(error) = std::io::stdin().read_to_end(&mut input) {
