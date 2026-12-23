@@ -475,6 +475,78 @@ fn typing_in_root_changes_the_list_once_a_key() {
     }
 }
 
+/// Installs an app whose launch writes `id` to `~/picked`.
+fn install_app(session: &Session, id: &str, name: &str) {
+    let apps = session.path("data/applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join(format!("{id}.desktop")),
+        format!(
+            "[Desktop Entry]\nType=Application\nName={name}\nExec=sh -c \"echo {id} > picked\"\n"
+        ),
+    )
+    .unwrap();
+}
+
+#[test]
+fn typing_in_root_changes_apps_at_once_and_keeps_the_files() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    install_app(&session, "alpha", "Zqx Alpha");
+    install_app(&session, "report", "Zqx Report");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| {
+        t == ["Zqx Alpha", "Zqx Report", "zqxreport.md"]
+    });
+    // Neither the files' debounce nor their search is waited for.
+    session.rn(&["open", "root", "zqxr"]);
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(400) {
+        let titles = session.wait_titles("root for zqxr", |_| true);
+        assert_eq!(titles, ["Zqx Report", "zqxreport.md"]);
+    }
+}
+
+#[test]
+fn return_right_after_typing_launches_the_app_typed() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    install_app(&session, "alpha", "Zqx Alpha");
+    install_app(&session, "report", "Zqx Report");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| {
+        t == ["Zqx Alpha", "Zqx Report", "zqxreport.md"]
+    });
+    session.rn(&["open", "root", "zqxr"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "picked").trim(), "report");
+}
+
+#[test]
+fn return_right_after_typing_opens_the_file_typed_not_the_last_app() {
+    let Some(mut session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    fake_xdg_open(&mut session);
+    install_app(&session, "alpha", "Zqx Alpha");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| t == ["Zqx Alpha", "zqxreport.md"]);
+    // No app matches: the first row is known once the files arrive.
+    session.rn(&["open", "root", "zqxrep"]);
+    session.rn(&["press", "Return"]);
+    let opened = wait_file(&session, "opened");
+    assert!(opened.trim().ends_with("projects/zqxreport.md"), "{opened}");
+    assert!(!session.path("home/picked").exists());
+}
+
 /// Copies `input` with wl-copy; false when wl-copy refused the arguments.
 fn copy(session: &Session, args: &[&str], input: &[u8]) -> bool {
     use std::io::Write;

@@ -74,8 +74,9 @@ const ROOT_TOP: usize = MAX_APPS;
 const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 100;
-/// Root, while typing, keeps its rows until the files arrive, so the list
-/// changes once a key; files slower than this get the apps shown first.
+/// Root, while typing, keeps the last query's file rows until the new ones
+/// arrive, so they do not drop out on every key; files slower than this
+/// leave the apps alone.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
 /// Reads `config.toml` for what the window shows: the footer's formats and
 /// whether anything moves. The rest is for the caller.
@@ -241,8 +242,15 @@ pub struct Launcher {
     /// query; the files go after the first `root_split`.
     root_apps: RefCell<Vec<Row>>,
     root_split: Cell<usize>,
-    /// Root's rows wait for the files of this query (see `APPS_ALONE_AFTER`).
+    /// Root shows file rows of the last query, or only its rows, until the
+    /// files of this one arrive (see `APPS_ALONE_AFTER`).
     root_wait: RefCell<Option<glib::SourceId>>,
+    /// Every row root shows is the last query's: nothing matched this one by
+    /// name, so its first row waits for the files.
+    root_stale: Cell<bool>,
+    /// Return pressed on such a row, with Ctrl or not: it picks the first
+    /// row of the query typed once that is known.
+    root_pick: Cell<Option<bool>>,
     /// Keep the same action when rescanning or adding files to the same query.
     root_keep_selection: Cell<bool>,
     files_pending: Cell<bool>,
@@ -472,6 +480,8 @@ impl Launcher {
             root_apps: RefCell::default(),
             root_split: Cell::new(0),
             root_wait: RefCell::default(),
+            root_stale: Cell::new(false),
+            root_pick: Cell::new(None),
             root_keep_selection: Cell::new(false),
             files_pending: Cell::new(false),
             files_shown: Cell::new(FILES_LIMIT),
@@ -2494,6 +2504,8 @@ impl Launcher {
         self.footer.stop_clock();
         self.loader.stop();
         self.stop_root_wait();
+        self.root_stale.set(false);
+        self.root_pick.set(None);
         self.files.cancel(self.next_generation());
         self.files.release();
         self.calc_pending.borrow_mut().take();
@@ -2783,6 +2795,9 @@ impl Launcher {
         self.files_pending.set(false);
         self.files_shown.set(FILES_LIMIT);
         self.stop_root_wait();
+        // Listing the same query again: what waited for it still does.
+        let stale = self.root_stale.take() && keep_selection;
+        let pick = self.root_pick.take().filter(|_| keep_selection);
         let text = self.entry.text().to_string();
         let view = &VIEWS[self.view.get()];
         // Compact: the field alone until something is typed. A shown window
@@ -2880,25 +2895,40 @@ impl Launcher {
                 self.root_split.set(first);
                 rows.extend(items);
                 *self.root_apps.borrow_mut() = rows;
-                // Typing in a shown list: one change a key, apps and files
-                // together, instead of the files dropping out and back in.
-                // A calculator answer or error belongs to the previous query.
                 let files = text.trim().chars().count() >= ROOT_FILES_FROM;
-                self.root_keep_selection.set(keep_selection);
-                let hold = files
+                self.root_keep_selection.set(keep_selection && !stale);
+                // Typing in a shown list: the apps change at once, the file
+                // rows when the new ones arrive, instead of dropping out and
+                // back in.
+                let typing = files
                     && self.window.is_visible()
                     && self.listed.get() == Kind::Root
-                    && self.body.get_visible()
+                    && self.body.get_visible();
+                // Nothing matched by name: the first row will be a file, so
+                // the whole list waits. A calculator answer or error belongs
+                // to the previous query and does not stay.
+                let hold = typing
+                    && first == 0
                     && !matches!(
                         self.rows.action(0),
                         Some(Action::Copy { .. } | Action::Nothing)
                     );
                 if hold {
-                    self.hold_root(generation);
+                    let stale = stale || !keep_selection;
+                    self.root_stale.set(stale);
+                    // Return on the first row waits (see `root_pick`); one
+                    // moved to from here is picked as shown.
+                    if stale && !keep_selection && self.rows.len() > 0 {
+                        self.rows.select(Some(0));
+                    }
                 } else {
-                    self.show_root_apps();
+                    self.show_root_apps(typing && first > 0);
+                }
+                if typing {
+                    self.wait_for_root_files(generation);
                 }
                 if files {
+                    self.root_pick.set(pick);
                     self.files_pending.set(true);
                     self.files
                         .request(generation, text, ROOT_FILES * CANDIDATES_PER_RESULT);
@@ -3015,27 +3045,57 @@ impl Launcher {
             self.root_apps
                 .borrow_mut()
                 .splice(..0, rows.iter().cloned());
-            if self.root_wait.borrow().is_none() {
+            if !self.root_stale.get() {
                 self.rows.prepend(rows);
             }
         }
+        self.run_root_pick();
     }
 
-    /// Lists root's apps (and calculator) of the newest query.
-    fn show_root_apps(&self) {
-        let keep = self.root_keep_selection.replace(true);
-        self.rows.set_results(self.root_apps.borrow().clone(), keep);
+    /// Lists root's apps (and calculator) of the newest query; `keep_files`
+    /// leaves the file rows shown in their place among them.
+    fn show_root_apps(&self, keep_files: bool) {
+        let files = if keep_files {
+            self.rows.files()
+        } else {
+            Vec::new()
+        };
+        self.show_root(files);
     }
 
-    /// Keeps root's rows until the files of `generation` arrive, or
-    /// `APPS_ALONE_AFTER`, whichever is first.
-    fn hold_root(&self, generation: u64) {
+    /// Lists root's apps with `files` after the first of them.
+    fn show_root(&self, files: Vec<Row>) {
+        self.root_stale.set(false);
+        let mut rows = self.root_apps.borrow().clone();
+        let split = self.root_split.get().min(rows.len());
+        rows.splice(split..split, files);
+        self.rows
+            .set_results(rows, self.root_keep_selection.replace(true));
+    }
+
+    /// Picks the first row for a Return pressed before it was listed. Until
+    /// a calculation ends it can still take that place.
+    fn run_root_pick(&self) {
+        if self.root_stale.get() || self.calculating.get() || self.rows.len() == 0 {
+            return;
+        }
+        if let Some(second) = self.root_pick.take()
+            && let Some(this) = self.me.upgrade()
+        {
+            this.activate(0, second);
+        }
+    }
+
+    /// Lets root's old rows go once the files of `generation` take longer
+    /// than `APPS_ALONE_AFTER`.
+    fn wait_for_root_files(&self, generation: u64) {
         let me = self.me.clone();
         let source = glib::timeout_add_local_once(APPS_ALONE_AFTER, move || {
             let Some(this) = me.upgrade() else { return };
             this.root_wait.borrow_mut().take();
             if this.generation.get() == generation {
-                this.show_root_apps();
+                this.show_root_apps(false);
+                this.run_root_pick();
             }
         });
         *self.root_wait.borrow_mut() = Some(source);
@@ -3185,6 +3245,9 @@ impl Launcher {
             limit,
         );
         self.show_files(ranked, more, &found.query);
+        if kind == Kind::Root {
+            self.run_root_pick();
+        }
     }
 
     fn request_recent_files(&self, generation: u64) {
@@ -3260,14 +3323,7 @@ impl Launcher {
             files.push(more_files_row(kind, query));
         }
         if kind == Kind::Root {
-            let apps = self.root_apps.borrow();
-            let split = self.root_split.get().min(apps.len());
-            let mut rows = apps[..split].to_vec();
-            rows.extend(files);
-            rows.extend_from_slice(&apps[split..]);
-            drop(apps);
-            self.rows
-                .set_results(rows, self.root_keep_selection.replace(true));
+            self.show_root(files);
         } else {
             // A page added: the selection stays on its first row, where
             // "Show more" was.
@@ -3714,6 +3770,8 @@ impl Launcher {
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if self.menu_searching.get() {
                 self.menu_pick_pending.set(true);
+            } else if self.root_stale.get() && self.rows.selected().is_none_or(|i| i == 0) {
+                self.root_pick.set(Some(ctrl));
             } else if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
             } else if self.dmenu.borrow().is_some() {

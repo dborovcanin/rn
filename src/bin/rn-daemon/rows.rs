@@ -315,6 +315,15 @@ impl RowList {
         self.rows.borrow().get(i).map(|r| r.action.clone())
     }
 
+    /// The file rows shown, with the one for more files.
+    pub fn files(&self) -> Vec<Row> {
+        let rows = self.rows.borrow();
+        let files = rows
+            .iter()
+            .filter(|r| matches!(r.action, Action::OpenPath { .. } | Action::MoreFiles));
+        files.cloned().collect()
+    }
+
     /// A rescan can reorder rows, including a renamed app with the same
     /// desktop ID. Keep the selected action wherever it moved.
     pub fn set_results(&self, rows: Vec<Row>, keep: bool) {
