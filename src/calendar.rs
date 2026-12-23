@@ -85,6 +85,24 @@ pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<Resul
     datetime::convert(q, now, format)
 }
 
+/// Root's one row for a query that names a time and what to convert it to
+/// (`3pm GMT to CET`, `now to unix`, `0 to date`): the target, and local time
+/// for a timestamp. Dates, bare times and bare numbers stay in the calendar.
+pub fn conversion(query: &str, now: DateTime<Local>, format: &str) -> Option<Answer> {
+    let q = query.trim().to_ascii_lowercase();
+    if !q.contains(" to ") && !q.contains(" in ") {
+        return None;
+    }
+    let ResultView::Rows(mut rows) = datetime::convert(&q, now, format)? else {
+        return None;
+    };
+    if q.ends_with(" to date") {
+        rows.pop()
+    } else {
+        rows.into_iter().next()
+    }
+}
+
 fn absolute(query: &str) -> Option<NaiveDate> {
     let bytes = query.as_bytes();
     if !matches!(bytes.len(), 7 | 10)
@@ -194,6 +212,48 @@ mod tests {
             "2024-02-29"
         );
         assert_eq!(parse("29. February 2023.", now, "%d. %B %Y."), None);
+    }
+
+    #[test]
+    fn root_answers_only_explicit_conversions() {
+        let now = Local.with_ymd_and_hms(2026, 12, 14, 20, 0, 0).unwrap();
+        let local = DateTime::from_timestamp(1_700_000_000, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        let local = local.format("%F %T").to_string();
+        for (query, value) in [
+            (" 2026-12-14 3pm GMT to CET ", "2026-12-14 16:00:00"),
+            ("2026-12-14 15:00 UTC in Tokyo", "2026-12-15 00:00:00"),
+            ("2027-01-01 UTC to unix", "1798761600"),
+            ("1700000000 to date", local.as_str()),
+        ] {
+            assert_eq!(conversion(query, now, "").unwrap().value, value, "{query}");
+        }
+        assert!(conversion("now in Tokyo", now, "").is_some());
+        for query in [
+            "",
+            "now",
+            "12am",
+            "today",
+            "tomorrow",
+            "week 42",
+            "in 3w",
+            "14:30 + 2h",
+            "2027-01-01 - today",
+            "1700000000",
+            "1700000000123",
+            "5 in to cm",
+            "5 ft to cm",
+            "90 min to hours",
+            "10 eur in usd",
+            "25c to f",
+            "now to",
+            "now in nowhere",
+            "notes to self",
+            "2026-03-29 02:30 Belgrade to UTC",
+        ] {
+            assert!(conversion(query, now, "").is_none(), "{query}");
+        }
     }
 
     #[test]

@@ -2673,23 +2673,8 @@ impl Launcher {
             }
             Some(calendar::ResultView::Rows(answers)) => {
                 self.footer.set_status("");
-                self.rows.set(
-                    answers
-                        .into_iter()
-                        .map(|a| Row {
-                            title: a.value.clone(),
-                            subtitle: a.description,
-                            icon: Icon::Name(calendar::ICON.into()),
-                            accessory: "Copy".into(),
-                            action: Action::Copy {
-                                main: a.value,
-                                alt: String::new(),
-                            },
-                            card: None,
-                        })
-                        .collect(),
-                    false,
-                );
+                self.rows
+                    .set(answers.into_iter().map(calendar_row).collect(), false);
             }
             Some(calendar::ResultView::InvalidTime) => self
                 .footer
@@ -2883,9 +2868,13 @@ impl Launcher {
                 self.rows.set_results(rows, keep_selection);
             }
             Kind::Root => {
-                // Calculator; apps, menus and commands whose names match;
-                // files; the rest.
-                let mut rows = self.start_calculation(&text, false, generation);
+                // Time conversion or calculator; apps, menus and commands
+                // whose names match; files; the rest.
+                let now = chrono::Local::now();
+                let mut rows = match calendar::conversion(&text, now, &self.footer.date_format()) {
+                    Some(answer) => vec![calendar_row(answer)],
+                    None => self.start_calculation(&text, false, generation),
+                };
                 let (items, by_name) = self.root_item_rows(&text);
                 let first = rows.len() + by_name.min(ROOT_APPS_FIRST);
                 self.root_split.set(first);
@@ -4240,6 +4229,20 @@ fn text_search_directory(script: &Script) -> Option<usize> {
         script.args.iter().position(|arg| arg.is_directory())
     } else {
         None
+    }
+}
+
+fn calendar_row(answer: calendar::Answer) -> Row {
+    Row {
+        title: answer.value.clone(),
+        subtitle: answer.description,
+        icon: Icon::Name(calendar::ICON.into()),
+        accessory: "Copy".into(),
+        action: Action::Copy {
+            main: answer.value,
+            alt: String::new(),
+        },
+        card: None,
     }
 }
 

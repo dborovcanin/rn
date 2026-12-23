@@ -92,7 +92,9 @@ pub fn search(
     }
     match views::index(&view).map(|i| VIEWS[i].kind) {
         Some(Kind::Root) => {
-            search.calc(false);
+            if !search.conversion() {
+                search.calc(false);
+            }
             let calc_count = search.items.len();
             let apps_by_name = search.apps(!search.query.is_empty());
             if search.query.chars().count() >= ROOT_FILES_FROM {
@@ -259,6 +261,23 @@ impl Search<'_> {
         }
     }
 
+    fn calendar_row(&mut self, row: calendar::Answer) {
+        let icon = calendar::ICON.into();
+        let parts = [row.value.clone(), row.description, icon, row.value];
+        self.push("calendar", "calendar", parts);
+    }
+
+    /// Root's time conversion; false when the query is not one.
+    fn conversion(&mut self) -> bool {
+        let format = &self.config.footer.date_format;
+        let answer = calendar::conversion(self.query, chrono::Local::now(), format);
+        let found = answer.is_some();
+        if let Some(row) = answer {
+            self.calendar_row(row);
+        }
+        found
+    }
+
     fn calendar(&mut self) {
         match calendar::evaluate(
             self.query,
@@ -267,16 +286,7 @@ impl Search<'_> {
         ) {
             Some(calendar::ResultView::Rows(rows)) => {
                 for row in rows {
-                    self.push(
-                        "calendar",
-                        "calendar",
-                        [
-                            row.value.clone(),
-                            row.description,
-                            calendar::ICON.into(),
-                            row.value,
-                        ],
-                    );
+                    self.calendar_row(row);
                 }
             }
             Some(calendar::ResultView::Date(date)) => {
@@ -355,6 +365,19 @@ mod tests {
             search(&config, &dir, "ai", "x", 5).is_err(),
             "the chat is not searched"
         );
+    }
+
+    #[test]
+    fn root_converts_times_and_leaves_the_rest_to_the_calculator() {
+        let (config, dir) = (Config::default(), data("time"));
+        let first = |query| search(&config, &dir, "root", query, 5).unwrap().remove(0);
+        let time = first("2026-12-14 3pm GMT to CET");
+        assert_eq!(
+            (time.view.as_str(), time.kind, time.value.as_str()),
+            ("root", "calendar", "2026-12-14 16:00:00")
+        );
+        let units = first("90 min to hours");
+        assert_eq!((units.kind, units.value.as_str()), ("calc", "1.5 hours"));
     }
 
     #[test]

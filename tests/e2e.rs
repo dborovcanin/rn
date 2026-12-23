@@ -1446,6 +1446,28 @@ fn currencies_convert_in_root_and_the_calculator_with_the_rates_file() {
     assert_eq!(session.wait_titles("calc", |t| !t.is_empty())[0], "2 EUR");
 }
 
+#[test]
+fn root_shows_one_row_for_a_time_conversion() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let (query, value) = ("2026-12-14 3pm GMT to CET", "2026-12-14 16:00:00");
+    session.rn(&["open", "root", query]);
+    let titles = session.wait_titles("root", |t| t.first().is_some_and(|s| s == value));
+    assert!(!titles.iter().any(|t| t == "2026-12-14 15:00:00"));
+    session.rn(&["type", "90 min to hours"]);
+    session.wait_titles("duration", |t| t.first().is_some_and(|s| s == "1.5 hours"));
+    session.rn(&["type", query]);
+    session.wait_titles("root", |t| t.first().is_some_and(|s| s == value));
+    session.rn(&["press", "Return"]);
+    let paste = session
+        .command("wl-paste")
+        .arg("--no-newline")
+        .output()
+        .unwrap();
+    assert_eq!(paste.stdout, value.as_bytes());
+}
+
 /// `rn dmenu` with `input` on stdin, running until the menu closes.
 fn dmenu(session: &Session, options: &[&str], input: &str) -> std::process::Child {
     use std::io::Write;

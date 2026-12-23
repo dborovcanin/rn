@@ -1,7 +1,73 @@
-//! Offline timezone and Unix conversions. Only calendar queries reach this module.
+//! Offline timezone and Unix conversions, for the calendar and root.
 use super::{Answer, ResultView, elapsed, parse, supported};
 use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use jiff::{Timestamp, tz::TimeZone};
+
+/// Abbreviations and their fixed offsets, as POSIX rules, whose sign is
+/// inverted: `CET-1` is UTC+1. CET stays UTC+1 in summer; that is CEST.
+/// Left out for naming several zones: CST, IST and BST.
+const ABBREVIATIONS: &[&str] = &[
+    "GMT0",
+    "WET0",
+    "WEST-1",
+    "CET-1",
+    "CEST-2",
+    "EET-2",
+    "EEST-3",
+    "MSK-3",
+    "SGT-8",
+    "HKT-8",
+    "AWST-8",
+    "JST-9",
+    "KST-9",
+    "ACST-9:30",
+    "AEST-10",
+    "ACDT-10:30",
+    "AEDT-11",
+    "NZST-12",
+    "NZDT-13",
+    "EDT4",
+    "EST5",
+    "CDT5",
+    "MDT6",
+    "MST7",
+    "PDT7",
+    "PST8",
+    "AKDT8",
+    "AKST9",
+    "HST10",
+];
+
+fn abbreviation(name: &str) -> Option<TimeZone> {
+    let rule = ABBREVIATIONS.iter().find(|rule| {
+        rule.trim_end_matches(|c: char| !c.is_ascii_alphabetic())
+            .eq_ignore_ascii_case(name)
+    })?;
+    TimeZone::posix(rule).ok()
+}
+
+/// `utc+2`, `gmt-3`, `utc+5:30`.
+fn utc_offset(name: &str) -> Option<TimeZone> {
+    let offset = name
+        .strip_prefix("utc")
+        .or_else(|| name.strip_prefix("gmt"))?
+        .trim_start();
+    let inverted = match offset.chars().next()? {
+        '+' => '-',
+        '-' => '+',
+        _ => return None,
+    };
+    let (hours, minutes) = offset[1..].split_once(':').unwrap_or((&offset[1..], "00"));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if !matches!(hours.len(), 1 | 2) || minutes.len() != 2 || !digits(hours) || !digits(minutes) {
+        return None;
+    }
+    let (h, m): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    if m > 59 || h * 60 + m > 14 * 60 {
+        return None;
+    }
+    TimeZone::posix(&format!("UTC{inverted}{h}:{m:02}")).ok()
+}
 
 fn zone(name: &str) -> Option<TimeZone> {
     let name = name.trim();
@@ -10,12 +76,15 @@ fn zone(name: &str) -> Option<TimeZone> {
         "utc" => return Some(TimeZone::UTC),
         _ => {}
     }
+    if let Some(tz) = abbreviation(name).or_else(|| utc_offset(name)) {
+        return Some(tz);
+    }
     let key = name.replace(' ', "_");
     if key.contains('/') {
         return TimeZone::get(&key).ok();
     }
     // Accept a city only when it identifies one zone, under however many
-    // names (Europe/Istanbul is Asia/Istanbul). Avoid abbreviations like CST.
+    // names (Europe/Istanbul is Asia/Istanbul).
     let mut cities = jiff::tz::db().available().filter(|id| {
         id.as_str()
             .rsplit_once('/')
@@ -249,6 +318,67 @@ mod tests {
     }
 
     #[test]
+    fn abbreviations_and_utc_offsets_are_fixed() {
+        for rule in ABBREVIATIONS {
+            assert!(TimeZone::posix(rule).is_ok(), "{rule}");
+        }
+        for (query, value, zone) in [
+            (
+                "2026-01-01 15:00 GMT to CET",
+                "2026-01-01 16:00:00",
+                "CET +01:00",
+            ),
+            (
+                "2026-07-01 15:00 GMT to CET",
+                "2026-07-01 16:00:00",
+                "CET +01:00",
+            ),
+            (
+                "2026-07-01 15:00 GMT to CEST",
+                "2026-07-01 17:00:00",
+                "CEST +02:00",
+            ),
+            (
+                "2026-01-01 9am PST in Tokyo",
+                "2026-01-02 02:00:00",
+                "JST +09:00",
+            ),
+            (
+                "2026-01-01 12:00 UTC to ACST",
+                "2026-01-01 21:30:00",
+                "ACST +09:30",
+            ),
+            (
+                "2026-01-01 12:00 UTC to EST",
+                "2026-01-01 07:00:00",
+                "EST -05:00",
+            ),
+            (
+                "2026-01-01 12:00 CET to UTC+5:30",
+                "2026-01-01 16:30:00",
+                "· UTC +05:30",
+            ),
+            (
+                "2026-01-01 12:00 GMT-3 to UTC",
+                "2026-01-01 15:00:00",
+                "UTC +00:00",
+            ),
+            (
+                "2026-01-01 12:00 UTC +2 to GMT",
+                "2026-01-01 10:00:00",
+                "GMT +00:00",
+            ),
+        ] {
+            let Some(ResultView::Rows(rows)) = run(query) else {
+                panic!("{query}")
+            };
+            assert_eq!(rows[0].value, value, "{query}");
+            let description = &rows[0].description;
+            assert!(description.ends_with(zone), "{query}: {description}");
+        }
+    }
+
+    #[test]
     fn only_skipped_and_repeated_times_are_rejected() {
         let tz = TimeZone::get("Europe/Belgrade").unwrap();
         for (day, time, utc) in [
@@ -286,6 +416,12 @@ mod tests {
         }
         for query in [
             "now in CST",
+            "now in IST",
+            "now in BST",
+            "now in UTC+15",
+            "now in UTC+5:3",
+            "now in UTC+é",
+            "now in GMT+",
             "now in nowhere",
             "week 54",
             "today + 4294967295 years",

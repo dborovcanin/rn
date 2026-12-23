@@ -28,6 +28,11 @@ const TYPING: &[&str] = &[
 const BUDGET_KEY_MS: f64 = 0.01;
 /// The slowest key, fend on its own thread. Measured 0.32 ms.
 const BUDGET_MAX_MS: f64 = 1.0;
+/// The slowest key of a time conversion in root, a lookup of two cities, with
+/// the zone names loaded. Measured 0.1 ms. Loading them, on the first city and
+/// then at most every five minutes, takes 3 ms, more from a cold disk; printed
+/// only.
+const BUDGET_TIME_MAX_MS: f64 = 0.5;
 /// A runaway query is given up on after 100 ms plus 20 ms of grace.
 const BUDGET_RUNAWAY_MS: f64 = 150.0;
 
@@ -49,6 +54,35 @@ fn typing_a_calculation_fits_a_keystroke() {
     );
     assert!(median <= Duration::from_secs_f64(BUDGET_KEY_MS / 1000.0));
     assert!(max <= Duration::from_secs_f64(BUDGET_MAX_MS / 1000.0));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn typing_a_time_conversion_fits_a_keystroke() {
+    let now = chrono::Local::now();
+    let start = Instant::now();
+    assert!(rn::calendar::conversion("now in Tokyo", now, "").is_some());
+    let first = start.elapsed();
+    let mut times = Vec::new();
+    for _ in 0..20 {
+        for query in [
+            "15:00 Istanbul to Buenos Aires",
+            "now in Tokyo",
+            "5 ft to cm",
+        ] {
+            for end in 1..=query.len() {
+                let start = Instant::now();
+                std::hint::black_box(rn::calendar::conversion(&query[..end], now, ""));
+                times.push(start.elapsed());
+            }
+        }
+    }
+    times.sort();
+    let (median, max) = (times[times.len() / 2], times[times.len() - 1]);
+    eprintln!(
+        "perf time conversion key: first {first:?}, median {median:?}, max {max:?} (budget {BUDGET_TIME_MAX_MS} ms)"
+    );
+    assert!(max <= Duration::from_secs_f64(BUDGET_TIME_MAX_MS / 1000.0));
 }
 
 #[test]

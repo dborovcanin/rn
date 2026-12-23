@@ -81,19 +81,28 @@ Usable day to day:
   | `2027-01-01 - today`, `days until 2027-01-01` | Signed day count |
   | `now in Tokyo`, `15:00 Belgrade to Tokyo` | Converted date and time |
   | `2026-07-01 10am New York to Europe/Belgrade` | Conversion on a specific date |
+  | `3pm GMT to CET`, `now in UTC+5:30` | Conversion between fixed offsets |
   | `now to unix`, `2027-01-01 UTC to unix` | Unix seconds |
   | `1700000000`, `1700000000123`, `0 to date`, `123 ms to date` | UTC and local time |
+
+  Root answers the conversions too, when the query names both a time and a
+  target: `3pm GMT to CET`, `now in Tokyo`, `now to unix`, `0 to date`. It
+  shows one row, the target time (local time for `to date`).
 
   Standalone time results show the date and UTC offset below the time.
   Return copies just the time in 24-hour format. The result stays fixed
   while you select it. Use spaces around `+` and `-`.
 
   Conversions use the system timezone database offline. Use an IANA zone,
-  an unambiguous city name, `UTC` or `local`. The source defaults to local
-  time, a missing date to today in the source zone, and a date without a
-  clock time to midnight. Repeated or skipped times at daylight-saving
-  transitions are rejected. Bare timestamps use 10 digits for seconds or
-  13 for milliseconds. For other lengths use `to date` or `ms to date`.
+  an unambiguous city name, an abbreviation such as `GMT`, `CET`, `EST` or
+  `JST`, an offset such as `UTC+2`, `UTC` or `local`. Abbreviations are fixed
+  offsets: `CET` is UTC+1 all year and `CEST` is UTC+2; use a city to follow
+  daylight saving. `CST`, `IST` and `BST` name several zones and are not
+  accepted. The source defaults to local time, a missing date to today in the
+  source zone, and a date without a clock time to midnight. Repeated or
+  skipped times at daylight-saving transitions are rejected. Bare timestamps
+  use 10 digits for seconds or 13 for milliseconds. For other lengths use
+  `to date` or `ms to date`.
 - **Emoji**: `e:` lists every emoji in Unicode 18, by name, with its
   GitHub shortcode. A name, a shortcode (`joy`), a group (`animals`) or the
   emoji itself finds it; Return copies it. The ones you pick come first.
@@ -275,7 +284,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations; apps, quick action menus, scripts, Weather, Calendar and Emoji whose name matches, in one ranking; files (from 2 characters); the same matched by description |
+| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar and Emoji whose name matches, in one ranking; files (from 2 characters); the same matched by description |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories |
 | `c:` | Clipboard | the history, newest first, with a preview |
