@@ -7,16 +7,24 @@
 use crate::{file_preview, icons};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib, pango};
-use rn::clipboard::Entry;
 use rn::clipboard::preview::{self, Body, Content};
+use rn::clipboard::{Entry, human_size};
+use rn::dir_size::{self, Progress, Size};
 use rn::rank::Ranker;
 use rn::theme::Color;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// A file's icon, in pixels.
 const ICON_SIZE: i32 = 128;
+/// A folder is counted once it stays selected this long.
+const COUNT_AFTER: Duration = Duration::from_millis(150);
+/// How often the size counted so far is shown.
+const COUNT_SHOWN_EVERY: Duration = Duration::from_millis(250);
 
 /// What to show.
 pub enum Source {
@@ -39,6 +47,12 @@ pub struct Preview {
     pending: RefCell<Option<(u64, Source)>>,
     /// The file shown or being read, not to be read again on every key.
     file: RefCell<Option<PathBuf>>,
+    /// Where the shown folder's size goes, and its count while it runs.
+    size_label: RefCell<Option<gtk::Label>>,
+    counting: RefCell<Option<Arc<Progress>>>,
+    /// Sizes counted before, shown until they are counted again: nothing
+    /// cheap tells that something deep in a folder changed.
+    sizes: RefCell<HashMap<PathBuf, Size>>,
     loading: Cell<bool>,
 }
 
@@ -94,6 +108,9 @@ impl Preview {
             generation: Cell::new(0),
             pending: RefCell::default(),
             file: RefCell::default(),
+            size_label: RefCell::default(),
+            counting: RefCell::default(),
+            sizes: RefCell::default(),
             loading: Cell::new(false),
         })
     }
@@ -145,9 +162,58 @@ impl Preview {
                 this.loading.set(false);
                 if this.generation.get() == generation {
                     this.show(content, &query);
+                    this.count_folder();
                 }
                 this.load_pending();
             }
+        });
+    }
+
+    /// Counts the size of the folder shown, if it is one, on threads of its
+    /// own until something else is selected or the window hides.
+    fn count_folder(self: &Rc<Self>) {
+        let (Some(label), Some(path)) =
+            (self.size_label.borrow().clone(), self.file.borrow().clone())
+        else {
+            return;
+        };
+        let known = self.sizes.borrow().get(&path).copied();
+        if let Some(size) = known {
+            set_value(&label, &size_text(size));
+        }
+        let progress = Arc::new(Progress::default());
+        self.counting.replace(Some(progress.clone()));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(COUNT_AFTER).await;
+            if progress.is_stopped() {
+                return;
+            }
+            let (done, counted) = async_channel::bounded(1);
+            let (dir, shared) = (path.clone(), progress.clone());
+            std::thread::spawn(move || {
+                // This thread and those it starts, not the daemon.
+                rn::index::be_idle();
+                let _ = done.send_blocking(dir_size::measure(&dir, &shared));
+            });
+            let size = loop {
+                match glib::future_with_timeout(COUNT_SHOWN_EVERY, counted.recv()).await {
+                    Ok(size) => break size.ok().flatten(),
+                    Err(_) if progress.is_stopped() => return,
+                    Err(_) if known.is_none() => {
+                        set_value(&label, &format!("{}…", human_size(progress.bytes())));
+                    }
+                    Err(_) => {}
+                }
+            };
+            let Some(this) = weak.upgrade().filter(|_| !progress.is_stopped()) else {
+                return;
+            };
+            let Some(size) = size else {
+                return set_value(&label, "Unknown");
+            };
+            set_value(&label, &size_text(size));
+            this.sizes.borrow_mut().insert(path, size);
         });
     }
 
@@ -202,18 +268,21 @@ impl Preview {
                 .column_spacing(12)
                 .row_spacing(4)
                 .build();
-            for (row, (key, value)) in column.iter().enumerate() {
-                let key = gtk::Label::new(Some(key));
+            for (row, (name, value)) in column.iter().enumerate() {
+                let key = gtk::Label::new(Some(name));
                 key.set_xalign(0.0);
                 key.add_css_class("subtitle");
-                let label = gtk::Label::new(Some(value));
+                let label = gtk::Label::new(None);
                 label.set_xalign(0.0);
                 label.set_hexpand(true);
                 // Both ends of a long path say something.
                 label.set_ellipsize(pango::EllipsizeMode::Middle);
-                label.set_tooltip_text(Some(value));
+                set_value(&label, value);
                 grid.attach(&key, 0, row as i32, 1, 1);
                 grid.attach(&label, 1, row as i32, 1, 1);
+                if *name == file_preview::FOLDER_SIZE {
+                    self.size_label.replace(Some(label));
+                }
             }
             self.details.append(&grid);
         }
@@ -229,14 +298,33 @@ impl Preview {
         self.generation.set(self.generation.get() + 1);
         self.pending.borrow_mut().take();
         self.file.borrow_mut().take();
+        if let Some(progress) = self.counting.borrow_mut().take() {
+            progress.stop();
+        }
     }
 
     fn clear_widgets(&self) {
         self.picture.set_paintable(None::<&gtk4::gdk::Paintable>);
         self.icon.clear();
         self.text.buffer().set_text("");
+        self.size_label.borrow_mut().take();
         while let Some(child) = self.details.first_child() {
             self.details.remove(&child);
         }
+    }
+}
+
+/// A detail's value, whole in the tooltip.
+fn set_value(label: &gtk::Label, value: &str) {
+    label.set_text(value);
+    label.set_tooltip_text(Some(value));
+}
+
+fn size_text(size: Size) -> String {
+    let text = human_size(size.bytes);
+    if size.complete {
+        text
+    } else {
+        format!("{text}, without what cannot be read")
     }
 }

@@ -34,7 +34,8 @@ Usable day to day:
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
   With an empty query, Files lists files and folders picked in rn, newest first.
   Beside the list, Files shows the selected picture, the start of a text, or
-  the type's icon, above the name, path, type, size and last change.
+  the type's icon, above the name, path, type, size and last change. A
+  folder's size on disk is counted in the background while it is selected.
   Return opens a file and Ctrl+Return opens its folder. Shift+Return runs
   the selected program directly when the footer shows **Run**. This includes
   executable ELF files and executables in `PATH` without a matching desktop

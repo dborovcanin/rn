@@ -17,6 +17,8 @@ const PICTURE_SIZE: u32 = 1024;
 /// Pictures that take more memory than this to decode show an icon.
 const PICTURE_MEMORY: u64 = 256 << 20;
 const FOLDER: &str = "inode/directory";
+/// The detail of a folder that is counted after it is shown.
+pub const FOLDER_SIZE: &str = "Size on disk";
 
 /// The preview of `path`; `None` when it is gone.
 pub fn read(path: &Path) -> Option<Content> {
@@ -58,6 +60,8 @@ pub fn read(path: &Path) -> Option<Content> {
     }
     if meta.is_file() {
         details.push(("Size", human_size(meta.len())));
+    } else if meta.is_dir() {
+        details.push((FOLDER_SIZE, "Calculating…".into()));
     }
     if let Ok(modified) = meta.modified() {
         details.push(("Last modified", date(modified)));
@@ -150,7 +154,7 @@ mod tests {
         let folder = read(&dir).unwrap();
         assert!(matches!(&folder.body, Body::Icon(mime) if mime == FOLDER));
         assert_eq!(detail(&folder, "Type"), Some(FOLDER));
-        assert_eq!(detail(&folder, "Size"), None);
+        assert!(detail(&folder, FOLDER_SIZE).is_some());
 
         let png = dir.join("wide.png");
         RgbaImage::new(2048, 512).save(&png).unwrap();

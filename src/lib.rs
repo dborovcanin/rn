@@ -11,6 +11,7 @@ pub mod claude;
 pub mod clipboard;
 pub mod codex;
 pub mod config;
+pub mod dir_size;
 pub mod dirs;
 pub mod emoji;
 pub mod files;
