@@ -222,6 +222,7 @@ async fn serve(launcher: &Rc<ui::Launcher>, connection: &gio::SocketConnection) 
         Ok(Request::Footer) => launcher.footer().join("\t"),
         Ok(Request::Press { key }) => launcher.press(&key).await,
         Ok(Request::Type { text }) => launcher.type_text(&text),
+        Ok(Request::Version) => rn::help::VERSION.into(),
         Ok(Request::Quit) => {
             launcher.release_chat();
             return true;

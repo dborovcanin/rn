@@ -12,6 +12,9 @@ use std::time::{Duration, Instant};
 /// dmenu lists while bounding the daemon's receive buffer.
 pub const MAX_REQUEST_BYTES: usize = 16 << 20;
 
+/// `send`'s error for a request that does not start the daemon.
+pub const NOT_RUNNING: &str = "the daemon is not running";
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -72,6 +75,8 @@ pub enum Request {
     },
     /// Read the theme and the footer's time format again.
     Reload,
+    /// The daemon's version, which an update leaves behind until a restart.
+    Version,
     Quit,
 }
 
@@ -81,6 +86,7 @@ impl Request {
             #[cfg(any(debug_assertions, feature = "diagnostics"))]
             Self::Mem | Self::Rows | Self::Footer => false,
             Self::Quit
+            | Self::Version
             | Self::Press { .. }
             | Self::Type { .. }
             | Self::Clipboard { op: ClipOp::Status }
@@ -107,7 +113,7 @@ pub fn socket_path() -> PathBuf {
 pub fn send(request: &Request) -> Result<String, String> {
     let stream = match UnixStream::connect(socket_path()) {
         Ok(stream) => stream,
-        Err(_) if !request.starts_daemon() => return Err("the daemon is not running".into()),
+        Err(_) if !request.starts_daemon() => return Err(NOT_RUNNING.into()),
         Err(_) => {
             start_daemon()?;
             wait_for_daemon()?

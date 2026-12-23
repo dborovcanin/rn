@@ -15,6 +15,7 @@ pub mod dirs;
 pub mod emoji;
 pub mod files;
 pub mod frecency;
+pub mod help;
 pub mod icons;
 pub mod index;
 pub mod ipc;

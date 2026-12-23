@@ -219,6 +219,8 @@ rn check              # the views, prefixes and scripts, and any conflicts
 rn query files report # search a view from the shell: title, subtitle, value
 rn api                # the read-only API: JSON requests on stdin (below)
 rn quit               # stop the daemon
+rn version            # this version and the running daemon's
+rn help               # the commands, views, prefixes and keys
 ```
 
 The daemon starts on the first `rn` command when it is not running.

@@ -7,12 +7,14 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store]";
+const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store | version | help]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match args.as_slice() {
+        ["help" | "--help" | "-h"] => return print(&rn::help::text(&rn::help::version())),
+        ["version" | "--version" | "-V"] => return print(&rn::help::version()),
         ["daemon"] => return ipc::exec_daemon(),
         ["index"] => return index(),
         ["check"] => return check(),
@@ -68,7 +70,7 @@ fn main() -> ExitCode {
         ["reload"] => ipc::Request::Reload,
         ["quit"] => ipc::Request::Quit,
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{USAGE}\n`rn help` explains them");
             #[cfg(any(debug_assertions, feature = "diagnostics"))]
             eprintln!("diagnostics: rn [mem | rows | footer]");
             return ExitCode::from(2);
@@ -97,6 +99,18 @@ fn main() -> ExitCode {
             eprintln!("rn: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Prints `text`; a reader that stops early, as `head` does, is no error.
+fn print(text: &str) -> ExitCode {
+    use std::io::Write;
+    match std::io::stdout().write_all(text.as_bytes()) {
+        Err(error) if error.kind() != std::io::ErrorKind::BrokenPipe => {
+            eprintln!("rn: {error}");
+            ExitCode::FAILURE
+        }
+        _ => ExitCode::SUCCESS,
     }
 }
 

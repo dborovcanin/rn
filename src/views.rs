@@ -46,6 +46,8 @@ pub struct View {
     /// compact (the search field alone) until the first character.
     pub lists_when_empty: bool,
     pub kind: Kind,
+    /// What it finds, for `rn help`.
+    pub about: &'static str,
 }
 
 pub const VIEWS: &[View] = &[
@@ -55,6 +57,7 @@ pub const VIEWS: &[View] = &[
         prefix: None,
         lists_when_empty: false,
         kind: Kind::Root,
+        about: "apps, files, calculations, scripts and menus",
     },
     View {
         name: "apps",
@@ -62,6 +65,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("a"),
         lists_when_empty: true,
         kind: Kind::Apps,
+        about: "applications, most used first",
     },
     View {
         name: "files",
@@ -69,6 +73,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("f"),
         lists_when_empty: true,
         kind: Kind::Files,
+        about: "files and folders by name",
     },
     View {
         name: "clipboard",
@@ -76,6 +81,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("c"),
         lists_when_empty: true,
         kind: Kind::Clipboard,
+        about: "what you copied, with a preview",
     },
     View {
         name: "calc",
@@ -83,6 +89,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("="),
         lists_when_empty: false,
         kind: Kind::Calc,
+        about: "calculations, units, currencies, bases, colours",
     },
     View {
         name: "scripts",
@@ -90,6 +97,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("s"),
         lists_when_empty: true,
         kind: Kind::Scripts,
+        about: "your own scripts",
     },
     View {
         name: "weather",
@@ -97,6 +105,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("w"),
         lists_when_empty: true,
         kind: Kind::Weather,
+        about: "the forecast at home, or for a place typed",
     },
     View {
         name: "calendar",
@@ -104,6 +113,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("cal"),
         lists_when_empty: true,
         kind: Kind::Calendar,
+        about: "a month, date arithmetic, time zones, Unix time",
     },
     View {
         name: "emoji",
@@ -111,6 +121,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("e"),
         lists_when_empty: true,
         kind: Kind::Emoji,
+        about: "emoji by name, to copy",
     },
     View {
         name: "ai",
@@ -118,6 +129,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("ai"),
         lists_when_empty: true,
         kind: Kind::Ai,
+        about: "a chat with Codex or Claude Code",
     },
 ];
 

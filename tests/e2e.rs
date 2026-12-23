@@ -40,6 +40,23 @@ fn a_partial_daemon_request_does_not_delay_another_client() {
     assert!(reply.contains('\t'), "{reply:?}");
 }
 
+#[test]
+fn help_and_version_tell_the_running_daemon_without_starting_one() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let version = env!("CARGO_PKG_VERSION");
+    for command in ["version", "--version", "help", "--help"] {
+        let (text, _) = session.rn(&[command]);
+        let stopped = format!("rn {version}\ndaemon not running\n");
+        assert!(text.starts_with(&stopped), "{command}: {text}");
+    }
+    assert!(!session.path("runtime/rn.sock").exists());
+    session.rn(&["toggle"]);
+    let (text, _) = session.rn(&["version"]);
+    assert_eq!(text, format!("rn {version}\ndaemon {version}, running\n"));
+}
+
 /// Writes `files` under the session's home and starts the daemon, which
 /// indexes them; returns once the index exists.
 fn session_with_files(files: &[&str]) -> Option<Session> {
