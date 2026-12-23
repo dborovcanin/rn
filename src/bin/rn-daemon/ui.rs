@@ -367,6 +367,7 @@ impl Launcher {
         frame.append(&chat.root);
         let footer = Footer::new();
         let config = apply_config(&footer, &[&loader, &chat_loader]);
+        preview.set_sizes_kept(config.files.folder_sizes);
         window.set_default_size(
             config.window.width,
             if config.window.compact {

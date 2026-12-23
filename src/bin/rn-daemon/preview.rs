@@ -13,8 +13,7 @@ use rn::dir_size::{self, Progress, Size};
 use rn::rank::Ranker;
 use rn::theme::Color;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,7 +51,7 @@ pub struct Preview {
     counting: RefCell<Option<Arc<Progress>>>,
     /// Sizes counted before, shown until they are counted again: nothing
     /// cheap tells that something deep in a folder changed.
-    sizes: RefCell<HashMap<PathBuf, Size>>,
+    sizes: RefCell<Sizes>,
     loading: Cell<bool>,
 }
 
@@ -119,6 +118,11 @@ impl Preview {
         self.match_tag.set_foreground(Some(&color.hex()));
     }
 
+    /// How many folder sizes are remembered; 0 for no limit.
+    pub fn set_sizes_kept(&self, limit: usize) {
+        self.sizes.borrow_mut().limit = limit;
+    }
+
     /// The text shown while nothing is selected.
     pub fn set_empty_text(&self, text: &str) {
         self.empty.set_text(text);
@@ -177,7 +181,7 @@ impl Preview {
         else {
             return;
         };
-        let known = self.sizes.borrow().get(&path).copied();
+        let known = self.sizes.borrow().get(&path);
         if let Some(size) = known {
             set_value(&label, &size_text(size));
         }
@@ -314,6 +318,28 @@ impl Preview {
     }
 }
 
+/// Folder sizes, the one counted last at the end; at most `limit`, or any
+/// number for 0.
+#[derive(Default)]
+struct Sizes {
+    list: Vec<(PathBuf, Size)>,
+    limit: usize,
+}
+
+impl Sizes {
+    fn get(&self, path: &Path) -> Option<Size> {
+        self.list.iter().find(|(p, _)| p == path).map(|(_, s)| *s)
+    }
+
+    fn insert(&mut self, path: PathBuf, size: Size) {
+        self.list.retain(|(p, _)| *p != path);
+        self.list.push((path, size));
+        if self.limit > 0 && self.list.len() > self.limit {
+            self.list.remove(0);
+        }
+    }
+}
+
 /// A detail's value, whole in the tooltip.
 fn set_value(label: &gtk::Label, value: &str) {
     label.set_text(value);
@@ -326,5 +352,33 @@ fn size_text(size: Size) -> String {
         text
     } else {
         format!("{text}, without what cannot be read")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_oldest_folder_size_goes_first() {
+        let size = |bytes| Size {
+            bytes,
+            complete: true,
+        };
+        let mut sizes = Sizes {
+            limit: 2,
+            ..Sizes::default()
+        };
+        // Counted again, `a` is newer than `b`.
+        for (path, bytes) in [("a", 1), ("b", 2), ("a", 3), ("c", 4)] {
+            sizes.insert(path.into(), size(bytes));
+        }
+        assert_eq!(sizes.get(Path::new("a")), Some(size(3)));
+        assert_eq!(sizes.get(Path::new("b")), None);
+        assert_eq!(sizes.get(Path::new("c")), Some(size(4)));
+
+        sizes.limit = 0;
+        sizes.insert("d".into(), size(5));
+        assert_eq!(sizes.list.len(), 3, "0 is no limit");
     }
 }

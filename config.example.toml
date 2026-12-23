@@ -3,8 +3,9 @@
 # Every setting rn has, each set to its default. The file is optional and any
 # key can be left out; a file that does not parse is reported on the daemon's
 # stderr and the defaults are used. `rn reload` applies every setting but
-# [clipboard] and [files] dirs, exclude and rescan_minutes, which are read
-# when the daemon starts (`rn quit`, then any `rn` command starts it again).
+# [clipboard] and [files] dirs, exclude, rescan_minutes and folder_sizes,
+# which are read when the daemon starts (`rn quit`, then any `rn` command
+# starts it again).
 #
 # The window's look (font, colours, corners, icon theme) is theme.toml, in
 # the same folder.
@@ -23,6 +24,9 @@ dirs = ["~"]
 exclude = []
 # How often the daemon rebuilds the index, in minutes (at least 1).
 rescan_minutes = 30
+# Folder sizes remembered until the daemon stops, to show at once while a
+# folder is counted again; the oldest go first. 0: no limit.
+folder_sizes = 1000
 # Open terminal runs this command in the selected folder or a file's parent.
 # Shift+Return does the same unless the footer shows Run for a program.
 terminal = "foot"
