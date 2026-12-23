@@ -1,4 +1,5 @@
-//! Clipboard preview data shared by frontends.
+//! Preview data shared by frontends: a clipboard entry's, and the shape of
+//! any other.
 
 use super::{self as clipboard, Entry, Kind, Store};
 use std::path::Path;
@@ -9,11 +10,15 @@ const TEXT_MAX: usize = 64 << 10;
 pub enum Body {
     Image(Option<image::RgbaImage>),
     Text(String),
+    /// The icon of a file of this MIME type.
+    Icon(String),
 }
 
 pub struct Content {
     pub body: Body,
     pub details: Vec<(&'static str, String)>,
+    /// Columns the details are laid out in.
+    pub columns: usize,
 }
 
 /// Loads the preview for a history entry, including its display details.
@@ -73,7 +78,11 @@ pub fn read(data: &Path, entry: &Entry) -> Option<Content> {
     if entry.pinned {
         details[0].1.push_str(" · Pinned");
     }
-    Some(Content { body, details })
+    Some(Content {
+        body,
+        details,
+        columns: 2,
+    })
 }
 
 /// At most `max` bytes of `text`, cut on a character boundary.

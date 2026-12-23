@@ -10,6 +10,7 @@ mod copy;
 mod daemon;
 mod dialog;
 mod favicons;
+mod file_preview;
 mod footer;
 mod icons;
 mod loader;

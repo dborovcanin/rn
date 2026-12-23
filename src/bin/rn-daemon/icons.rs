@@ -107,6 +107,21 @@ pub fn set(image: &gtk::Image, names: &[&str]) {
     }
 }
 
+/// Shows the icon of files of `content_type` in `image`.
+pub fn set_for_type(image: &gtk::Image, content_type: &str) {
+    if content_type == "inode/directory" {
+        return set(image, &["folder"]);
+    }
+    let icon = gio::content_type_get_icon(content_type);
+    match icon.downcast_ref::<gio::ThemedIcon>() {
+        Some(themed) => {
+            let names = themed.names();
+            set(image, &names.iter().map(|n| n.as_str()).collect::<Vec<_>>());
+        }
+        None => image.set_from_gicon(&icon),
+    }
+}
+
 /// An image of the first of `names` a theme has, at GTK's default size.
 pub fn image(names: &[&str]) -> gtk::Image {
     let image = gtk::Image::new();

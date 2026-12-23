@@ -73,7 +73,7 @@ pub const VIEWS: &[View] = &[
         prefix: Some("f"),
         lists_when_empty: true,
         kind: Kind::Files,
-        about: "files and folders by name",
+        about: "files and folders by name, with a preview",
     },
     View {
         name: "clipboard",

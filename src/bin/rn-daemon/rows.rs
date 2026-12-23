@@ -640,14 +640,7 @@ impl RowList {
             } => icons::set(image, &["application-x-executable"]),
             Icon::File { path, .. } => {
                 let (content_type, _) = gio::content_type_guess(Some(path.as_str()), None);
-                let icon = gio::content_type_get_icon(&content_type);
-                match icon.downcast_ref::<gio::ThemedIcon>() {
-                    Some(themed) => {
-                        let names = themed.names();
-                        icons::set(image, &names.iter().map(|n| n.as_str()).collect::<Vec<_>>());
-                    }
-                    None => image.set_from_gicon(&icon),
-                }
+                icons::set_for_type(image, &content_type);
             }
         }
     }

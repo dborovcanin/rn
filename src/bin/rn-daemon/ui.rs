@@ -1,5 +1,5 @@
 //! The window: a search field and a list, on a layer surface above other
-//! windows, plus a preview pane in the clipboard view. Hidden between uses,
+//! windows, plus a preview pane in the clipboard and files views. Hidden between uses,
 //! not destroyed, so showing it is instant; and showing it again on the same
 //! view and query rebuilds nothing.
 
@@ -15,7 +15,7 @@ use crate::icons;
 use crate::loader::Loader;
 use crate::output::Output;
 use crate::prefault;
-use crate::preview::Preview;
+use crate::preview::{Preview, Source};
 use crate::rows::{Action, Card, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
@@ -46,8 +46,8 @@ use std::time::{Duration, Instant};
 
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
-/// The list's width beside the clipboard preview.
-const CLIP_LIST_WIDTH: i32 = 380;
+/// The list's width beside the preview.
+const PREVIEWED_LIST_WIDTH: i32 = 380;
 /// Apps listed for a query in the apps view.
 const MAX_APPS: usize = 50;
 const ROOT_FILES: usize = 100;
@@ -610,12 +610,12 @@ impl Launcher {
         }
     }
 
-    fn apply_clipboard_width(&self, clipboard: bool) {
+    fn apply_list_width(&self, previewed: bool) {
         let (width, _) = self.window_size.get();
-        let clip_width = (width.saturating_mul(2) / 5).clamp(1, CLIP_LIST_WIDTH);
+        let beside = (width.saturating_mul(2) / 5).clamp(1, PREVIEWED_LIST_WIDTH);
         self.rows
             .scroller
-            .set_size_request(if clipboard { clip_width } else { -1 }, -1);
+            .set_size_request(if previewed { beside } else { -1 }, -1);
     }
 
     /// A copy was recorded: a shown history lists it.
@@ -741,7 +741,7 @@ impl Launcher {
         let resized = self.window_size.replace(size) != size;
         if resized {
             self.apply_window_size();
-            self.apply_clipboard_width(self.kind() == Kind::Clipboard);
+            self.apply_list_width(has_preview(self.kind()));
         }
         if resized
             && let Some(surface) = self.window.surface()
@@ -2468,6 +2468,10 @@ impl Launcher {
             self.window.set_visible(true);
             self.window.present();
             self.schedule_favicons();
+            // Dropped when it was hidden; the files listed may be as they were.
+            if self.kind() == Kind::Files {
+                self.update_preview();
+            }
         }
         let field = match self.kind() {
             Kind::Ai => &self.chat.input,
@@ -2543,7 +2547,7 @@ impl Launcher {
             self.output.root.set_visible(false);
             self.output.clear();
         }
-        self.view.set(view);
+        let changed = self.view.replace(view) != view;
         if chat {
             self.load_models();
         }
@@ -2557,12 +2561,18 @@ impl Launcher {
         self.footer.set_status("");
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
-        let clipboard = kind == Kind::Clipboard;
-        self.preview.root.set_visible(clipboard);
-        self.rows.scroller.set_hexpand(!clipboard);
-        self.apply_clipboard_width(clipboard);
-        if !clipboard {
+        let previewed = has_preview(kind);
+        self.preview.root.set_visible(previewed);
+        self.rows.scroller.set_hexpand(!previewed);
+        self.apply_list_width(previewed);
+        if changed || !previewed {
             self.preview.clear();
+        }
+        self.preview.set_empty_text(match kind {
+            Kind::Clipboard => "Nothing copied yet",
+            _ => "No file selected",
+        });
+        if kind != Kind::Clipboard {
             self.cancel_favicons();
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
@@ -3328,6 +3338,7 @@ impl Launcher {
             // A page added: the selection stays on its first row, where
             // "Show more" was.
             self.rows.set(files, self.files_shown.get() > FILES_LIMIT);
+            self.update_preview();
         }
     }
 
@@ -3476,18 +3487,20 @@ impl Launcher {
     }
 
     fn update_preview(&self) {
-        if self.kind() != Kind::Clipboard {
+        if !has_preview(self.kind()) {
             return;
         }
-        let entry = match self.rows.selected().and_then(|i| self.rows.action(i)) {
+        let source = match self.rows.selected().and_then(|i| self.rows.action(i)) {
             Some(Action::Clip(id)) => self
                 .clip
                 .borrow()
                 .as_ref()
-                .and_then(|clip| clip.entry(id).cloned()),
+                .and_then(|clip| clip.entry(id).cloned())
+                .map(|entry| Source::Entry(entry, self.entry.text().into())),
+            Some(Action::OpenPath { path, .. }) => Some(Source::File(path.into())),
             _ => None,
         };
-        self.preview.request(entry, &self.entry.text());
+        self.preview.request(source);
     }
 
     fn actions_open(&self) -> bool {
@@ -4280,6 +4293,11 @@ impl Launcher {
             self.rows.len()
         )
     }
+}
+
+/// The views that show what is selected beside the list.
+fn has_preview(kind: Kind) -> bool {
+    matches!(kind, Kind::Clipboard | Kind::Files)
 }
 
 fn text_search_directory(script: &Script) -> Option<usize> {

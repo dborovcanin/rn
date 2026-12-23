@@ -33,6 +33,8 @@ Usable day to day:
   like, into a flat list of paths; the daemon maps it and searches it on
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
   With an empty query, Files lists files and folders picked in rn, newest first.
+  Beside the list, Files shows the selected picture, the start of a text, or
+  the type's icon, above the name, path, type, size and last change.
   Return opens a file and Ctrl+Return opens its folder. Shift+Return runs
   the selected program directly when the footer shows **Run**. This includes
   executable ELF files and executables in `PATH` without a matching desktop
@@ -288,7 +290,7 @@ bindsym $mod+c exec rn toggle clipboard
 |---|---|---|
 | | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar and Emoji whose name matches, in one ranking; files (from 2 characters); the same matched by description |
 | `a:` | Applications | apps; all of them, most used first, before you type |
-| `f:` | Files | files and directories |
+| `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
 | `!` | Bash in root | run a command on activation |
