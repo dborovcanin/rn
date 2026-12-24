@@ -3723,7 +3723,7 @@ impl Launcher {
                 }
             }
             Some(open @ Action::Launch(id)) => {
-                add("Open application", "system-run-symbolic", "↵", open.clone());
+                add("Open", "system-run-symbolic", "↵", open.clone());
                 let apps = self.apps.borrow();
                 if let Some(app) = apps.iter().find(|a| a.id() == id) {
                     add("Copy application name", COPY, "", copy(app.name.clone()));
@@ -4533,11 +4533,10 @@ fn unset_for_children() -> &'static [&'static str] {
 /// What Return does to a row, or the key it has instead.
 fn first_hint(action: &Action) -> Option<Hint> {
     let label = match action {
-        Action::Launch(_) => "Open application",
         Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => "Open view",
         Action::OpenUrl(_) => "Open in browser",
         Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
-        Action::OpenPath { .. } => "Open",
+        Action::Launch(_) | Action::OpenPath { .. } => "Open",
         Action::Copy { .. } | Action::Emoji(_) | Action::Clip(_) => "Copy",
         Action::Bash | Action::Quick(_) => "Run",
         Action::Script(_) => "Run script",

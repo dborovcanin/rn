@@ -381,7 +381,7 @@ fn an_app_rescan_waits_for_the_actions_menu_to_close() {
     session.rn(&["open", "apps", "Zqxmenu"]);
     session.wait_titles("one app", |t| t == ["Zqxmenu B"]);
     session.rn(&["press", "alt+Return"]);
-    let menu = session.wait_titles("its actions", |t| t[0] == "Open application");
+    let menu = session.wait_titles("its actions", |t| t[0] == "Open");
     install("a", "A");
     // Past the rescan's 500 ms: the menu is still open.
     std::thread::sleep(Duration::from_millis(1500));

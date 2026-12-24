@@ -355,7 +355,7 @@ also work without the panel. Escape closes it.
 |---|---|
 | File | Open, run (programs only), open containing folder, open terminal, copy path, copy filename, run a file action script |
 | Folder | Open, search text, open terminal, copy path, copy folder name, run a file action script |
-| Application | Open application, copy application name, copy desktop ID |
+| Application | Open, copy application name, copy desktop ID |
 | Web search | Open in browser, copy URL |
 | Calculation with an alternate copy format | Copy result, copy with expression |
 | Clipboard entry | Copy, pin or unpin, delete, pause or resume recording |
