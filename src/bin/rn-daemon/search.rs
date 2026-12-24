@@ -84,6 +84,23 @@ impl FileSearch {
         *self.waiting.borrow_mut() = Some(source);
     }
 
+    /// Counts every match of `query` at idle priority, unless a newer query
+    /// than `generation` comes first: nothing is sent then.
+    pub fn count(&self, generation: u64, query: String) -> async_channel::Receiver<usize> {
+        let (done, counted) = async_channel::bounded(1);
+        let (index, current) = (self.index.borrow().clone(), self.current.clone());
+        std::thread::spawn(move || {
+            // SAFETY: on Linux this changes the calling thread alone, and
+            // the threads it starts inherit it.
+            unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
+            let stale = || current.load(Ordering::Relaxed) != generation;
+            if let Some(count) = index.count(&query, &stale) {
+                let _ = done.send_blocking(count);
+            }
+        });
+        counted
+    }
+
     /// Lets go of the index pages the searches mapped in, for a hidden
     /// window: clean page cache, but counted as this process's memory while
     /// mapped (74 MB for a home of 760k paths).

@@ -114,7 +114,13 @@ fn real_index_search_when_given() {
             })
             .collect();
         times.sort();
-        eprintln!("  {query:>8}: {:?}", times[1]);
+        let start = Instant::now();
+        let count = index.count(query, &|| false).unwrap();
+        eprintln!(
+            "  {query:>8}: {:?}, all {count} counted in {:?}",
+            times[1],
+            start.elapsed()
+        );
     }
     let (median, max) = time_typing(&index, 3);
     eprintln!(

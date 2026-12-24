@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Keep extra text matches for reranking with file times and history.
 pub const CANDIDATES_PER_RESULT: usize = 4;
+/// Counting every match leaves the other cores to searches.
+const COUNT_THREADS: usize = 4;
 
 /// One path a query found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,6 +248,34 @@ impl FileIndex {
                 })
                 .collect(),
         )
+    }
+
+    /// How many paths `query` finds in all: `search` skips those that cannot
+    /// make its results. Slower, on few threads; `None` once cancelled.
+    pub fn count(&self, query: &str, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<usize> {
+        let bytes = self.bytes();
+        if query.trim().is_empty() || bytes.is_empty() {
+            return Some(0);
+        }
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let needles = needles(query);
+        let threads = COUNT_THREADS.min(bytes.len() / (256 << 10) + 1);
+        std::thread::scope(|scope| {
+            let workers: Vec<_> = split(bytes, threads)
+                .into_iter()
+                .map(|(start, end)| {
+                    let (pattern, needles) = (&pattern, &needles);
+                    let lines = &bytes[start..end];
+                    scope.spawn(move || {
+                        count_lines(lines, pattern, needles, &self.prefix, cancelled)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|w| w.join().ok().flatten())
+                .sum::<Option<usize>>()
+        })
     }
 }
 
@@ -534,6 +564,41 @@ fn search_chunk(
     Some((heap, qualified))
 }
 
+/// How many of `lines` match as in `search_chunk`: by name, or with their
+/// directories.
+fn count_lines(
+    lines: &[u8],
+    pattern: &Pattern,
+    needles: &[Vec<u8>],
+    prefix: &[u8],
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<usize> {
+    let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
+    let mut buf = Vec::new();
+    let mut indices = Vec::new();
+    let mut matches = |text: &[u8]| {
+        (!text.is_ascii() || needles.iter().all(|n| has_subsequence(text, n)))
+            && std::str::from_utf8(text).is_ok_and(|text| {
+                let text = Utf32Str::new(text, &mut buf);
+                crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
+            })
+    };
+    let (mut count, mut line_start) = (0, 0);
+    for (seen, line_end) in memchr_iter(b'\n', lines).enumerate() {
+        if seen % 4096 == 0 && cancelled() {
+            return None;
+        }
+        let line = &lines[line_start..line_end];
+        line_start = line_end + 1;
+        let trimmed = line.strip_suffix(b"/").unwrap_or(line);
+        let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
+        if matches(name) || matches(line.strip_prefix(prefix).unwrap_or(line)) {
+            count += 1;
+        }
+    }
+    Some(count)
+}
+
 /// `threads` byte ranges covering `bytes`, each ending at a line end.
 fn split(bytes: &[u8], threads: usize) -> Vec<(usize, usize)> {
     let mut chunks = Vec::with_capacity(threads);
@@ -693,6 +758,31 @@ mod tests {
     fn empty_index_and_query_find_nothing() {
         assert!(found(&FileIndex::from_bytes(b""), "x").is_empty());
         assert!(found(&index(&["/a"]), "  ").is_empty());
+    }
+
+    #[test]
+    fn the_count_is_every_match_past_the_limit() {
+        let mut paths: Vec<String> = (0..500)
+            .map(|i| format!("/home/u/a/report{i}.md"))
+            .collect();
+        paths.extend((0..300).map(|i| format!("/home/u/reports/x{i}/")));
+        paths.extend(["/home/u/é/Žreport".into(), "/home/u/projects/rn/".into()]);
+        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
+        let index = index(&refs);
+        assert_eq!(index.count("report", &never), Some(801));
+        for query in [
+            "report",
+            "reports x1",
+            "projects rn",
+            "ž",
+            "!report",
+            "zzz",
+            " ",
+        ] {
+            let all = index.search(query, 10_000, &never).unwrap().len();
+            assert_eq!(index.count(query, &never), Some(all), "{query:?}");
+        }
+        assert_eq!(index.count("report", &|| true), None);
     }
 
     #[test]

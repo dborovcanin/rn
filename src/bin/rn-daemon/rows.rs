@@ -291,14 +291,19 @@ impl RowList {
         self.rows.borrow().len()
     }
 
-    /// How many results are listed, and whether a row offers more of them.
-    pub fn count(&self) -> (usize, bool) {
-        let rows = self.rows.borrow();
-        let more = rows.iter().any(|r| r.action == Action::MoreFiles);
-        let results = rows
-            .iter()
-            .filter(|r| !matches!(r.action, Action::MoreFiles | Action::Nothing));
-        (results.count(), more)
+    /// How many files and other results are listed, and whether a row offers
+    /// more files.
+    pub fn count(&self) -> (usize, usize, bool) {
+        let (mut files, mut others, mut more) = (0, 0, false);
+        for row in self.rows.borrow().iter() {
+            match row.action {
+                Action::OpenPath { .. } => files += 1,
+                Action::MoreFiles => more = true,
+                Action::Nothing => {}
+                _ => others += 1,
+            }
+        }
+        (files, others, more)
     }
 
     /// Shows the rows' icons again, from a new icon theme.

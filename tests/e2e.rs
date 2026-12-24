@@ -523,6 +523,27 @@ fn a_search_shows_how_many_results_it_found() {
     assert!(shows(""));
 }
 
+#[test]
+fn files_past_those_listed_are_counted() {
+    let names: Vec<String> = (0..450).map(|i| format!("many/zqxfile{i}.md")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let Some(session) = session_with_files(&names) else {
+        return;
+    };
+    install_app(&session, "alpha", "Zqx File App");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqxfile"]);
+    session.wait_titles("root for zqxfile", |t| t.len() == 102);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // The app and every file, past the 100 listed and the 400 ranked.
+    while !session.rn(&["mem"]).0.contains("count \"Results (451)\"") {
+        let shown = session.rn(&["mem"]).0;
+        assert!(std::time::Instant::now() < deadline, "{shown}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Installs an app whose launch writes `id` to `~/picked`.
 fn install_app(session: &Session, id: &str, name: &str) {
     let apps = session.path("data/applications");

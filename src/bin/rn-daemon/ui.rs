@@ -78,6 +78,9 @@ const CLIP_ROWS: usize = 100;
 /// arrive, so they do not drop out on every key; files slower than this
 /// leave the apps alone.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
+/// Files not counted by then show as `100+`: counting 890k paths takes 40 to
+/// 190 ms.
+const COUNTED_AFTER: Duration = Duration::from_millis(300);
 /// Reads `config.toml` for what the window shows: the footer's formats and
 /// whether anything moves. The rest is for the caller.
 fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
@@ -161,6 +164,8 @@ pub struct Launcher {
     results: gtk::Label,
     /// Matches past the most rows the view lists.
     unlisted: Cell<usize>,
+    /// Every file the query finds, once counted (see `count_files`).
+    files_total: Cell<Option<usize>>,
     actions: OnceCell<Rc<RowList>>,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
@@ -437,6 +442,7 @@ impl Launcher {
             rows,
             results,
             unlisted: Cell::new(0),
+            files_total: Cell::new(None),
             actions: OnceCell::new(),
             preview,
             calendar: OnceCell::new(),
@@ -2825,6 +2831,7 @@ impl Launcher {
         self.files_pending.set(false);
         self.files_shown.set(FILES_LIMIT);
         self.unlisted.set(0);
+        self.files_total.set(None);
         self.stop_root_wait();
         // Listing the same query again: what waited for it still does.
         let stale = self.root_stale.take() && keep_selection;
@@ -3047,12 +3054,39 @@ impl Launcher {
             _ => false,
         } && !query.is_empty();
         if counted {
-            let (listed, more) = self.rows.count();
-            let count = listed + self.unlisted.get();
-            let more = if more { "+" } else { "" };
+            let (files, others, more) = self.rows.count();
+            let total = self.files_total.get().filter(|_| more);
+            let count = others + self.unlisted.get() + total.map_or(files, |t| t.max(files));
+            let more = if more && total.is_none() { "+" } else { "" };
             self.results.set_text(&format!("Results ({count}{more})"));
         }
         self.results.set_visible(counted);
+    }
+
+    /// Counts the files past those listed, in the background. The last count
+    /// stays meanwhile, unless this takes longer than `COUNTED_AFTER`.
+    fn count_files(&self, generation: u64, query: String) {
+        let counted = self.files.count(generation, query);
+        let me = self.me.clone();
+        glib::spawn_future_local(async move {
+            let Ok(total) = counted.recv().await else {
+                return;
+            };
+            if let Some(this) = me.upgrade()
+                && this.generation.get() == generation
+            {
+                this.files_total.set(Some(total));
+                this.show_count();
+            }
+        });
+        let me = self.me.clone();
+        glib::timeout_add_local_once(COUNTED_AFTER, move || {
+            if let Some(this) = me.upgrade()
+                && this.generation.get() == generation
+            {
+                this.show_count();
+            }
+        });
     }
 
     /// Keeps the best `limit` of `found`, counting the rest.
@@ -3318,7 +3352,11 @@ impl Launcher {
             limit,
         );
         self.show_files(ranked, more, &found.query);
-        self.show_count();
+        if more && self.files_total.get().is_none() {
+            self.count_files(found.generation, found.query);
+        } else {
+            self.show_count();
+        }
         if kind == Kind::Root {
             self.run_root_pick();
         }
