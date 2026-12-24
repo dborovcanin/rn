@@ -1879,6 +1879,58 @@ fn root_lists_what_is_used_most_before_typing_unless_compact() {
     session.wait_titles("used first", |t| t.first().is_some_and(|t| t == "Zz tool"));
 }
 
+#[test]
+fn a_view_set_compact_lists_only_once_something_is_typed() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let apps = session.path("data").join("applications");
+    std::fs::create_dir_all(&apps).unwrap();
+    std::fs::write(
+        apps.join("zqx.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Zqx Alpha\nExec=true\n",
+    )
+    .unwrap();
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    let config = config.join("config.toml");
+    let views = ["apps", "files", "clipboard", "scripts", "weather", "emoji"];
+    let compact: String = views
+        .iter()
+        .map(|view| format!("[views.{view}]\ncompact = true\n"))
+        .collect();
+    std::fs::write(&config, compact).unwrap();
+    let alone = || {
+        let mem = session.rn(&["mem"]).0;
+        mem.contains("list shown false") && mem.contains("rows 0")
+    };
+
+    for view in views {
+        session.rn(&["toggle", view]);
+        assert!(alone(), "{view}: {}", session.rn(&["mem"]).0);
+    }
+    // A copy recorded meanwhile is not listed behind the field.
+    session.rn(&["open", "clipboard", ""]);
+    copy(&session, &[], b"zqx copied");
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(alone(), "{}", session.rn(&["mem"]).0);
+    session.rn(&["type", "zqx"]);
+    session.wait_titles("the copy", |t| t == ["zqx copied"]);
+
+    session.rn(&["open", "apps", ""]);
+    session.rn(&["type", "zqx"]);
+    session.wait_titles("typed", |t| t == ["Zqx Alpha"]);
+    assert!(session.rn(&["mem"]).0.contains("list shown true"));
+    session.rn(&["type", ""]);
+    assert!(alone(), "cleared: {}", session.rn(&["mem"]).0);
+
+    // The shown view follows a change of its setting.
+    std::fs::write(&config, "[views.apps]\ncompact = false\n").unwrap();
+    session.rn(&["reload"]);
+    session.wait_titles("full again", |t| t.contains(&"Zqx Alpha".to_string()));
+    assert!(session.rn(&["mem"]).0.contains("list shown true"));
+}
+
 /// A stand-in for `xdg-open` that writes what it was given to `~/opened`.
 fn fake_xdg_open(session: &mut Session) {
     use std::os::unix::fs::PermissionsExt;

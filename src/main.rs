@@ -276,8 +276,11 @@ fn check() -> ExitCode {
         let prefix = view.typed_prefix().unwrap_or_default();
         println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
     }
-    let rn::config::Config { web, quick, .. } = rn::config::load();
-    let (prefixes, mut warnings) = rn::web::prefixes(&web);
+    let config = rn::config::load();
+    let mut warnings = config.view_warnings();
+    let rn::config::Config { web, quick, .. } = config;
+    let (prefixes, mut wrong) = rn::web::prefixes(&web);
+    warnings.append(&mut wrong);
     println!("web search");
     for (prefix, i) in &prefixes {
         let engine = &web.engines[*i];

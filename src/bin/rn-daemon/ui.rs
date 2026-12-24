@@ -177,8 +177,8 @@ pub struct Launcher {
     loader: Rc<Loader>,
     /// The view shown, an index into `VIEWS`.
     view: Cell<usize>,
-    /// `[window] compact`: root is the field alone until something is typed.
-    compact: Cell<bool>,
+    /// Which of `VIEWS` are the field alone until something is typed.
+    compact: Cell<[bool; VIEWS.len()]>,
     window_size: Cell<(i32, i32)>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
@@ -377,13 +377,10 @@ impl Launcher {
         let footer = Footer::new();
         let config = apply_config(&footer, &[&loader, &chat_loader]);
         preview.set_sizes_kept(config.files.folder_sizes);
+        let compact = config.compact();
         window.set_default_size(
             config.window.width,
-            if config.window.compact {
-                1
-            } else {
-                config.window.height
-            },
+            if compact[0] { 1 } else { config.window.height },
         );
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
@@ -447,7 +444,7 @@ impl Launcher {
             },
             loader,
             view: Cell::new(0),
-            compact: Cell::new(config.window.compact),
+            compact: Cell::new(compact),
             window_size: Cell::new((config.window.width, config.window.height)),
             quiet: Cell::new(false),
             generation: Cell::new(0),
@@ -646,8 +643,10 @@ impl Launcher {
     pub fn clip_changed(&self) {
         if self.window.is_visible() && self.kind() == Kind::Clipboard {
             self.clip.borrow_mut().take();
-            self.set_clip_rows(&self.entry.text());
-            self.show_clip_status();
+            if self.body.get_visible() {
+                self.set_clip_rows(&self.entry.text());
+                self.show_clip_status();
+            }
         }
     }
 
@@ -727,6 +726,7 @@ impl Launcher {
             }
         }
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
+        let compact = config.compact();
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
             if self.entry.text().is_empty() {
@@ -775,8 +775,8 @@ impl Launcher {
             self.center_on(&monitor);
         }
         // Root may list a menu, a script, an engine or the weather as it was.
-        let compact = config.window.compact;
-        let changed = self.compact.replace(compact) != compact;
+        let view = self.view.get();
+        let changed = self.compact.replace(compact)[view] != compact[view];
         if changed || self.kind() == Kind::Root {
             if self.window.is_visible() {
                 self.refresh_inner(true);
@@ -1159,7 +1159,9 @@ impl Launcher {
                 match this.kind() {
                     _ if !this.window.is_visible() => {}
                     Kind::Root => this.refresh(),
-                    Kind::Weather if this.entry.text().trim().is_empty() => {
+                    Kind::Weather
+                        if this.entry.text().trim().is_empty() && this.body.get_visible() =>
+                    {
                         this.rows.set(this.weather_rows(""), false);
                     }
                     _ => {}
@@ -2469,7 +2471,7 @@ impl Launcher {
         let stale = !shown
             && match VIEWS[view].kind {
                 Kind::Clipboard | Kind::Calendar | Kind::Emoji => true,
-                Kind::Root => query.is_empty() && !self.compact.get(),
+                Kind::Root => query.is_empty() && !self.compact.get()[view],
                 _ => false,
             };
         let unsettled = !shown && !self.settled.get();
@@ -2836,15 +2838,13 @@ impl Launcher {
         let stale = self.root_stale.take() && keep_selection;
         let pick = self.root_pick.take().filter(|_| keep_selection);
         let text = self.entry.text().to_string();
-        let view = &VIEWS[self.view.get()];
         // Compact: the field alone until something is typed. A shown window
         // does not resize to new content by itself; asking the surface for a
         // new layout does, in place, where hiding and showing it again blinks.
         let kind = self.kind();
         let full = !text.is_empty()
-            || view.lists_when_empty
             || matches!(kind, Kind::Script | Kind::Web | Kind::Quick)
-            || kind == Kind::Root && !self.compact.get();
+            || !self.compact.get()[self.view.get()];
         if self.body.get_visible() != full {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
@@ -2855,6 +2855,13 @@ impl Launcher {
             .set_visible(kind == Kind::Root && !text.starts_with('!'));
         let mut searching = false;
         match kind {
+            // No rows behind the field alone, where Return would pick one
+            // unseen; nor later, from a place still looked up.
+            _ if !full => {
+                self.files.cancel(generation);
+                self.schedule_place(String::new(), 0);
+                self.rows.set(Vec::new(), false);
+            }
             Kind::Ai => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
@@ -2912,12 +2919,7 @@ impl Launcher {
             }
             Kind::Root if text.is_empty() => {
                 self.files.cancel(generation);
-                let rows = if self.compact.get() {
-                    Vec::new()
-                } else {
-                    self.top_rows()
-                };
-                self.rows.set_results(rows, keep_selection);
+                self.rows.set_results(self.top_rows(), keep_selection);
             }
             Kind::Root => {
                 // Time conversion or calculator; apps, menus and commands

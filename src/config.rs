@@ -2,7 +2,9 @@
 //! file is optional and holds only what differs. Sections rn does not know
 //! yet are ignored, so the config can run ahead of the binary.
 
+use crate::views::{Kind, VIEWS};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -11,6 +13,8 @@ pub struct Config {
     pub clipboard: Clipboard,
     pub footer: Footer,
     pub window: Window,
+    /// Settings of single views, by name.
+    pub views: BTreeMap<String, View>,
     pub web: Web,
     pub weather: Weather,
     pub ai: Ai,
@@ -19,12 +23,43 @@ pub struct Config {
     pub quick: toml::Table,
 }
 
+impl Config {
+    /// Which of `VIEWS` open as the search field alone until something is
+    /// typed: as `[views.<name>]` says, else `[window] compact` for root and
+    /// the view's own default for the rest.
+    pub fn compact(&self) -> [bool; VIEWS.len()] {
+        std::array::from_fn(|i| {
+            let view = &VIEWS[i];
+            let default = match view.kind {
+                Kind::Root => self.window.compact,
+                _ => !view.lists_when_empty,
+            };
+            let set = self.views.get(view.name).and_then(|v| v.compact);
+            view.can_be_compact() && set.unwrap_or(default)
+        })
+    }
+
+    /// What `[views]` asks for that rn does not do, for `rn check`.
+    pub fn view_warnings(&self) -> Vec<String> {
+        self.views
+            .iter()
+            .filter_map(|(name, set)| {
+                let Some(view) = VIEWS.iter().find(|v| v.name == name) else {
+                    return Some(format!("views.{name}: no such view"));
+                };
+                (set.compact == Some(true) && !view.can_be_compact())
+                    .then(|| format!("views.{name}: always opens full; compact is ignored"))
+            })
+            .collect()
+    }
+}
+
 /// The AI chat: which backend answers, and the backends by name.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Ai {
     pub default: String,
-    pub backends: std::collections::BTreeMap<String, AiBackend>,
+    pub backends: BTreeMap<String, AiBackend>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -150,7 +185,8 @@ pub struct Window {
     pub width: i32,
     pub height: i32,
     /// Root shows the search field alone until something is typed. Off, it
-    /// opens full, listing the apps and scripts used most.
+    /// opens full, listing the apps and scripts used most. `[views]` sets it
+    /// for the other views.
     pub compact: bool,
     /// Moving parts: the loading bar, and GTK's own animations. Off, the
     /// loading bar is a still line.
@@ -166,6 +202,15 @@ impl Default for Window {
             animations: true,
         }
     }
+}
+
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct View {
+    /// The search field alone until something is typed; the view's default
+    /// without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compact: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -315,6 +360,41 @@ mod tests {
     fn window_dimensions_must_be_positive() {
         assert!(parse("[window]\nwidth = 0\n").is_err());
         assert!(parse("[window]\nheight = -1\n").is_err());
+    }
+
+    #[test]
+    fn views_open_compact_as_set_or_by_default() {
+        let compact = |text: &str| -> Vec<&str> {
+            let compact = parse(text).unwrap().compact();
+            let views = VIEWS.iter().zip(compact);
+            views.filter(|(_, c)| *c).map(|(v, _)| v.name).collect()
+        };
+        assert_eq!(compact(""), ["root", "calc"]);
+        assert_eq!(compact("[window]\ncompact = false\n"), ["calc"]);
+        assert_eq!(
+            compact("[views.apps]\ncompact = true\n[views.calc]\ncompact = false\n"),
+            ["root", "apps"]
+        );
+        // Root's own setting is the closer one.
+        assert_eq!(
+            compact("[window]\ncompact = false\n[views.root]\ncompact = true\n"),
+            ["root", "calc"]
+        );
+        assert_eq!(compact("[views.ai]\ncompact = true\n"), ["root", "calc"]);
+    }
+
+    #[test]
+    fn views_that_cannot_be_set_are_warned_about() {
+        let warnings = |text: &str| parse(text).unwrap().view_warnings();
+        assert!(warnings("[views.apps]\ncompact = true\n").is_empty());
+        assert!(warnings("[views.calendar]\ncompact = false\n").is_empty());
+        assert_eq!(
+            warnings("[views.calendar]\ncompact = true\n[views.app]\ncompact = true\n"),
+            [
+                "views.app: no such view",
+                "views.calendar: always opens full; compact is ignored"
+            ]
+        );
     }
 
     #[test]

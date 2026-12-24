@@ -133,6 +133,7 @@ Usable day to day:
   action menus, scripts, Weather, Calendar and Emoji share one ranking in root.
 - **Compact mode** (the default): the field alone until you type. With
   `[window] compact = false` the window opens full, with what you use most.
+  `[views.apps] compact = true` does it for a single view.
 
 Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
 and hide; showing the window or typing a key takes about 1 ms end to end.
@@ -536,6 +537,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[clipboard]` | recording, retention, and link favicons |
 | `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. |
 | `[window]` | width, full height, compact mode, animations |
+| `[views.<name>]` | `compact` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[quick]` | the quick action menus |
@@ -545,6 +547,16 @@ Set `[window]` `width` and `height` in logical pixels. The defaults are
 960 × 620. Compact search uses the configured width and shows only the
 search field until results appear. GTK may grow the window to fit its
 contents if a dimension is too small.
+
+`[window] compact` is for the root search. Other views open full, except
+`calc`; to open one as the search field alone, set it by name:
+
+```toml
+[views.apps]
+compact = true
+```
+
+`calendar` and `ai` always open full.
 
 `rn reload` applies every setting but these, which are read when the
 daemon starts (`rn quit`, then any `rn` command): `[clipboard]`, and

@@ -44,7 +44,8 @@ pub struct View {
     /// colon.
     pub prefix: Option<&'static str>,
     /// Lists everything before anything is typed; otherwise the window stays
-    /// compact (the search field alone) until the first character.
+    /// compact (the search field alone) until the first character. The
+    /// default, which `[views.<name>] compact` changes.
     pub lists_when_empty: bool,
     pub kind: Kind,
     /// What it finds, for `rn help`.
@@ -135,6 +136,12 @@ pub const VIEWS: &[View] = &[
 ];
 
 impl View {
+    /// Whether it can open as the search field alone. The calendar's keys move
+    /// in the month shown, and the chat has a field of its own.
+    pub fn can_be_compact(&self) -> bool {
+        !matches!(self.kind, Kind::Calendar | Kind::Ai)
+    }
+
     /// The prefix as typed: `a:`, or `=`.
     pub fn typed_prefix(&self) -> Option<String> {
         let prefix = self.prefix?;
