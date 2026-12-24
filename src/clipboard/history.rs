@@ -9,7 +9,7 @@ pub struct History {
     entries: Vec<Entry>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Edit {
     TogglePin,
     Delete,

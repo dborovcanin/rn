@@ -201,7 +201,6 @@ window.rn {{ background: transparent; }}
 scrolledwindow {{ background: transparent; color: inherit; }}
 list.rows {{ background: transparent; color: inherit; }}
 .single .title {{ transform: translateY({single}); }}
-.results {{ opacity: 0.6; font-size: {small}; font-weight: 600; margin: 0 10px 6px 10px; }}
 list.rows > row {{
   background: transparent; color: inherit;
   border-radius: {item}px; padding: 6px 10px;
@@ -324,6 +323,14 @@ textview, textview text {{ background: transparent; color: inherit; }}
   background: {shade}; margin: {bw}px; border-radius: {inner_radius}px;
   animation: appear 120ms ease-out;
 }}
+.actions {{
+  background: {solid}; color: {fg_hex}; font-family: "{family}"; font-size: {base};
+  border: 1px solid {line}; border-radius: {card_radius}px; padding: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+}}
+.actions-title {{ opacity: 0.6; font-size: {small}; padding: 4px 10px 6px 10px; }}
+.actions .keys {{ font-size: {small}; opacity: 0.8; }}
+.actions row.danger {{ color: {danger_hex}; }}
 .dialog {{
   background: {solid}; color: {fg_hex}; font-family: "{family}"; font-size: {base};
   border: 1px solid {danger_line}; border-radius: {radius}px; padding: 24px;

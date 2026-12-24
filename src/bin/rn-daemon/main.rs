@@ -2,6 +2,7 @@
 //! A binary of its own so that `rn`, which runs on every key press and every
 //! copy, does not load GTK.
 
+mod actions;
 mod app_watch;
 mod background;
 mod calendar;

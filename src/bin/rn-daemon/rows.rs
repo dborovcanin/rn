@@ -6,6 +6,7 @@
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib, pango};
+use rn::clipboard::Edit as ClipEdit;
 use rn::rank::Ranker;
 use rn::theme::Color;
 use std::cell::{Cell, RefCell};
@@ -15,6 +16,8 @@ use std::rc::Rc;
 use crate::{favicons, icons};
 
 const ICON_SIZE: i32 = 32;
+/// In a list of actions.
+const MENU_ICON_SIZE: i32 = 18;
 /// Favicons kept by entry; cleared when it grows past this.
 const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
@@ -50,6 +53,8 @@ pub enum Icon {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Bash,
+    /// The `!` command typed, in a terminal.
+    BashTerminal,
     Terminal(String),
     RunOnFile {
         script: std::path::PathBuf,
@@ -71,6 +76,10 @@ pub enum Action {
     RunProgram(String),
     /// Copies clipboard entry `id` back.
     Clip(i64),
+    /// Pins or deletes clipboard entry `id`.
+    EditClip(i64, ClipEdit),
+    /// Pauses or resumes clipboard recording.
+    ToggleRecording,
     /// Copies this emoji and counts the pick.
     Emoji(String),
     /// Copies `main`, or `alt` with Ctrl.
@@ -177,11 +186,15 @@ struct Slot {
     title: gtk::Label,
     subtitle: gtk::Label,
     accessory: gtk::Label,
+    /// In a menu, the accessory's keys, each as a cap.
+    keys: Option<gtk::Box>,
     pinned_star: RefCell<Option<gtk::Label>>,
     shown_icon: RefCell<Option<Icon>>,
 }
 
 pub struct RowList {
+    /// Lists actions: smaller, with keys for accessories.
+    menu: bool,
     pub scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
     slots: RefCell<Vec<Slot>>,
@@ -197,6 +210,15 @@ pub struct RowList {
 
 impl RowList {
     pub fn new() -> Rc<Self> {
+        Self::build(false)
+    }
+
+    /// A list of actions, each accessory the keys for it, as `Ctrl+C`.
+    pub fn menu() -> Rc<Self> {
+        Self::build(true)
+    }
+
+    fn build(menu: bool) -> Rc<Self> {
         let list = gtk::ListBox::new();
         list.add_css_class("rows");
         list.set_selection_mode(gtk::SelectionMode::None);
@@ -208,6 +230,7 @@ impl RowList {
             .child(&list)
             .build();
         let this = Rc::new(Self {
+            menu,
             scroller,
             list,
             slots: RefCell::default(),
@@ -329,6 +352,15 @@ impl RowList {
 
     pub fn action(&self, i: usize) -> Option<Action> {
         self.rows.borrow().get(i).map(|r| r.action.clone())
+    }
+
+    pub fn title(&self, i: usize) -> Option<String> {
+        self.rows.borrow().get(i).map(|r| r.title.clone())
+    }
+
+    /// The row whose accessory is `text`.
+    pub fn with_accessory(&self, text: &str) -> Option<usize> {
+        self.rows.borrow().iter().position(|r| r.accessory == text)
     }
 
     /// The file rows shown, with the one for more files.
@@ -493,6 +525,11 @@ impl RowList {
             } else {
                 slot.row.remove_css_class("countdown");
             }
+            if matches!(row.action, Action::EditClip(_, ClipEdit::Delete)) {
+                slot.row.add_css_class("danger");
+            } else {
+                slot.row.remove_css_class("danger");
+            }
             slot.show_card(row.card.as_ref());
             if row.card.is_some() {
                 slot.row.set_visible(true);
@@ -506,7 +543,7 @@ impl RowList {
             // An app without a subtitle is as tall as the others, so rows
             // stay in place as the list changes; its name is centred.
             let single = row.subtitle.is_empty();
-            let tall = matches!(row.action, Action::Launch(_));
+            let tall = !self.menu && matches!(row.action, Action::Launch(_));
             slot.subtitle.set_visible(!single || tall);
             if single && tall {
                 slot.line.add_css_class("single");
@@ -590,7 +627,7 @@ impl RowList {
 
     fn make_slot(&self) -> Slot {
         let icon = gtk::Image::new();
-        icon.set_pixel_size(ICON_SIZE);
+        icon.set_pixel_size(if self.menu { MENU_ICON_SIZE } else { ICON_SIZE });
         let glyph = gtk::Label::new(None);
         glyph.add_css_class("glyph");
         glyph.set_size_request(ICON_SIZE, ICON_SIZE);
@@ -615,6 +652,14 @@ impl RowList {
         content.append(&glyph);
         content.append(&text);
         content.append(&accessory);
+        let keys = self.menu.then(|| {
+            accessory.set_visible(false);
+            let keys = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            keys.set_valign(gtk::Align::Center);
+            keys.add_css_class("keys");
+            content.append(&keys);
+            keys
+        });
         let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
         holder.append(&content);
         let row = gtk::ListBoxRow::new();
@@ -629,6 +674,7 @@ impl RowList {
             title,
             subtitle,
             accessory,
+            keys,
             pinned_star: RefCell::default(),
             shown_icon: RefCell::new(None),
         }
@@ -644,7 +690,11 @@ impl RowList {
             Icon::Swatch([r, g, b]) => slot.glyph.set_markup(&format!(
                 r##"<span foreground="#{r:02x}{g:02x}{b:02x}">■</span>"##
             )),
-            Icon::Name(name) => icons::set(image, &[name]),
+            // Themes without the symbolic icon may have the full one.
+            Icon::Name(name) => match name.strip_suffix("-symbolic") {
+                Some(full) => icons::set(image, &[name, full]),
+                None => icons::set(image, &[name]),
+            },
             Icon::ClipboardLink(id) => {
                 if let Some(texture) = self.favicons.borrow().get(id) {
                     image.set_paintable(Some(texture));
@@ -673,6 +723,20 @@ impl RowList {
 
 impl Slot {
     fn set_accessory(&self, row: &Row) {
+        if let Some(keys) = &self.keys {
+            if self.accessory.text() != row.accessory {
+                self.accessory.set_text(&row.accessory);
+                while let Some(cap) = keys.first_child() {
+                    keys.remove(&cap);
+                }
+                for key in row.accessory.split('+').filter(|key| !key.is_empty()) {
+                    let cap = gtk::Label::new(Some(key));
+                    cap.add_css_class("keycap");
+                    keys.append(&cap);
+                }
+            }
+            return;
+        }
         let age = match row.action {
             Action::Clip(_) => row.accessory.strip_prefix(PINNED_STAR).map(str::trim_start),
             _ => None,

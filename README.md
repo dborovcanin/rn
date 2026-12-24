@@ -37,7 +37,7 @@ Usable day to day:
   the type's icon, above the name, path, type, size and last change. A
   folder's size on disk is counted in the background while it is selected.
   Return opens a file and Ctrl+Return opens its folder. Shift+Return runs
-  the selected program directly when the footer shows **Run**. This includes
+  the selected program directly when **Actions** lists **Run**. This includes
   executable ELF files and executables in `PATH` without a matching desktop
   entry. For other files and folders, Shift+Return opens a terminal.
   Alt+Return → **Open terminal** works for programs too.
@@ -341,8 +341,10 @@ the terminal configured under `[files]`. rn keeps no command history.
 
 ### Actions on a result
 
-Press Alt+Return when the footer shows **Actions**. Use Up and Down to
-choose an action, then Return to run it. Escape restores the result list.
+The footer shows what Return does and, for results with more to do,
+**Actions**. Press Alt+Return for a panel of them, each with its keys. Use Up
+and Down to choose an action, then Return to run it, or press its keys, which
+also work without the panel. Escape closes it.
 
 | Selected result | Available actions |
 |---|---|
@@ -351,6 +353,8 @@ choose an action, then Return to run it. Escape restores the result list.
 | Application | Open application, copy application name, copy desktop ID |
 | Web search | Open in browser, copy URL |
 | Calculation with an alternate copy format | Copy result, copy with expression |
+| Clipboard entry | Copy, pin or unpin, delete, pause or resume recording |
+| `!` command | Run, run silently, run in a terminal |
 
 **Search text** requires the [live script named `text`](#scripts) with a
 directory argument. For temperatures, **Copy with expression** copies the

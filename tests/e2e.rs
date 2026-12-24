@@ -69,6 +69,17 @@ fn session_with_files(files: &[&str]) -> Option<Session> {
     Some(session)
 }
 
+/// The selected row's actions with their keys: `Copy path Ctrl+C`.
+fn actions(session: &Session) -> Vec<String> {
+    session.rn(&["press", "alt+Return"]);
+    let rows = session.rows();
+    session.rn(&["press", "Escape"]);
+    rows.iter()
+        .map(|[title, _, keys]| format!("{title} {}", keys.trim_start_matches('*')))
+        .map(|row| row.trim_end().into())
+        .collect()
+}
+
 fn wait_for_index(session: &Session) {
     let index = session.path("cache").join("rn/files.idx");
     for _ in 0..200 {
@@ -211,11 +222,8 @@ fn shift_return_opens_a_terminal_in_the_folder() {
 
     session.rn(&["open", "files", "zqxdir"]);
     session.wait_titles("the folder", |t| t.first().is_some_and(|t| t == "zqxdir"));
-    let footer = session.rn(&["footer"]).0;
-    assert!(
-        footer.contains("Terminal") && !footer.contains("Open folder"),
-        "{footer}"
-    );
+    let shown = actions(&session);
+    assert_eq!(shown[..2], ["Open ↵", "Open terminal Shift+↵"]);
     session.rn(&["press", "shift+Return"]);
     assert_eq!(
         wait_file(&session, "started"),
@@ -226,11 +234,9 @@ fn shift_return_opens_a_terminal_in_the_folder() {
     // A file: its folder, and Ctrl+Return still opens the folder.
     session.rn(&["open", "files", "zqxnote"]);
     session.wait_titles("the file", |t| t.first().is_some_and(|t| t == "zqxnote.md"));
-    let footer = session.rn(&["footer"]).0;
-    assert!(
-        footer.contains("Terminal") && footer.contains("Open folder"),
-        "{footer}"
-    );
+    let shown = actions(&session);
+    let folder = "Open containing folder Ctrl+↵";
+    assert_eq!(shown[..3], ["Open ↵", folder, "Open terminal Shift+↵"]);
     session.rn(&["press", "shift+Return"]);
     assert_eq!(
         wait_file(&session, "started"),
@@ -266,8 +272,11 @@ fn ctrl_c_copies_the_selected_file_or_folder_path() {
     ] {
         session.rn(&["open", view, query]);
         session.wait_titles(title, |t| t.first().is_some_and(|t| t == title));
-        let footer = session.rn(&["footer"]).0;
-        assert!(footer.trim_end().ends_with("Copy path Ctrl+C"), "{footer}");
+        assert!(actions(&session).contains(&"Copy path Ctrl+C".into()));
+        // In the panel as well as without it.
+        if view == "files" {
+            session.rn(&["press", "alt+Return"]);
+        }
         assert!(session.rn(&["press", "ctrl+c"]).0.is_empty());
 
         let output = session
@@ -471,6 +480,62 @@ fn query_root_places_files_before_apps_that_only_match_keywords() {
 }
 
 #[test]
+fn actions_close_when_the_files_of_a_new_query_replace_their_row() {
+    let Some(session) = session_with_files(&["zqxone.md", "wvktwo.md"]) else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "files", "zqxone"]);
+    session.wait_titles("one", |t| t == ["zqxone.md"]);
+    // The old row stays until the new files arrive.
+    session.rn(&["open", "files", "wvktwo"]);
+    session.rn(&["press", "alt+Return"]);
+    session.wait_titles("two", |t| t == ["wvktwo.md"]);
+    assert_eq!(actions(&session)[0], "Open ↵");
+}
+
+#[test]
+fn clipboard_and_bash_actions_run_from_the_panel() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(300));
+    for text in [&b"first"[..], b"second"] {
+        copy(&session, &[], text);
+        session.rn(&["open", "clipboard"]);
+        session.wait_titles("history", |t| t.iter().any(|t| t.as_bytes() == text));
+    }
+    session.rn(&["type", "fir"]);
+    session.wait_titles("search", |t| t == ["first"]);
+    assert!(session.rn(&["footer"]).0.contains("\t1 of 2 items\t"));
+    session.rn(&["press", "alt+Return"]);
+    session.rn(&["press", "ctrl+p"]);
+    assert_eq!(actions(&session)[1], "Unpin Ctrl+P");
+    session.rn(&["press", "alt+Return"]);
+    session.rn(&["press", "Delete"]);
+    session.wait_titles("deleted", |t| t.is_empty());
+    // Nothing is selected: recording can still be paused.
+    assert_eq!(actions(&session), ["Pause recording Ctrl+Shift+P"]);
+    session.rn(&["press", "alt+Return"]);
+    session.rn(&["press", "Return"]);
+    assert!(session.rn(&["footer"]).0.contains("paused"));
+
+    let silent = "! printf done > \"$HOME/ran\"";
+    session.rn(&["open", "root", silent]);
+    assert_eq!(
+        actions(&session),
+        ["Run ↵", "Run silently Ctrl+↵", "Run in terminal Shift+↵"]
+    );
+    session.rn(&["press", "alt+Return"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(wait_file(&session, "ran"), "done");
+}
+
+#[test]
 fn root_lists_files_below_every_app() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;
@@ -523,20 +588,23 @@ fn a_search_shows_how_many_results_it_found() {
     install_app(&session, "alpha", "Zqx Alpha");
     session.rn(&["toggle"]);
     wait_for_index(&session);
-    let shows = |count: &str| session.rn(&["mem"]).0.contains(&format!("count {count:?}"));
+    let shows = |count: &str| {
+        let footer = session.rn(&["footer"]).0;
+        footer.split('\t').nth(1).unwrap_or_default().trim() == count
+    };
     assert!(shows(""), "nothing is searched for yet");
     session.rn(&["open", "root", "zqx"]);
     session.wait_titles("root for zqx", |t| t == ["Zqx Alpha", "zqxreport.md"]);
-    assert!(shows("Results (2)"));
+    assert!(shows("2 results"));
     // More match than are listed.
     session.rn(&["open", "apps", "wvk"]);
     session.wait_titles("apps for wvk", |t| t.len() == 50);
-    assert!(shows("Results (60)"));
+    assert!(shows("60 results"));
     session.rn(&["open", "apps"]);
     session.wait_titles("every app", |t| t.len() > 60);
     assert!(shows(""));
     session.rn(&["open", "apps", "zqxnothing"]);
-    assert!(shows("Results (0)"));
+    assert!(shows("No results"));
     session.rn(&["open", "root", "! ls"]);
     assert!(shows(""), "a command is not a search");
     session.rn(&["open", "root", ""]);
@@ -557,8 +625,11 @@ fn files_past_those_listed_are_counted() {
     session.wait_titles("root for zqxfile", |t| t.len() == 102);
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     // The app and every file, past the 100 listed and the 400 ranked.
-    while !session.rn(&["mem"]).0.contains("count \"Results (451)\"") {
-        let shown = session.rn(&["mem"]).0;
+    loop {
+        let shown = session.rn(&["footer"]).0;
+        if shown.contains("\t451 results\t") {
+            break;
+        }
         assert!(std::time::Instant::now() < deadline, "{shown}");
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -890,7 +961,16 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     let footer = session.rn(&["footer"]).0;
     assert_eq!(
         footer.trim_end(),
-        format!("{year}\t1 item\tCopy ↵ | Pin Ctrl+P | Delete Del | Pause Ctrl+Shift+P")
+        format!("{year}\t1 item\tCopy ↵ | Actions Alt+↵")
+    );
+    assert_eq!(
+        actions(&session),
+        [
+            "Copy ↵",
+            "Pin Ctrl+P",
+            "Delete Del",
+            "Pause recording Ctrl+Shift+P"
+        ]
     );
 
     session.rn(&["open", "calc", "6*7"]);
@@ -898,7 +978,11 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     let footer = session.rn(&["footer"]).0;
     assert_eq!(
         footer.trim_end(),
-        format!("{year}\t\tCopy ↵ | Actions Alt+↵ | Copy with expression Ctrl+↵")
+        format!("{year}\t\tCopy ↵ | Actions Alt+↵")
+    );
+    assert_eq!(
+        actions(&session),
+        ["Copy result ↵", "Copy with expression Ctrl+↵"]
     );
 
     // An empty format hides the clock; `rn reload` reads it.
@@ -1151,13 +1235,7 @@ fn a_paused_clipboard_records_nothing_until_resumed() {
     copy(&session, &[], b"while paused");
     std::thread::sleep(Duration::from_millis(300));
     assert!(session.rn(&["footer"]).0.contains("1 item · paused\t"));
-    assert!(
-        session
-            .rn(&["footer"])
-            .0
-            .trim_end()
-            .ends_with("Resume Ctrl+Shift+P")
-    );
+    assert!(actions(&session).contains(&"Resume recording Ctrl+Shift+P".into()));
 
     // The pause outlasts the daemon.
     session.rn(&["quit"]);
@@ -1457,8 +1535,7 @@ fi
         session.wait_titles("selected folder", |rows| {
             rows.first().is_some_and(|row| row == name)
         });
-        let footer = session.rn(&["footer"]).0;
-        assert!(footer.contains("Search text Ctrl+↵"), "{footer:?}");
+        assert!(actions(&session).contains(&"Search text Ctrl+↵".into()));
         session.rn(&["press", "ctrl+Return"]);
         assert!(session.rows().is_empty());
         assert!(!session.rn(&["footer"]).0.contains("Next field"));

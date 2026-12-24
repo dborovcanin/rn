@@ -3,6 +3,7 @@
 //! not destroyed, so showing it is instant; and showing it again on the same
 //! view and query rebuilds nothing.
 
+use crate::actions::{Actions, choice, has_actions, keys};
 use crate::background::{Background, ClipState};
 use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
@@ -160,13 +161,13 @@ pub struct Launcher {
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
-    /// `Results (12)` over the list.
-    results: gtk::Label,
+    /// The footer shows the number of results.
+    counted: Cell<bool>,
     /// Matches past the most rows the view lists.
     unlisted: Cell<usize>,
     /// Every file the query finds, once counted (see `count_files`).
     files_total: Cell<Option<usize>>,
-    actions: OnceCell<Rc<RowList>>,
+    actions: Actions,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
     output: Output,
@@ -354,20 +355,7 @@ impl Launcher {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.add_css_class("body");
         body.set_vexpand(true);
-        // How many results a search found, over the list and hidden with it.
-        let results = gtk::Label::new(None);
-        results.add_css_class("results");
-        results.set_xalign(0.0);
-        results.set_visible(false);
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        list.append(&results);
-        list.append(&rows.scroller);
-        rows.scroller.set_vexpand(true);
-        rows.scroller
-            .bind_property("visible", &list, "visible")
-            .sync_create()
-            .build();
-        body.append(&list);
+        body.append(&rows.scroller);
         body.append(&preview.root);
         let output = Output::new();
         body.append(&output.root);
@@ -401,6 +389,8 @@ impl Launcher {
         frame.append(&footer.root);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&frame));
+        let actions = Actions::new(FOOTER_HEIGHT);
+        overlay.add_overlay(&actions.root);
         window.set_child(Some(&overlay));
 
         let (files, found) = FileSearch::new(rn::index::path());
@@ -439,10 +429,10 @@ impl Launcher {
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
             rows,
-            results,
+            counted: Cell::new(false),
             unlisted: Cell::new(0),
             files_total: Cell::new(None),
-            actions: OnceCell::new(),
+            actions,
             preview,
             calendar: OnceCell::new(),
             output,
@@ -568,7 +558,17 @@ impl Launcher {
         let this = self.clone();
         self.entry.connect_changed(move |_| this.changed());
         let this = self.clone();
-        self.rows.connect_activate(move |i| this.activate(i, false));
+        self.rows.connect_activate(move |i| {
+            if this.actions.is_open() {
+                this.leave_actions();
+            } else {
+                this.activate(i, false);
+            }
+        });
+        let this = self.clone();
+        self.actions
+            .rows
+            .connect_activate(move |i| this.pick_action(i));
         let this = self.clone();
         self.chat.back.connect_clicked(move |_| this.leave_chat());
         let this = self.clone();
@@ -700,7 +700,7 @@ impl Launcher {
             ) {
                 if !this.window.is_visible() {
                     this.settled.set(false);
-                } else if this.actions_open() {
+                } else if this.actions.is_open() {
                     // Not closed under the user: listed again when it is.
                     this.refresh_waiting.set(true);
                     this.settled.set(false);
@@ -2432,7 +2432,7 @@ impl Launcher {
             _ => false,
         };
         if self.window.is_visible() && shows_files {
-            if self.actions_open() {
+            if self.actions.is_open() {
                 self.refresh_waiting.set(true);
             } else {
                 self.refresh_inner(true);
@@ -2583,6 +2583,7 @@ impl Launcher {
             _ => "Search",
         }));
         self.footer.set_status("");
+        self.counted.set(false);
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
         let previewed = has_preview(kind);
@@ -3035,28 +3036,38 @@ impl Launcher {
         self.listed.set(kind);
         // While files are searched the last count stays, rather than drop
         // to the apps alone and jump back on every key.
-        if !self.files_pending.get() || !self.results.get_visible() {
+        if !self.files_pending.get() || !self.counted.get() {
             self.show_count();
         }
     }
 
-    /// The number of results over the list, once something is searched for.
+    /// The number of results in the footer, once something is searched for:
+    /// there it moves nothing when it comes and goes.
     fn show_count(&self) {
         let text = self.entry.text();
         let query = text.trim();
-        let counted = match self.kind() {
-            Kind::Root => !query.starts_with('!') && query != ":",
-            Kind::Apps | Kind::Files | Kind::Clipboard | Kind::Emoji | Kind::Scripts => true,
-            _ => false,
-        } && !query.is_empty();
+        let counted = !query.is_empty()
+            && match self.kind() {
+                Kind::Root => !query.starts_with('!') && query != ":",
+                Kind::Apps | Kind::Files | Kind::Emoji | Kind::Scripts => true,
+                Kind::Clipboard => return self.show_clip_status(),
+                _ => false,
+            };
         if counted {
             let (files, others, more) = self.rows.count();
             let total = self.files_total.get().filter(|_| more);
             let count = others + self.unlisted.get() + total.map_or(files, |t| t.max(files));
-            let more = if more && total.is_none() { "+" } else { "" };
-            self.results.set_text(&format!("Results ({count}{more})"));
+            self.footer.set_status(&match count {
+                0 => "No results".into(),
+                1 => "1 result".into(),
+                _ if more && total.is_none() => format!("{count}+ results"),
+                _ => format!("{count} results"),
+            });
         }
-        self.results.set_visible(counted);
+        // A status of another kind is not this one's to clear.
+        if self.counted.replace(counted) && !counted {
+            self.footer.set_status("");
+        }
     }
 
     /// Counts the files past those listed, in the background. The last count
@@ -3428,6 +3439,10 @@ impl Launcher {
             // "Show more" was.
             self.rows.set(files, self.files_shown.get() > FILES_LIMIT);
             self.update_preview();
+            // Opened on a row of the last query, which is gone.
+            if self.actions.is_open() {
+                self.leave_actions();
+            }
         }
     }
 
@@ -3595,118 +3610,174 @@ impl Launcher {
         self.preview.request(source);
     }
 
-    fn actions_open(&self) -> bool {
-        self.actions
-            .get()
-            .is_some_and(|menu| menu.scroller.get_visible())
-    }
-
     fn close_actions(&self) {
-        if let Some(menu) = self.actions.get()
-            && menu.scroller.get_visible()
-        {
-            menu.scroller.set_visible(false);
-            menu.set(Vec::new(), false);
-            self.rows.scroller.set_visible(true);
+        if self.actions.is_open() {
+            self.actions.close();
         }
     }
 
+    /// Back to the results, listed again if they changed meanwhile.
+    fn leave_actions(&self) {
+        self.close_actions();
+        if self.refresh_waiting.get() {
+            self.refresh_inner(true);
+        }
+        self.show_hints();
+    }
+
     fn pick_action(self: &Rc<Self>, index: usize) {
-        let Some(action) = self.actions.get().and_then(|menu| menu.action(index)) else {
+        let Some(action) = self.actions.rows.action(index) else {
             return;
         };
         self.close_actions();
         self.execute(action, false);
+        self.show_hints();
     }
 
-    fn open_actions(self: &Rc<Self>) {
-        let Some(action) = self.rows.selected().and_then(|i| self.rows.action(i)) else {
+    /// What Return and Alt+Return act on: the selected row, or the next
+    /// `!` command typed over the last one's output.
+    fn current_action(&self) -> Option<Action> {
+        if self.bash_output_shown() && !self.entry.text().trim().is_empty() {
+            return Some(Action::Bash);
+        }
+        let listed = self.rows.scroller.get_visible();
+        let selected = self.rows.selected().filter(|_| listed)?;
+        self.rows.action(selected)
+    }
+
+    fn has_actions(&self, action: Option<&Action>) -> bool {
+        action.is_some_and(has_actions)
+            || self.kind() == Kind::Clipboard && self.clip_state() != ClipState::Off
+    }
+
+    fn open_actions(&self) {
+        let action = self.current_action();
+        if !self.has_actions(action.as_ref()) {
             return;
+        }
+        let title = match &action {
+            Some(Action::Bash) => {
+                let text = self.entry.text();
+                Some(text.strip_prefix('!').unwrap_or(&text).trim().to_string())
+            }
+            Some(_) => self.rows.selected().and_then(|i| self.rows.title(i)),
+            None => None,
         };
-        let mut choices = Vec::new();
-        let mut add = |title: &str, action: Action| {
-            choices.push(Row {
-                title: title.to_owned(),
-                subtitle: String::new(),
-                icon: Icon::Name("go-next".into()),
-                accessory: String::new(),
-                action,
-                card: None,
-            })
-        };
+        let title = title.unwrap_or_else(|| "Clipboard".into());
+        let choices = self.action_choices(action);
+        // Leaves the search field and the footer in sight.
+        let height = self.window_size.get().1 - 4 * FOOTER_HEIGHT - 60;
+        self.actions.open(&title, choices, height);
+        self.show_hints();
+    }
+
+    fn action_choices(&self, action: Option<Action>) -> Vec<Row> {
+        const COPY: &str = "edit-copy-symbolic";
+        const TERMINAL: &str = "utilities-terminal-symbolic";
         let copy = |main: String| Action::Copy {
             main,
             alt: String::new(),
         };
+        let second = |action: &Action| Action::Secondary(Box::new(action.clone()));
+        let mut rows = Vec::new();
+        let mut add = |title: &str, icon: &str, keys: &str, action: Action| {
+            rows.push(choice(title, named_icon(icon), keys, action));
+        };
         match &action {
-            Action::OpenPath {
-                path,
-                is_dir,
-                program,
-            } => {
-                add("Open", action.clone());
-                if *program && let Some(run) = action.shift_return(self.files_pending.get()) {
-                    add("Run", run);
+            Some(
+                open @ Action::OpenPath {
+                    path,
+                    is_dir,
+                    program,
+                },
+            ) => {
+                add("Open", "document-open-symbolic", "↵", open.clone());
+                if *program && let Some(run) = open.shift_return(self.files_pending.get()) {
+                    add("Run", "system-run-symbolic", "Shift+↵", run);
                 }
-                if !is_dir || self.folder_search().is_some() {
-                    add(
-                        if *is_dir {
-                            "Search text"
-                        } else {
-                            "Open containing folder"
-                        },
-                        Action::Secondary(Box::new(action.clone())),
-                    );
+                if !is_dir {
+                    let icon = "folder-open-symbolic";
+                    add("Open containing folder", icon, "Ctrl+↵", second(open));
+                } else if self.folder_search().is_some() {
+                    add("Search text", "edit-find-symbolic", "Ctrl+↵", second(open));
                 }
-                add("Open terminal", Action::Terminal(path.clone()));
-                add("Copy path", copy(path.clone()));
+                let keys = if *program { "" } else { "Shift+↵" };
+                let terminal = Action::Terminal(path.clone());
+                add("Open terminal", TERMINAL, keys, terminal);
+                add("Copy path", COPY, "Ctrl+C", copy(path.clone()));
                 if let Some(name) = std::path::Path::new(path).file_name() {
-                    add("Copy filename", copy(name.to_string_lossy().into_owned()));
+                    let name = name.to_string_lossy().into_owned();
+                    let title = if *is_dir {
+                        "Copy folder name"
+                    } else {
+                        "Copy filename"
+                    };
+                    add(title, "insert-text-symbolic", "", copy(name));
                 }
                 for script in &self.scripts.borrow().file_actions {
-                    add(
-                        &script.title,
-                        Action::RunOnFile {
-                            script: script.path.clone(),
-                            path: path.clone(),
-                        },
-                    );
+                    let run = Action::RunOnFile {
+                        script: script.path.clone(),
+                        path: path.clone(),
+                    };
+                    add(&script.title, &script.icon, "", run);
                 }
             }
-            Action::Launch(id) => {
+            Some(open @ Action::Launch(id)) => {
+                add("Open application", "system-run-symbolic", "↵", open.clone());
                 let apps = self.apps.borrow();
-                let Some(app) = apps.iter().find(|a| a.id() == id) else {
-                    return;
-                };
-                add("Open application", action.clone());
-                add("Copy application name", copy(app.name.clone()));
-                add("Copy desktop ID", copy(id.clone()));
-            }
-            Action::Copy { alt, .. } if !alt.is_empty() => {
-                add("Copy result", action.clone());
-                add("Copy with expression", copy(alt.clone()));
-            }
-            Action::OpenUrl(url) => {
-                add("Open in browser", action.clone());
-                add("Copy URL", copy(url.clone()));
-            }
-            _ => return,
-        }
-        let menu = self.actions.get_or_init(|| {
-            let menu = RowList::new();
-            let weak = self.me.clone();
-            menu.connect_activate(move |i| {
-                if let Some(this) = weak.upgrade() {
-                    this.pick_action(i);
+                if let Some(app) = apps.iter().find(|a| a.id() == id) {
+                    add("Copy application name", COPY, "", copy(app.name.clone()));
                 }
-            });
-            self.body.append(&menu.scroller);
-            menu
-        });
-        self.rows.scroller.set_visible(false);
-        menu.scroller.set_visible(true);
-        menu.set(choices, false);
-        self.show_hints();
+                let icon = "insert-text-symbolic";
+                add("Copy desktop ID", icon, "", copy(id.clone()));
+            }
+            Some(result @ Action::Copy { alt, .. }) => {
+                add("Copy result", COPY, "↵", result.clone());
+                let icon = "accessories-calculator-symbolic";
+                add("Copy with expression", icon, "Ctrl+↵", copy(alt.clone()));
+            }
+            Some(open @ Action::OpenUrl(url)) => {
+                add("Open in browser", "web-browser-symbolic", "↵", open.clone());
+                add("Copy URL", COPY, "", copy(url.clone()));
+            }
+            Some(run @ Action::Bash) => {
+                add("Run", "system-run-symbolic", "↵", run.clone());
+                let icon = "audio-volume-muted-symbolic";
+                add("Run silently", icon, "Ctrl+↵", second(run));
+                add("Run in terminal", TERMINAL, "Shift+↵", Action::BashTerminal);
+            }
+            Some(entry @ Action::Clip(id)) => {
+                add("Copy", COPY, "↵", entry.clone());
+                let clip = self.clip.borrow();
+                let pinned = clip
+                    .as_ref()
+                    .and_then(|clip| clip.entry(*id))
+                    .is_some_and(|entry| entry.pinned);
+                let title = if pinned { "Unpin" } else { "Pin" };
+                let pin = Action::EditClip(*id, ClipEdit::TogglePin);
+                add(title, "view-pin-symbolic", "Ctrl+P", pin);
+                let delete = Action::EditClip(*id, ClipEdit::Delete);
+                add("Delete", "user-trash-symbolic", "Del", delete);
+            }
+            _ => {}
+        }
+        if self.kind() == Kind::Clipboard {
+            let (title, icon) = match self.clip_state() {
+                ClipState::Recording => ("Pause recording", "media-playback-pause-symbolic"),
+                ClipState::Paused => ("Resume recording", "media-record-symbolic"),
+                ClipState::Off => return rows,
+            };
+            let icon = named_icon(icon);
+            rows.push(choice(title, icon, "Ctrl+Shift+P", Action::ToggleRecording));
+        }
+        rows
+    }
+
+    fn toggle_recording(&self) {
+        let reply = self.clip(ClipOp::Toggle);
+        if let Some(error) = reply.strip_prefix("error: ") {
+            eprintln!("rn: {error}");
+        }
     }
 
     fn key_released(self: &Rc<Self>, key: gdk::Key) {
@@ -3749,26 +3820,21 @@ impl Launcher {
         if in_popover {
             return glib::Propagation::Proceed;
         }
-        if let Some(menu) = self.actions.get().filter(|m| m.scroller.get_visible()) {
+        if self.actions.is_open() {
+            let menu = &self.actions.rows;
             match key {
-                gdk::Key::Escape => {
-                    self.close_actions();
-                    if self.refresh_waiting.get() {
-                        self.refresh_inner(true);
-                    }
-                    self.show_hints();
-                }
+                gdk::Key::Escape => self.leave_actions(),
                 gdk::Key::Down => menu.step(1),
                 gdk::Key::Up => menu.step(-1),
-                // With Alt it is the key that opened the menu, repeating.
-                gdk::Key::Return | gdk::Key::KP_Enter
-                    if !state.contains(gdk::ModifierType::ALT_MASK) =>
-                {
-                    if let Some(i) = menu.selected() {
+                _ => {
+                    let picked = keys(key, state).and_then(|keys| match keys.as_str() {
+                        "↵" => menu.selected(),
+                        keys => menu.with_accessory(keys),
+                    });
+                    if let Some(i) = picked {
                         self.pick_action(i);
                     }
                 }
-                _ => {}
             }
             return glib::Propagation::Stop;
         }
@@ -3787,7 +3853,7 @@ impl Launcher {
         }
         if state.contains(gdk::ModifierType::ALT_MASK)
             && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-            && self.rows.scroller.get_visible()
+            && (self.rows.scroller.get_visible() || self.bash_output_shown())
         {
             self.open_actions();
         } else if key == gdk::Key::Escape {
@@ -3894,14 +3960,11 @@ impl Launcher {
             }
             self.copy_and_hide(CopyRequest::Text(path));
         } else if clipboard && ctrl && shift && (key == gdk::Key::P || key == gdk::Key::p) {
-            let reply = self.clip(ClipOp::Toggle);
-            if let Some(error) = reply.strip_prefix("error: ") {
-                eprintln!("rn: {error}");
-            }
+            self.toggle_recording();
         } else if clipboard && ctrl && key == gdk::Key::p {
-            self.edit_clip(ClipEdit::TogglePin);
+            self.edit_selected_clip(ClipEdit::TogglePin);
         } else if clipboard && key == gdk::Key::Delete && at_end {
-            self.edit_clip(ClipEdit::Delete);
+            self.edit_selected_clip(ClipEdit::Delete);
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && !self.fields.borrow().is_empty()
         {
@@ -4107,6 +4170,9 @@ impl Launcher {
             }
             Action::MoreFiles => self.more_files(),
             Action::Bash => self.run_bash(second, false),
+            Action::BashTerminal => self.run_bash(false, true),
+            Action::EditClip(id, edit) => self.edit_clip(id, edit),
+            Action::ToggleRecording => self.toggle_recording(),
             Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
@@ -4156,12 +4222,15 @@ impl Launcher {
         self.copy_and_hide(CopyRequest::Text(text));
     }
 
-    /// Changes the selected clipboard entry through a writable store, then
-    /// lists the history again with the selection kept in place.
-    fn edit_clip(&self, edit: ClipEdit) {
-        let Some(Action::Clip(id)) = self.rows.selected().and_then(|i| self.rows.action(i)) else {
-            return;
-        };
+    fn edit_selected_clip(&self, edit: ClipEdit) {
+        if let Some(Action::Clip(id)) = self.rows.selected().and_then(|i| self.rows.action(i)) {
+            self.edit_clip(id, edit);
+        }
+    }
+
+    /// Changes a clipboard entry through a writable store, then lists the
+    /// history again with the selection kept in place.
+    fn edit_clip(&self, id: i64, edit: ClipEdit) {
         if let Some(history) = self.clip.borrow().as_ref() {
             match history.edit(id, edit) {
                 Ok(false) => return,
@@ -4190,26 +4259,15 @@ impl Launcher {
 
     /// The keys for the selected row, in the footer.
     fn show_hints(&self) {
-        if self
-            .actions
-            .get()
-            .is_some_and(|menu| menu.scroller.get_visible())
-        {
+        if self.actions.is_open() {
             self.footer
                 .set_hints(&[hint("Choose action", &["↵"]), hint("Back", &["Esc"])]);
             return;
         }
-        let action = self.rows.selected().and_then(|i| self.rows.action(i));
+        let action = self.current_action();
         let mut hints = match self.kind() {
             Kind::Calendar if self.calendar().root.get_visible() => vec![hint("Copy date", &["↵"])],
-            Kind::Script if self.bash_output_shown() && !self.entry.text().trim().is_empty() => {
-                vec![
-                    hint("Run", &["↵"]),
-                    hint("Silent", &["Ctrl", "↵"]),
-                    hint("Terminal", &["Shift", "↵"]),
-                ]
-            }
-            Kind::Script if self.output.root.get_visible() => {
+            Kind::Script if self.output.root.get_visible() && action.is_none() => {
                 vec![hint("Copy output", &["↵"])]
             }
             Kind::Ai => {
@@ -4226,18 +4284,10 @@ impl Launcher {
                 }
                 hints
             }
-            _ => action.as_ref().map_or_else(Vec::new, |action| {
-                let folder_search = matches!(action, Action::OpenPath { is_dir: true, .. })
-                    && self.folder_search().is_some();
-                hints(action, folder_search)
-            }),
+            _ => action.as_ref().and_then(first_hint).into_iter().collect(),
         };
-        if matches!(
-            action,
-            Some(Action::Launch(_) | Action::OpenPath { .. } | Action::OpenUrl(_))
-        ) || matches!(&action,Some(Action::Copy {alt,..}) if !alt.is_empty())
-        {
-            hints.insert(1, hint("Actions", &["Alt", "↵"]));
+        if self.has_actions(action.as_ref()) {
+            hints.push(hint("Actions", &["Alt", "↵"]));
         }
         if !self.fields.borrow().is_empty() {
             hints.push(hint("Next field", &["Tab"]));
@@ -4245,21 +4295,18 @@ impl Launcher {
         if action.is_none() && self.dmenu.borrow().is_some() {
             hints.push(hint("Use what was typed", &["↵"]));
         }
-        if self.kind() == Kind::Clipboard {
-            const KEYS: &[&str] = &["Ctrl", "Shift", "P"];
-            match self.clip_state() {
-                ClipState::Recording => hints.push(hint("Pause", KEYS)),
-                ClipState::Paused => hints.push(hint("Resume", KEYS)),
-                ClipState::Off => {}
-            }
-        }
         self.footer.set_hints(&hints);
     }
 
-    /// The clipboard view's count, in the footer.
+    /// The clipboard view's count, in the footer; of a search, how many of
+    /// the entries it found.
     fn show_clip_status(&self) {
         let count = self.clip.borrow().as_ref().map_or(0, ClipHistory::count);
-        let items = format!("{count} item{}", if count == 1 { "" } else { "s" });
+        let mut items = format!("{count} item{}", if count == 1 { "" } else { "s" });
+        if !self.entry.text().trim().is_empty() {
+            let found = self.rows.len() + self.unlisted.get();
+            items = format!("{found} of {items}");
+        }
         self.footer.set_status(&match self.clip_state() {
             ClipState::Recording => items,
             ClipState::Paused => format!("{items} · paused"),
@@ -4284,8 +4331,8 @@ impl Launcher {
         if !self.window.is_visible() {
             return Vec::new();
         }
-        if let Some(menu) = self.actions.get().filter(|m| m.scroller.get_visible()) {
-            return menu.texts();
+        if self.actions.is_open() {
+            return self.actions.rows.texts();
         }
         if self.dialog.is_open() {
             return self.dialog.texts();
@@ -4378,16 +4425,11 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}, rows {}, count {:?}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}",
             self.window.width(),
             self.window.height(),
             self.body.get_visible(),
-            self.rows.len(),
-            if self.results.get_visible() {
-                self.results.text()
-            } else {
-                Default::default()
-            }
+            self.rows.len()
         )
     }
 }
@@ -4488,63 +4530,24 @@ fn unset_for_children() -> &'static [&'static str] {
 }
 
 /// What the keys do to a row with `action`: Return first.
-fn hints(action: &Action, folder_search: bool) -> Vec<Hint> {
-    const RETURN: &[&str] = &["↵"];
-    const CTRL_RETURN: &[&str] = &["Ctrl", "↵"];
-    const SHIFT_RETURN: &[&str] = &["Shift", "↵"];
-    match action {
-        Action::Launch(_) => vec![hint("Open application", RETURN)],
-        Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => {
-            vec![hint("Open view", RETURN)]
-        }
-        Action::OpenUrl(_) => vec![hint("Open in browser", RETURN)],
-        Action::WeatherPlace(_) | Action::ShowPlace(_) => vec![hint("Show forecast", RETURN)],
-        Action::OpenPath { is_dir: true, .. } => {
-            let mut hints = vec![hint("Open", RETURN)];
-            if folder_search {
-                hints.push(hint("Search text", CTRL_RETURN));
-            }
-            hints.extend([
-                hint("Terminal", SHIFT_RETURN),
-                hint("Copy path", &["Ctrl", "C"]),
-            ]);
-            hints
-        }
-        Action::OpenPath { program, .. } => vec![
-            hint("Open", RETURN),
-            hint("Open folder", CTRL_RETURN),
-            hint(if *program { "Run" } else { "Terminal" }, SHIFT_RETURN),
-            hint("Copy path", &["Ctrl", "C"]),
-        ],
-        Action::Copy { alt, .. } if alt.is_empty() => vec![hint("Copy", RETURN)],
-        Action::Emoji(_) => vec![hint("Copy", RETURN)],
-        Action::Copy { .. } => vec![
-            hint("Copy", RETURN),
-            hint("Copy with expression", CTRL_RETURN),
-        ],
-        Action::Clip(_) => vec![
-            hint("Copy", RETURN),
-            hint("Pin", &["Ctrl", "P"]),
-            hint("Delete", &["Del"]),
-        ],
-        Action::Bash => vec![
-            hint("Run", RETURN),
-            hint("Silent", CTRL_RETURN),
-            hint("Terminal", SHIFT_RETURN),
-        ],
-        Action::Script(_) => vec![hint("Run script", RETURN)],
-        Action::Select(_) => vec![hint("Select", RETURN)],
-        Action::Countdown(_) => vec![hint("Cancel timer", &["Ctrl", "C"])],
-        Action::OpenQuick(_) => vec![hint("Open menu", RETURN)],
-        Action::Quick(_) => vec![hint("Run", RETURN)],
-        Action::MoreFiles => vec![hint("Show more", RETURN)],
-        Action::Secondary(_)
-        | Action::RunOnFile { .. }
-        | Action::Terminal(_)
-        | Action::RunProgram(_)
-        | Action::Unavailable
-        | Action::Nothing => Vec::new(),
-    }
+/// What Return does to a row, or the key it has instead.
+fn first_hint(action: &Action) -> Option<Hint> {
+    let label = match action {
+        Action::Launch(_) => "Open application",
+        Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => "Open view",
+        Action::OpenUrl(_) => "Open in browser",
+        Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
+        Action::OpenPath { .. } => "Open",
+        Action::Copy { .. } | Action::Emoji(_) | Action::Clip(_) => "Copy",
+        Action::Bash | Action::Quick(_) => "Run",
+        Action::Script(_) => "Run script",
+        Action::Select(_) => "Select",
+        Action::Countdown(_) => return Some(hint("Cancel timer", &["Ctrl", "C"])),
+        Action::OpenQuick(_) => "Open menu",
+        Action::MoreFiles => "Show more",
+        _ => return None,
+    };
+    Some(hint(label, &["↵"]))
 }
 
 /// The row after the files listed when the index found more.
