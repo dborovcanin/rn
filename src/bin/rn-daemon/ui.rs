@@ -35,7 +35,7 @@ use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::theme::Color;
-use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
+use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -248,9 +248,8 @@ pub struct Launcher {
     /// When each `@every` script last started, by name.
     every_ran: RefCell<std::collections::HashMap<String, Instant>>,
     /// Root: the rows ranked at once (calculator, then apps) for the current
-    /// query; the files go after the first `root_split`.
+    /// query; the files go below them.
     root_apps: RefCell<Vec<Row>>,
-    root_split: Cell<usize>,
     /// Root shows file rows of the last query, or only its rows, until the
     /// files of this one arrive (see `APPS_ALONE_AFTER`).
     root_wait: RefCell<Option<glib::SourceId>>,
@@ -504,7 +503,6 @@ impl Launcher {
             menu_pick_pending: Cell::new(false),
             every_ran: RefCell::default(),
             root_apps: RefCell::default(),
-            root_split: Cell::new(0),
             root_wait: RefCell::default(),
             root_stale: Cell::new(false),
             root_pick: Cell::new(None),
@@ -2928,10 +2926,8 @@ impl Launcher {
                     Some(answer) => vec![calendar_row(answer)],
                     None => self.start_calculation(&text, false, generation),
                 };
-                let (items, by_name) = self.root_item_rows(&text);
-                let first = rows.len() + by_name.min(ROOT_APPS_FIRST);
-                self.root_split.set(first);
-                rows.extend(items);
+                rows.extend(self.root_item_rows(&text));
+                let any = !rows.is_empty();
                 *self.root_apps.borrow_mut() = rows;
                 let files = text.trim().chars().count() >= ROOT_FILES_FROM;
                 self.root_keep_selection.set(keep_selection && !stale);
@@ -2942,11 +2938,11 @@ impl Launcher {
                     && self.window.is_visible()
                     && self.listed.get() == Kind::Root
                     && self.body.get_visible();
-                // Nothing matched by name: the first row will be a file, so
+                // Nothing but files can match: the first row will be a file, so
                 // the whole list waits. A calculator answer or error belongs
                 // to the previous query and does not stay.
                 let hold = typing
-                    && first == 0
+                    && !any
                     && !matches!(
                         self.rows.action(0),
                         Some(Action::Copy { .. } | Action::Nothing)
@@ -2960,7 +2956,7 @@ impl Launcher {
                         self.rows.select(Some(0));
                     }
                 } else {
-                    self.show_root_apps(typing && first > 0);
+                    self.show_root_apps(typing && any);
                 }
                 if typing {
                     self.wait_for_root_files(generation);
@@ -3135,8 +3131,6 @@ impl Launcher {
         if self.kind() == Kind::Calc {
             self.rows.set(rows, false);
         } else if !rows.is_empty() {
-            let count = rows.len();
-            self.root_split.set(self.root_split.get() + count);
             self.root_apps
                 .borrow_mut()
                 .splice(..0, rows.iter().cloned());
@@ -3151,7 +3145,7 @@ impl Launcher {
     }
 
     /// Lists root's apps (and calculator) of the newest query; `keep_files`
-    /// leaves the file rows shown in their place among them.
+    /// leaves the file rows shown below them.
     fn show_root_apps(&self, keep_files: bool) {
         let files = if keep_files {
             self.rows.files()
@@ -3161,12 +3155,12 @@ impl Launcher {
         self.show_root(files);
     }
 
-    /// Lists root's apps with `files` after the first of them.
+    /// Lists root's apps, then `files`: arriving later, they push nothing
+    /// down.
     fn show_root(&self, files: Vec<Row>) {
         self.root_stale.set(false);
         let mut rows = self.root_apps.borrow().clone();
-        let split = self.root_split.get().min(rows.len());
-        rows.splice(split..split, files);
+        rows.extend(files);
         self.rows
             .set_results(rows, self.root_keep_selection.replace(true));
     }
@@ -3285,10 +3279,10 @@ impl Launcher {
     }
 
     /// Root's items: those whose name matches first, then those matched only
-    /// by their description or keywords; and how many are the first.
-    fn root_item_rows(&self, query: &str) -> (Vec<Row>, usize) {
+    /// by their description or keywords.
+    fn root_item_rows(&self, query: &str) -> Vec<Row> {
         if query.trim().is_empty() {
-            return (Vec::new(), 0);
+            return Vec::new();
         }
         let apps = self.apps.borrow();
         let (scripts, menus) = (self.scripts.borrow(), self.quick_menus.borrow());
@@ -3300,19 +3294,12 @@ impl Launcher {
             rank::boost(&frecency.signals(&items[i].key()), Weights::APPS, now)
         });
         let found = self.cut(found, ROOT_APP_CANDIDATES);
-        let (found, by_name) = ranker.names_first(&items, query, found);
+        let (found, _) = ranker.names_first(&items, query, found);
         // Weather without a forecast has no row.
-        let mut count = 0;
-        let rows = found
+        found
             .into_iter()
-            .enumerate()
-            .filter_map(|(at, i)| {
-                let row = items[i].row(self)?;
-                count += usize::from(at < by_name);
-                Some(row)
-            })
-            .collect();
-        (rows, count)
+            .filter_map(|i| items[i].row(self))
+            .collect()
     }
 
     fn rank_scripts(&self, scripts: &[Script], query: &str, limit: usize) -> Vec<usize> {

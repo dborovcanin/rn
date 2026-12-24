@@ -503,7 +503,16 @@ impl RowList {
                 slot.title.set_attributes(None);
             }
             set_text(&slot.subtitle, &row.subtitle);
-            slot.subtitle.set_visible(!row.subtitle.is_empty());
+            // An app without a subtitle is as tall as the others, so rows
+            // stay in place as the list changes; its name is centred.
+            let single = row.subtitle.is_empty();
+            let tall = matches!(row.action, Action::Launch(_));
+            slot.subtitle.set_visible(!single || tall);
+            if single && tall {
+                slot.line.add_css_class("single");
+            } else {
+                slot.line.remove_css_class("single");
+            }
             slot.set_accessory(row);
             if slot.shown_icon.borrow().as_ref() != Some(&row.icon) {
                 self.set_icon(slot, &row.icon);

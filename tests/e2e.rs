@@ -471,6 +471,26 @@ fn query_root_places_files_before_apps_that_only_match_keywords() {
 }
 
 #[test]
+fn root_lists_files_below_every_app() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    for i in 0..8 {
+        install_app(&session, &format!("app{i}"), &format!("Zqx {i}"));
+    }
+    std::fs::write(
+        session.path("data/applications/keywords.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Other\nExec=true\nKeywords=zqx;\n",
+    )
+    .unwrap();
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqx"]);
+    let titles = session.wait_titles("root for zqx", |t| t.len() == 10);
+    assert_eq!(titles[8..], ["Other", "zqxreport.md"]);
+}
+
+#[test]
 fn typing_in_root_changes_the_list_once_a_key() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
         return;

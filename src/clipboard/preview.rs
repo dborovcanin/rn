@@ -19,6 +19,9 @@ pub struct Content {
     pub details: Vec<(&'static str, String)>,
     /// Columns the details are laid out in.
     pub columns: usize,
+    /// Rows kept for them, used or not: the most any entry of the view has,
+    /// so that the line above stays in place from one to the next.
+    pub rows: usize,
 }
 
 /// Loads the preview for a history entry, including its display details.
@@ -82,6 +85,7 @@ pub fn read(data: &Path, entry: &Entry) -> Option<Content> {
         body,
         details,
         columns: 2,
+        rows: 4,
     })
 }
 

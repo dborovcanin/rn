@@ -70,6 +70,7 @@ pub fn read(path: &Path) -> Option<Content> {
         body,
         details,
         columns: 1,
+        rows: 6,
     })
 }
 

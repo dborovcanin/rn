@@ -152,6 +152,8 @@ impl Theme {
         // Preview text likewise: at 14.67 px (11 pt) its bottom edge is a
         // faint half row and the line looks cut.
         let (small, preview) = (px(10.0), px(11.0));
+        // Half the empty subtitle's line and the space above it.
+        let single = format!("{:.0}px", 10.0 * self.font.scale());
         let (base, entry, value, arrow) = (pt(12.0), pt(15.0), pt(17.0), pt(13.0));
         let (bw, radius, item) = (w.border_width, w.radius, w.radius_item);
         let hover = accent.alpha(0.10);
@@ -198,6 +200,7 @@ window.rn {{ background: transparent; }}
 .body {{ margin-top: 8px; }}
 scrolledwindow {{ background: transparent; color: inherit; }}
 list.rows {{ background: transparent; color: inherit; }}
+.single .title {{ transform: translateY({single}); }}
 .results {{ opacity: 0.6; font-size: {small}; font-weight: 600; margin: 0 10px 6px 10px; }}
 list.rows > row {{
   background: transparent; color: inherit;

@@ -227,6 +227,7 @@ impl Preview {
             body,
             details,
             columns,
+            rows,
         }) = content
         else {
             self.stack.set_visible_child_name("empty");
@@ -287,6 +288,9 @@ impl Preview {
                 if *name == file_preview::FOLDER_SIZE {
                     self.size_label.replace(Some(label));
                 }
+            }
+            for row in column.len()..rows {
+                grid.attach(&gtk::Label::new(None), 0, row as i32, 1, 1);
             }
             self.details.append(&grid);
         }
