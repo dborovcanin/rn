@@ -640,6 +640,10 @@ impl RowList {
             label
         };
         let (title, subtitle, accessory) = (label("title"), label("subtitle"), label("accessory"));
+        if self.menu {
+            // A long name is cut rather than widening the menu.
+            title.set_max_width_chars(1);
+        }
         accessory.set_xalign(1.0);
         accessory.set_valign(gtk::Align::Center);
         let text = gtk::Box::new(gtk::Orientation::Vertical, 2);

@@ -26,6 +26,8 @@ impl Actions {
         title.set_xalign(0.0);
         title.set_single_line_mode(true);
         title.set_ellipsize(pango::EllipsizeMode::End);
+        // Asks for no more than the panel's width, however long the text.
+        title.set_max_width_chars(1);
         let rows = RowList::menu();
         rows.scroller
             .set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
