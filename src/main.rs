@@ -16,6 +16,7 @@ fn main() -> ExitCode {
         ["help" | "--help" | "-h"] => return print(&rn::help::text(&rn::help::version())),
         ["version" | "--version" | "-V"] => return print(&rn::help::version()),
         ["daemon"] => return ipc::exec_daemon(),
+        ["complete", words @ ..] => return print(&rn::complete::text(words)),
         ["index"] => return index(),
         ["check"] => return check(),
         ["dmenu", options @ ..] => return dmenu(options),

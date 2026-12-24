@@ -2,6 +2,9 @@ PREFIX ?= $(HOME)/.local
 BINDIR ?= $(PREFIX)/bin
 ICONDIR ?= $(PREFIX)/share/icons/hicolor
 APPDIR ?= $(PREFIX)/share/applications
+FISHDIR ?= $(PREFIX)/share/fish/vendor_completions.d
+ZSHDIR ?= $(PREFIX)/share/zsh/site-functions
+BASHDIR ?= $(PREFIX)/share/bash-completion/completions
 CARGO ?= cargo
 # Seconds per fuzz target for `make fuzz`.
 FUZZ_TIME ?= 30
@@ -46,12 +49,16 @@ fmt:
 	$(CARGO) fmt
 
 # Installs into BINDIR (on PATH as ~/.local/bin), the logo into ICONDIR as
-# the icon `rn` and a desktop entry into APPDIR. A daemon already running is
-# restarted from the new binary, unless installing into a DESTDIR.
+# the icon `rn`, a desktop entry into APPDIR and the shell completions. A
+# daemon already running is restarted from the new binary, unless installing
+# into a DESTDIR.
 install: build
 	for bin in $(BINS); do install -Dm755 target/release/$$bin $(DESTDIR)$(BINDIR)/$$bin; done
 	for icon in $(ICONS); do install -Dm644 assets/icons/hicolor/$$icon $(DESTDIR)$(ICONDIR)/$$icon; done
 	install -Dm644 assets/rn.desktop $(DESTDIR)$(APPDIR)/rn.desktop
+	install -Dm644 assets/completions/rn.fish $(DESTDIR)$(FISHDIR)/rn.fish
+	install -Dm644 assets/completions/_rn $(DESTDIR)$(ZSHDIR)/_rn
+	install -Dm644 assets/completions/rn.bash $(DESTDIR)$(BASHDIR)/rn
 	@if [ -z "$(DESTDIR)" ] && pgrep -u "$$(id -u)" -x rn-daemon >/dev/null; then \
 		$(BINDIR)/rn quit; \
 		for _ in $$(seq 30); do pgrep -u "$$(id -u)" -x rn-daemon >/dev/null || break; sleep 0.1; done; \
@@ -64,6 +71,7 @@ uninstall:
 	for bin in $(BINS); do rm -f $(DESTDIR)$(BINDIR)/$$bin; done
 	for icon in $(ICONS); do rm -f $(DESTDIR)$(ICONDIR)/$$icon; done
 	rm -f $(DESTDIR)$(APPDIR)/rn.desktop
+	rm -f $(DESTDIR)$(FISHDIR)/rn.fish $(DESTDIR)$(ZSHDIR)/_rn $(DESTDIR)$(BASHDIR)/rn
 
 # Updates the AUR packages to the released VERSION; the release workflow does
 # this for a tag. aur-check only rewrites packaging/aur, for review.

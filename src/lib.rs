@@ -10,6 +10,7 @@ pub mod calendar;
 pub mod claude;
 pub mod clipboard;
 pub mod codex;
+pub mod complete;
 pub mod config;
 pub mod dir_size;
 pub mod dirs;

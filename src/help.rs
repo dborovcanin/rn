@@ -41,6 +41,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rn help", "this text"),
 ];
 
+/// Each command's name and what it does, for `rn complete`.
+pub fn commands() -> impl Iterator<Item = (&'static str, &'static str)> {
+    COMMANDS.iter().flat_map(|(usage, about)| {
+        usage
+            .split([',', '|'])
+            .filter_map(|part| part.trim().strip_prefix("rn ")?.split(' ').next())
+            .map(move |name| (name, *about))
+    })
+}
+
 /// What root takes besides the views' prefixes.
 const TYPED: &[(&str, &str)] = &[
     ("web:", "search the web; gh:, aw:, rs: and your own engines"),

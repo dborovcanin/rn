@@ -1,0 +1,15 @@
+#compdef rn
+# zsh completion for rn. `rn complete` lists what can come next.
+local -a found
+local line word
+for line in "${(@f)$(command rn complete "${(@Q)words[2,CURRENT-1]}" 2>/dev/null)}"; do
+    [[ -n $line ]] || continue
+    word=${line%%$'\t'*}
+    found+=("${word//:/\\:}:${line#*$'\t'}")
+done
+if (( $#found )); then
+    _describe -V rn found
+elif [[ $words[2] == run ]]; then
+    # A script's arguments can be files.
+    _files
+fi

@@ -226,6 +226,11 @@ rn version            # this version and the running daemon's
 rn help               # the commands, views, prefixes and keys
 ```
 
+Tab completes the commands, views, your scripts and your quick action menus
+in fish, zsh and bash; the packages and `make install` set it up. After
+`make install` into `~/.local`, zsh needs this in `~/.zshrc`, before
+`compinit`: `fpath+=(~/.local/share/zsh/site-functions)`.
+
 The daemon starts on the first `rn` command when it is not running.
 
 Linux can swap out parts of the daemon while the window is hidden. When you
