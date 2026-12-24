@@ -492,6 +492,37 @@ fn typing_in_root_changes_the_list_once_a_key() {
     }
 }
 
+#[test]
+fn a_search_shows_how_many_results_it_found() {
+    let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {
+        return;
+    };
+    for i in 0..60 {
+        install_app(&session, &format!("many{i}"), &format!("Wvk {i}"));
+    }
+    install_app(&session, "alpha", "Zqx Alpha");
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let shows = |count: &str| session.rn(&["mem"]).0.contains(&format!("count {count:?}"));
+    assert!(shows(""), "nothing is searched for yet");
+    session.rn(&["open", "root", "zqx"]);
+    session.wait_titles("root for zqx", |t| t == ["Zqx Alpha", "zqxreport.md"]);
+    assert!(shows("Results (2)"));
+    // More match than are listed.
+    session.rn(&["open", "apps", "wvk"]);
+    session.wait_titles("apps for wvk", |t| t.len() == 50);
+    assert!(shows("Results (60)"));
+    session.rn(&["open", "apps"]);
+    session.wait_titles("every app", |t| t.len() > 60);
+    assert!(shows(""));
+    session.rn(&["open", "apps", "zqxnothing"]);
+    assert!(shows("Results (0)"));
+    session.rn(&["open", "root", "! ls"]);
+    assert!(shows(""), "a command is not a search");
+    session.rn(&["open", "root", ""]);
+    assert!(shows(""));
+}
+
 /// Installs an app whose launch writes `id` to `~/picked`.
 fn install_app(session: &Session, id: &str, name: &str) {
     let apps = session.path("data/applications");

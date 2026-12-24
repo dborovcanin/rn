@@ -157,6 +157,10 @@ pub struct Launcher {
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
     rows: Rc<RowList>,
+    /// `Results (12)` over the list.
+    results: gtk::Label,
+    /// Matches past the most rows the view lists.
+    unlisted: Cell<usize>,
     actions: OnceCell<Rc<RowList>>,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
@@ -346,7 +350,20 @@ impl Launcher {
         let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         body.add_css_class("body");
         body.set_vexpand(true);
-        body.append(&rows.scroller);
+        // How many results a search found, over the list and hidden with it.
+        let results = gtk::Label::new(None);
+        results.add_css_class("results");
+        results.set_xalign(0.0);
+        results.set_visible(false);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        list.append(&results);
+        list.append(&rows.scroller);
+        rows.scroller.set_vexpand(true);
+        rows.scroller
+            .bind_property("visible", &list, "visible")
+            .sync_create()
+            .build();
+        body.append(&list);
         body.append(&preview.root);
         let output = Output::new();
         body.append(&output.root);
@@ -418,6 +435,8 @@ impl Launcher {
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
             rows,
+            results,
+            unlisted: Cell::new(0),
             actions: OnceCell::new(),
             preview,
             calendar: OnceCell::new(),
@@ -2805,6 +2824,7 @@ impl Launcher {
         self.calculating.set(false);
         self.files_pending.set(false);
         self.files_shown.set(FILES_LIMIT);
+        self.unlisted.set(0);
         self.stop_root_wait();
         // Listing the same query again: what waited for it still does.
         let stale = self.root_stale.take() && keep_selection;
@@ -3010,6 +3030,36 @@ impl Launcher {
         self.loader.set_loading(searching);
         self.settled.set(!searching);
         self.listed.set(kind);
+        // While files are searched the last count stays, rather than drop
+        // to the apps alone and jump back on every key.
+        if !self.files_pending.get() || !self.results.get_visible() {
+            self.show_count();
+        }
+    }
+
+    /// The number of results over the list, once something is searched for.
+    fn show_count(&self) {
+        let text = self.entry.text();
+        let query = text.trim();
+        let counted = match self.kind() {
+            Kind::Root => !query.starts_with('!') && query != ":",
+            Kind::Apps | Kind::Files | Kind::Clipboard | Kind::Emoji | Kind::Scripts => true,
+            _ => false,
+        } && !query.is_empty();
+        if counted {
+            let (listed, more) = self.rows.count();
+            let count = listed + self.unlisted.get();
+            let more = if more { "+" } else { "" };
+            self.results.set_text(&format!("Results ({count}{more})"));
+        }
+        self.results.set_visible(counted);
+    }
+
+    /// Keeps the best `limit` of `found`, counting the rest.
+    fn cut<T>(&self, mut found: Vec<T>, limit: usize) -> Vec<T> {
+        self.unlisted.set(found.len().saturating_sub(limit));
+        found.truncate(limit);
+        found
     }
 
     fn start_calculation(&self, text: &str, eager: bool, generation: u64) -> Vec<Row> {
@@ -3059,6 +3109,9 @@ impl Launcher {
             if !self.root_stale.get() {
                 self.rows.prepend(rows);
             }
+            if !files_pending {
+                self.show_count();
+            }
         }
         self.run_root_pick();
     }
@@ -3106,6 +3159,7 @@ impl Launcher {
             this.root_wait.borrow_mut().take();
             if this.generation.get() == generation {
                 this.show_root_apps(false);
+                this.show_count();
                 this.run_root_pick();
             }
         });
@@ -3143,10 +3197,10 @@ impl Launcher {
     fn emoji_rows(&self, query: &str) -> Vec<Row> {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
-        let found = emoji::search(&mut self.ranker.borrow_mut(), query, MAX_EMOJI, |e| {
+        let found = emoji::search(&mut self.ranker.borrow_mut(), query, usize::MAX, |e| {
             rank::boost(&frecency.signals(&e.key()), Weights::APPS, now)
         });
-        found
+        self.cut(found, MAX_EMOJI)
             .into_iter()
             .map(|e| Row {
                 title: e.title(),
@@ -3163,9 +3217,16 @@ impl Launcher {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
         let apps = self.apps.borrow();
-        let found = self.ranker.borrow_mut().rank_by(&apps, query, limit, |i| {
+        let mut ranker = self.ranker.borrow_mut();
+        let found = ranker.rank_by(&apps, query, usize::MAX, |i| {
             rank::boost(&frecency.signals(&apps[i].key()), Weights::APPS, now)
         });
+        // Every app is listed until something is typed.
+        let found = if query.trim().is_empty() {
+            found
+        } else {
+            self.cut(found, limit)
+        };
         found
             .into_iter()
             .filter_map(|i| RootItem::App(&apps[i]).row(self))
@@ -3201,9 +3262,10 @@ impl Launcher {
         let now = clipboard::now();
         let frecency = self.frecency.borrow();
         let mut ranker = self.ranker.borrow_mut();
-        let found = ranker.rank_by(&items, query, ROOT_APP_CANDIDATES, |i| {
+        let found = ranker.rank_by(&items, query, usize::MAX, |i| {
             rank::boost(&frecency.signals(&items[i].key()), Weights::APPS, now)
         });
+        let found = self.cut(found, ROOT_APP_CANDIDATES);
         let (found, by_name) = ranker.names_first(&items, query, found);
         // Weather without a forecast has no row.
         let mut count = 0;
@@ -3256,6 +3318,7 @@ impl Launcher {
             limit,
         );
         self.show_files(ranked, more, &found.query);
+        self.show_count();
         if kind == Kind::Root {
             self.run_root_pick();
         }
@@ -3370,6 +3433,7 @@ impl Launcher {
     fn set_clip_rows(&self, query: &str) {
         self.rows.set(self.clip_rows(query), false);
         self.highlight_clipboard(query);
+        self.show_count();
         self.schedule_favicons();
     }
 
@@ -3446,7 +3510,9 @@ impl Launcher {
         let mut clip = self.clip.borrow_mut();
         let clip = clip.get_or_insert_with(|| ClipHistory::open(&rn::dirs::data()));
         let now = clipboard::now();
-        clip.search(&mut self.ranker.borrow_mut(), query, CLIP_ROWS, now)
+        let found = clip.search(&mut self.ranker.borrow_mut(), query, usize::MAX, now);
+        self.cut(found.collect(), CLIP_ROWS)
+            .into_iter()
             .map(|e| {
                 let age = clipboard::age_short(now - e.used_at);
                 Row {
@@ -4287,11 +4353,16 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}, rows {}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}, count {:?}",
             self.window.width(),
             self.window.height(),
             self.body.get_visible(),
-            self.rows.len()
+            self.rows.len(),
+            if self.results.get_visible() {
+                self.results.text()
+            } else {
+                Default::default()
+            }
         )
     }
 }

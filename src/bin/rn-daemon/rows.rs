@@ -20,11 +20,12 @@ const ICON_CACHE_MAX: usize = 256;
 /// Enough pooled slots to reopen any built-in search view.
 const RETAINED_SLOTS: usize = 100;
 /// Rows given widgets at first, and added each time the selection or the
-/// scroll nears the last of them: GTK lays every one out on each change, so
-/// a list of 2000 held up typing by 100 ms and more.
-const PAGE: usize = 100;
+/// scroll nears the last of them: GTK lays out and draws every one on each
+/// change, seen or not. A list of 2000 held up typing by 100 ms and more,
+/// and 100 rows still took 30 ms to draw, two frames, where 24 take 10.
+const PAGE: usize = 24;
 /// The selection this close to the last row with widgets adds a page.
-const PAGE_AHEAD: usize = 30;
+const PAGE_AHEAD: usize = 8;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
@@ -288,6 +289,16 @@ impl RowList {
 
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
+    }
+
+    /// How many results are listed, and whether a row offers more of them.
+    pub fn count(&self) -> (usize, bool) {
+        let rows = self.rows.borrow();
+        let more = rows.iter().any(|r| r.action == Action::MoreFiles);
+        let results = rows
+            .iter()
+            .filter(|r| !matches!(r.action, Action::MoreFiles | Action::Nothing));
+        (results.count(), more)
     }
 
     /// Shows the rows' icons again, from a new icon theme.
@@ -914,7 +925,10 @@ mod tests {
         // Called here, not by the main loop, which other tests share.
         list.add_page();
         assert_eq!(visible(), 2 * PAGE);
-        assert_eq!(list.slots.borrow()[150].title.text(), "150");
+        assert_eq!(
+            list.slots.borrow()[PAGE + 1].title.text(),
+            (PAGE + 1).to_string()
+        );
         // Rows arriving below keep the pages; a new list starts over.
         list.set((0..300).map(row).collect(), true);
         assert_eq!(visible(), 2 * PAGE);

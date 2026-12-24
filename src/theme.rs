@@ -198,6 +198,7 @@ window.rn {{ background: transparent; }}
 .body {{ margin-top: 8px; }}
 scrolledwindow {{ background: transparent; color: inherit; }}
 list.rows {{ background: transparent; color: inherit; }}
+.results {{ opacity: 0.6; font-size: {small}; font-weight: 600; margin: 0 10px 6px 10px; }}
 list.rows > row {{
   background: transparent; color: inherit;
   border-radius: {item}px; padding: 6px 10px;
