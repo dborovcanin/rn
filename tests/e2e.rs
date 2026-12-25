@@ -2128,6 +2128,100 @@ fn weather_shows_in_root_and_its_view_from_the_background_fetch() {
     );
 }
 
+/// A stand-in for `curl` answering Google Translate from `~/<code>.json`
+/// after the text posted, which it logs with the language to `~/curl.log`.
+fn fake_translate(session: &mut Session) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = session.path("home");
+    let reply = |text: &str| format!(r#"[[["{text}","x",null,null,1]],null,"en"]"#);
+    std::fs::write(home.join("en.json"), reply("good morning")).unwrap();
+    std::fs::write(home.join("de.json"), reply("Guten Morgen")).unwrap();
+    std::fs::write(home.join("sr.json"), reply("Добро јутро")).unwrap();
+    let bin = session.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("curl");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nfor url; do :; done\nto=${url##*tl=}\n\
+         echo \"$to $(cat)\" >> \"$HOME/curl.log\"\n\
+         [ -f \"$HOME/$to.json\" ] || { echo 'curl: (22) error: 429' >&2; exit 22; }\n\
+         cat \"$HOME/$to.json\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    session.set_env("PATH", &search);
+}
+
+#[test]
+fn a_text_is_translated_in_l_and_copied() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_translate(&mut session);
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    let languages = |list: &str| {
+        let text = format!("[translate]\nlanguages = [{list}]\n");
+        std::fs::write(config.join("config.toml"), text).unwrap();
+    };
+    languages("\"en\", \"German\", \"sr-Latn\"");
+    let log = || std::fs::read_to_string(session.path("home").join("curl.log")).unwrap_or_default();
+
+    // The languages configured, but the one the text is in.
+    session.rn(&["toggle"]);
+    session.rn(&["type", "l: good morning"]);
+    session.wait_titles("l:", |t| t == ["Guten Morgen", "Dobro jutro"]);
+    let rows = session.rows();
+    assert_eq!(rows[0][1], "English to German");
+    assert_eq!(rows[1][1], "English to Serbian Latin");
+    assert!(session.rn(&["footer"]).0.contains("Copy"));
+    let mut asked: Vec<String> = log().lines().map(String::from).collect();
+    asked.sort();
+    let text = "q=good%20morning";
+    assert_eq!(
+        asked,
+        [
+            format!("de {text}"),
+            format!("en {text}"),
+            format!("sr {text}")
+        ]
+    );
+
+    // Return right after typing waits for the text typed.
+    session.rn(&["open", "translate", "good night to german"]);
+    session.rn(&["press", "Return"]);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let pasted = loop {
+        let out = session
+            .command("wl-paste")
+            .arg("--no-newline")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !text.is_empty() {
+            break text;
+        }
+        assert!(std::time::Instant::now() < deadline, "nothing copied");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(pasted, "Guten Morgen");
+    assert!(log().ends_with("de q=good%20night\n"), "{}", log());
+
+    // What went wrong is said, and so is a text needing no translation.
+    session.rn(&["open", "translate", "hello to french"]);
+    session.wait_titles("429", |t| t == ["Could not translate"]);
+    assert_eq!(session.rows()[0][1], "(22) error: 429");
+    languages("\"en\"");
+    session.rn(&["reload"]);
+    session.rn(&["open", "translate", "hello"]);
+    session.wait_titles("same", |t| t == ["Already in English"]);
+
+    // Root finds the view by name.
+    session.rn(&["open", "root", "translate"]);
+    session.wait_titles("root", |t| t.iter().any(|t| t == "Translate"));
+}
+
 #[test]
 fn more_weather_places_list_in_w_and_open_from_the_cache() {
     let Some(mut session) = Session::try_start() else {

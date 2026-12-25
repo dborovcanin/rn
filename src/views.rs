@@ -23,6 +23,8 @@ pub enum Kind {
     Scripts,
     /// The forecast: home, or the place typed.
     Weather,
+    /// The text typed, in other languages.
+    Translate,
     Calendar,
     /// The emoji picker.
     Emoji,
@@ -108,6 +110,14 @@ pub const VIEWS: &[View] = &[
         lists_when_empty: true,
         kind: Kind::Weather,
         about: "the forecast at home, or for a place typed",
+    },
+    View {
+        name: "translate",
+        title: "Translate",
+        prefix: Some("l"),
+        lists_when_empty: false,
+        kind: Kind::Translate,
+        about: "a text in your languages, or `text to German`",
     },
     View {
         name: "calendar",

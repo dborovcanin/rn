@@ -36,6 +36,7 @@ use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::theme::Color;
+use rn::translate::{self, Language, Translated};
 use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
@@ -71,8 +72,9 @@ const LIVE_DEBOUNCE: Duration = Duration::from_millis(120);
 /// used most, then apps by name, this many: more than the list shows at any
 /// font size, so it is never left half empty; the rest scrolls.
 const ROOT_TOP: usize = MAX_APPS;
-/// A place typed in `w:` is looked up this long after the last key.
-const PLACE_DEBOUNCE: Duration = Duration::from_millis(400);
+/// A place typed in `w:`, or a text in `l:`, is looked up this long after
+/// the last key.
+const LOOKUP_DEBOUNCE: Duration = Duration::from_millis(400);
 /// Clipboard entries listed; a query searches all of them.
 const CLIP_ROWS: usize = 100;
 /// Root, while typing, keeps the last query's file rows until the new ones
@@ -214,10 +216,15 @@ pub struct Launcher {
     weather_error: RefCell<Option<String>>,
     weather_tried: Cell<i64>,
     /// `w: <place>`: the places found and the first one's forecast, or why
-    /// not; counted, so an older lookup is dropped.
+    /// not.
     places: RefCell<Option<PlaceLookup>>,
-    place_generation: Cell<u64>,
-    place_wait: RefCell<Option<glib::SourceId>>,
+    /// `[translate] languages`, and what `l:` asked for last with the answer.
+    languages: RefCell<Vec<Language>>,
+    translation: RefCell<Option<(translate::Request, Result<Translated, String>)>>,
+    /// Counts what `w:` and `l:` look up, so an older lookup is dropped; the
+    /// one waiting for typing to pause.
+    lookup_generation: Cell<u64>,
+    lookup_wait: RefCell<Option<glib::SourceId>>,
     running: RefCell<Option<Running>>,
     /// Counts runs; events of an older one are dropped.
     run_generation: Cell<u64>,
@@ -470,8 +477,10 @@ impl Launcher {
             weather_error: RefCell::default(),
             weather_tried: Cell::new(0),
             places: RefCell::default(),
-            place_generation: Cell::new(0),
-            place_wait: RefCell::default(),
+            languages: RefCell::default(),
+            translation: RefCell::default(),
+            lookup_generation: Cell::new(0),
+            lookup_wait: RefCell::default(),
             running: RefCell::default(),
             run_generation: Cell::new(0),
             output_cut: RefCell::default(),
@@ -510,6 +519,7 @@ impl Launcher {
         overlay.add_overlay(&launcher.dialog.root);
         launcher.connect();
         launcher.app_watch.update(app_dirs, &launcher.me);
+        launcher.set_languages(&config.translate);
         launcher.set_engines(config.web);
         launcher.set_quick_menus(&config.quick);
         launcher.reload_scripts_if_changed();
@@ -760,6 +770,7 @@ impl Launcher {
             self.show_home_weather();
             self.refresh_weather_if_due();
         }
+        let translated = self.set_languages(&config.translate) && self.kind() == Kind::Translate;
         self.reload_scripts_if_changed();
         let size = (config.window.width, config.window.height);
         let resized = self.window_size.replace(size) != size;
@@ -777,7 +788,7 @@ impl Launcher {
         // Root may list a menu, a script, an engine or the weather as it was.
         let view = self.view.get();
         let changed = self.compact.replace(compact)[view] != compact[view];
-        if changed || self.kind() == Kind::Root {
+        if changed || translated || self.kind() == Kind::Root {
             if self.window.is_visible() {
                 self.refresh_inner(true);
             } else {
@@ -1304,11 +1315,7 @@ impl Launcher {
     /// forecast for it, or for its `pick`th match; a place fetched in the
     /// background shows at once. Whether a lookup started.
     fn schedule_place(&self, query: String, pick: usize) -> bool {
-        let generation = self.place_generation.get() + 1;
-        self.place_generation.set(generation);
-        if let Some(source) = self.place_wait.borrow_mut().take() {
-            source.remove();
-        }
+        self.cancel_lookup();
         if query.trim().is_empty() {
             self.places.replace(None);
             return false;
@@ -1319,39 +1326,148 @@ impl Launcher {
             return false;
         }
         let imperial = self.weather.borrow().units == "imperial";
-        let me = self.me.clone();
         let delay = if pick == 0 {
-            PLACE_DEBOUNCE
+            LOOKUP_DEBOUNCE
         } else {
             Duration::ZERO
         };
+        self.look_up(
+            delay,
+            move || {
+                let places = weather::geocode(&query, 5)?;
+                let place = places
+                    .get(pick)
+                    .ok_or_else(|| format!("no place named {}", query.trim()))?;
+                let forecast = weather::fetch(place, imperial, clipboard::now())?;
+                Ok((forecast, places))
+            },
+            |this, result| {
+                this.places.replace(Some(result));
+                if this.kind() == Kind::Weather {
+                    this.rows.set(this.weather_rows(&this.entry.text()), false);
+                }
+            },
+        );
+        true
+    }
+
+    /// Drops the lookup waiting or running.
+    fn cancel_lookup(&self) {
+        self.lookup_generation.set(self.lookup_generation.get() + 1);
+        if let Some(source) = self.lookup_wait.borrow_mut().take() {
+            source.remove();
+        }
+    }
+
+    /// Runs `work` in the background after `delay`, then `done`, unless
+    /// another lookup was started or this one cancelled by then.
+    fn look_up<T: Send + 'static>(
+        &self,
+        delay: Duration,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&Self, T) + 'static,
+    ) {
+        self.cancel_lookup();
+        let generation = self.lookup_generation.get();
+        let me = self.me.clone();
         let source = glib::timeout_add_local_once(delay, move || {
             let Some(this) = me.upgrade() else { return };
-            this.place_wait.borrow_mut().take();
+            this.lookup_wait.borrow_mut().take();
             this.loader.set_loading(true);
-            this.in_background(
-                move || {
-                    let places = weather::geocode(&query, 5)?;
-                    let place = places
-                        .get(pick)
-                        .ok_or_else(|| format!("no place named {}", query.trim()))?;
-                    let forecast = weather::fetch(place, imperial, clipboard::now())?;
-                    Ok((forecast, places))
-                },
-                move |this, result| {
-                    if this.place_generation.get() != generation {
-                        return;
-                    }
-                    this.places.replace(Some(result));
+            this.in_background(work, move |this, result| {
+                if this.lookup_generation.get() == generation {
                     this.loader.set_loading(false);
-                    if this.kind() == Kind::Weather {
-                        this.rows.set(this.weather_rows(&this.entry.text()), false);
-                    }
-                },
-            );
+                    done(this, result);
+                }
+            });
         });
-        *self.place_wait.borrow_mut() = Some(source);
+        *self.lookup_wait.borrow_mut() = Some(source);
+    }
+
+    /// Translates the text typed in `l:` once typing pauses, unless it was
+    /// the last one translated. Whether a lookup started; Return waits for
+    /// it (`menu_pick_pending`), as the rows shown are of an earlier text.
+    fn schedule_translation(&self, query: &str) -> bool {
+        self.cancel_lookup();
+        let request = translate::request(query, &self.languages.borrow());
+        if request.text.is_empty() || request.to.is_empty() {
+            self.translation.replace(None);
+            return false;
+        }
+        if let Some((last, Ok(_))) = self.translation.borrow().as_ref()
+            && *last == request
+        {
+            return false;
+        }
+        let asked = request.clone();
+        self.look_up(
+            LOOKUP_DEBOUNCE,
+            move || translate::translate(&asked),
+            move |this, result| {
+                this.translation.replace(Some((request, result)));
+                if this.kind() != Kind::Translate {
+                    return;
+                }
+                this.menu_searching.set(false);
+                this.rows
+                    .set(this.translation_rows(&this.entry.text()), true);
+                if this.menu_pick_pending.replace(false)
+                    && this.window.is_visible()
+                    && let (Some(this), Some(i)) = (this.me.upgrade(), this.rows.selected())
+                {
+                    this.activate(i, false);
+                }
+            },
+        );
         true
+    }
+
+    /// The `l:` view: a row for each language, or why there is none.
+    fn translation_rows(&self, query: &str) -> Vec<Row> {
+        let row = |title: &str, subtitle: String, accessory: &str, action: Action| Row {
+            title: title.into(),
+            subtitle,
+            icon: Icon::Name(translate::ICON.into()),
+            accessory: accessory.into(),
+            action,
+            card: None,
+        };
+        let note = |title: &str, subtitle: String| vec![row(title, subtitle, "", Action::Nothing)];
+        const ANOTHER: &str =
+            "End with “to German”, or set [translate] languages in ~/.config/rn/config.toml";
+        let languages = self.languages.borrow();
+        let request = translate::request(query, &languages);
+        if request.to.is_empty() {
+            return note("No language to translate to", ANOTHER.into());
+        }
+        if request.text.is_empty() {
+            let names = translate::names(&languages);
+            return note("Type a text to translate", format!("To {names}"));
+        }
+        match self.translation.borrow().as_ref() {
+            None => Vec::new(),
+            Some((_, Err(error))) => note("Could not translate", error.clone()),
+            Some((_, Ok(found))) if found.texts.is_empty() => {
+                note(&format!("Already in {}", found.from), ANOTHER.into())
+            }
+            Some((_, Ok(found))) => found
+                .texts
+                .iter()
+                .map(|(language, text)| {
+                    let languages = format!("{} to {}", found.from, language.name);
+                    row(text, languages, "Copy", Action::Translation(text.clone()))
+                })
+                .collect(),
+        }
+    }
+
+    /// Takes `[translate] languages`; whether they changed.
+    fn set_languages(&self, config: &rn::config::Translate) -> bool {
+        let (languages, warnings) = translate::configured(&config.languages);
+        for warning in &warnings {
+            eprintln!("rn: {warning}");
+        }
+        self.languages.replace(languages.clone()) != languages
     }
 
     /// Reads the scripts folder again when anything in it changed.
@@ -2582,6 +2698,7 @@ impl Launcher {
         self.ask.set_visible(kind == Kind::Root);
         self.entry.set_placeholder_text(Some(match kind {
             Kind::Weather => "Another place",
+            Kind::Translate => "Text, or “text to German”",
             _ => "Search",
         }));
         self.footer.set_status("");
@@ -2592,6 +2709,9 @@ impl Launcher {
         self.preview.root.set_visible(previewed);
         self.rows.scroller.set_hexpand(!previewed);
         self.apply_list_width(previewed);
+        if changed {
+            self.translation.take();
+        }
         if changed || !previewed {
             self.preview.clear();
         }
@@ -2614,6 +2734,7 @@ impl Launcher {
     fn record_view_use(&self, view: usize) {
         let command = match VIEWS[view].kind {
             Kind::Weather if self.weather.borrow().enabled => RootItem::Weather,
+            Kind::Translate => RootItem::Translate,
             Kind::Calendar => RootItem::Calendar,
             Kind::Emoji => RootItem::Emoji,
             Kind::Files => RootItem::Files,
@@ -2856,10 +2977,11 @@ impl Launcher {
         let mut searching = false;
         match kind {
             // No rows behind the field alone, where Return would pick one
-            // unseen; nor later, from a place still looked up.
+            // unseen; nor later, from a place or a text still looked up.
             _ if !full => {
                 self.files.cancel(generation);
                 self.schedule_place(String::new(), 0);
+                self.schedule_translation("");
                 self.rows.set(Vec::new(), false);
             }
             Kind::Ai => {
@@ -2902,6 +3024,12 @@ impl Launcher {
                 self.files.cancel(generation);
                 searching = self.schedule_place(text.clone(), 0);
                 self.rows.set(self.weather_rows(&text), false);
+            }
+            Kind::Translate => {
+                self.files.cancel(generation);
+                searching = self.schedule_translation(&text);
+                self.menu_searching.set(searching);
+                self.rows.set(self.translation_rows(&text), keep_selection);
             }
             Kind::Calendar => {
                 self.files.cancel(generation);
@@ -3288,7 +3416,12 @@ impl Launcher {
             .chain(menus.map(RootItem::Menu))
             .chain(scripts.map(RootItem::Script))
             .chain(weather)
-            .chain([RootItem::Files, RootItem::Calendar, RootItem::Emoji])
+            .chain([
+                RootItem::Files,
+                RootItem::Calendar,
+                RootItem::Emoji,
+                RootItem::Translate,
+            ])
     }
 
     /// Root's items: those whose name matches first, then those matched only
@@ -4139,6 +4272,7 @@ impl Launcher {
                     .record(&format!("emoji:{text}"), now);
                 self.copy_and_hide(CopyRequest::Text(text));
             }
+            Action::Translation(text) => self.copy_and_hide(CopyRequest::Text(text)),
             Action::Script(name) => self.run_script_row(&name),
             Action::Quick(i) => self.pick_quick(i),
             Action::OpenQuick(name) => {
@@ -4539,7 +4673,7 @@ fn first_hint(action: &Action) -> Option<Hint> {
         Action::OpenUrl(_) => "Open in browser",
         Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
         Action::Launch(_) | Action::OpenPath { .. } => "Open",
-        Action::Copy { .. } | Action::Emoji(_) | Action::Clip(_) => "Copy",
+        Action::Copy { .. } | Action::Emoji(_) | Action::Translation(_) | Action::Clip(_) => "Copy",
         Action::Bash | Action::Quick(_) => "Run",
         Action::Script(_) => "Run script",
         Action::Select(_) => "Select",
@@ -4694,6 +4828,7 @@ enum RootItem<'a> {
     Weather,
     Calendar,
     Emoji,
+    Translate,
     /// The files view, for files without apps and the rest around them.
     Files,
 }
@@ -4707,6 +4842,7 @@ impl RootItem<'_> {
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
             Self::Emoji => Cow::Borrowed("view:emoji"),
+            Self::Translate => Cow::Borrowed("view:translate"),
             Self::Files => Cow::Borrowed("view:files"),
         }
     }
@@ -4747,6 +4883,17 @@ impl RootItem<'_> {
                 action: Action::OpenView(views::index("emoji").expect("emoji view")),
                 card: None,
             }),
+            Self::Translate => Some(Row {
+                title: "Translate".into(),
+                subtitle: match translate::names(&launcher.languages.borrow()) {
+                    names if names.is_empty() => "A text to another language".into(),
+                    names => format!("To {names}"),
+                },
+                icon: Icon::Name(translate::ICON.into()),
+                accessory: "l:".into(),
+                action: Action::OpenView(views::index("translate").expect("translate view")),
+                card: None,
+            }),
             Self::Files => Some(Row {
                 title: "Search Files".into(),
                 subtitle: "Files and folders only".into(),
@@ -4768,6 +4915,7 @@ impl rank::Item for RootItem<'_> {
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
             Self::Emoji => "Emoji",
+            Self::Translate => "Translate",
             Self::Files => "Search Files",
         }
     }
@@ -4780,6 +4928,7 @@ impl rank::Item for RootItem<'_> {
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
             Self::Emoji => "emoticon smiley symbol picker",
+            Self::Translate => "translation language dictionary",
             Self::Files => "find folders documents",
         }
     }

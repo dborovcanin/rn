@@ -62,8 +62,8 @@ animations = true
 
 # Settings of single views, by the names "rn check" lists. compact = true: the
 # view opens as the search field alone and lists once something is typed;
-# false: it opens full. Without it root does as [window] compact says, calc is
-# compact and the others open full. calendar and ai are always full.
+# false: it opens full. Without it root does as [window] compact says, calc
+# and translate are compact and the others open full. calendar and ai are always full.
 #   [views.apps]
 #   compact = true
 [views]

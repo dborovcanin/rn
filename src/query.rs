@@ -40,7 +40,8 @@ pub struct ViewInfo {
 pub fn views(config: &Config) -> Vec<ViewInfo> {
     let built_in = VIEWS
         .iter()
-        .filter(|v| !matches!(v.kind, Kind::Ai | Kind::Scripts))
+        // A translation would have to be fetched.
+        .filter(|v| !matches!(v.kind, Kind::Ai | Kind::Scripts | Kind::Translate))
         .map(|v| ViewInfo {
             name: v.name.into(),
             title: v.title.into(),
@@ -365,6 +366,10 @@ mod tests {
             search(&config, &dir, "ai", "x", 5).is_err(),
             "the chat is not searched"
         );
+        assert!(
+            search(&config, &dir, "root", "l: hello", 5).is_err(),
+            "nothing is fetched"
+        );
     }
 
     #[test]
@@ -417,6 +422,8 @@ mod tests {
             .collect();
         assert!(names.starts_with(&["root".into(), "apps".into(), "files".into()]));
         assert!(names.contains(&"web".into()) && names.contains(&"gh".into()));
-        assert!(!names.contains(&"ai".into()) && !names.contains(&"scripts".into()));
+        for name in ["ai", "scripts", "translate"] {
+            assert!(!names.contains(&name.into()), "{name}");
+        }
     }
 }

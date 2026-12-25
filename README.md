@@ -16,7 +16,7 @@ Rust on GTK4 and `gtk4-layer-shell`, with no extension runtime.
 
 The goal is to cover what a launcher like vicinae is used for day to day
 (applications, files, live text search, clipboard history, calculator and
-conversions, weather, emoji, web search, AI chat and custom scripts) in about
+conversions, weather, translation, emoji, web search, AI chat and custom scripts) in about
 100 MB of memory, with view prefixes typed straight into the field (`f:`,
 `c:`, `=`) and a read-only API for other programs.
 
@@ -61,6 +61,11 @@ Usable day to day:
   `w:` for the next hours and days, every
   listed place, or any other.
   Fetched every 15 minutes in the background and cached.
+- **Translation** by Google Translate, no key needed: `l: good morning` shows
+  the text in each of `[translate] languages` but its own, and
+  `l: good morning to German` in that one language, by name or code. The
+  language you type in is detected. Return copies the translation, also right
+  after typing. The text is sent to Google when you pause typing.
 - **Calendar**: `cal:` opens an offline month grid. Below the grid, the
   selected date sits beside a live clock showing local time. Enter a date in your
   configured format, `YYYY-MM`, or `YYYY-MM-DD`. Relative inputs include
@@ -130,7 +135,8 @@ Usable day to day:
 - **Ranking** by match, then by how often and how lately you picked
   something here, and for files when they were last edited and created. A
   better match still wins; among close ones, what you use wins. Apps, quick
-  action menus, scripts, Weather, Calendar and Emoji share one ranking in root.
+  action menus, scripts, Weather, Calendar, Emoji and Translate share one ranking
+  in root.
 - **Compact mode** (the default): the field alone until you type. With
   `[window] compact = false` the window opens full, with what you use most.
   `[views.apps] compact = true` does it for a single view.
@@ -186,7 +192,7 @@ Used when present, each for one feature:
 
 | Tool | For |
 |---|---|
-| `curl` | weather |
+| `curl` | weather, translation |
 | `bash` | `!` commands |
 | `notify-send` | a script's failure |
 | `foot`, or `[files] terminal` | Open terminal on a file or folder |
@@ -211,7 +217,7 @@ for the current release without publishing; `make aur` also pushes it.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, calendar, emoji, ai
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
 rn quick power        # a menu of your own shortcuts, one key each (Quick actions below)
@@ -273,7 +279,8 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   conversion or day count. An empty query returns today's date. `root` gives
   calculations, apps and files only: the window's rows for quick action
   menus, scripts, Weather, Calendar and Emoji are not in it. Weather,
-  Calendar and Emoji are views to search by name; menus and scripts are not.
+  Calendar and Emoji are views to search by name; menus, scripts and Translate
+  are not.
 - **Errors:** `{"result":"error","message":"…"}`, so a client always gets
   a line to show.
 
@@ -295,7 +302,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar and Emoji whose name matches, in one ranking; files (from 2 characters); the same matched by description |
+| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Emoji and Translate whose name matches, in one ranking; files (from 2 characters); the same matched by description |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |
@@ -303,6 +310,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `!` | Bash in root | run a command on activation |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
+| `l:` | Translate | the text typed in each of `[translate] languages`; `l: thanks to French` for another |
 | `cal:` | Calendar | a month grid, date arithmetic, timezones and Unix timestamps |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |

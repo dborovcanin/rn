@@ -29,6 +29,8 @@ const RETAINED_SLOTS: usize = 100;
 const PAGE: usize = 24;
 /// The selection this close to the last row with widgets adds a page.
 const PAGE_AHEAD: usize = 8;
+/// Lines a long translation wraps to before it is cut.
+const TRANSLATION_LINES: i32 = 6;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +89,8 @@ pub enum Action {
         main: String,
         alt: String,
     },
+    /// Copies this translation, the row's title.
+    Translation(String),
     /// Runs the script of this name.
     Script(String),
     /// Shows the view of the script of this name.
@@ -535,6 +539,13 @@ impl RowList {
                 slot.row.set_visible(true);
                 continue;
             }
+            // A translation shows in full, up to a point.
+            let wrap = matches!(row.action, Action::Translation(_));
+            if slot.title.wraps() != wrap {
+                slot.title.set_wrap(wrap);
+                slot.title
+                    .set_lines(if wrap { TRANSLATION_LINES } else { -1 });
+            }
             set_text(&slot.title, &row.title);
             if slot.title.attributes().is_some() {
                 slot.title.set_attributes(None);
@@ -636,6 +647,7 @@ impl RowList {
             let label = gtk::Label::new(None);
             label.set_xalign(0.0);
             label.set_ellipsize(pango::EllipsizeMode::End);
+            label.set_wrap_mode(pango::WrapMode::WordChar);
             label.add_css_class(class);
             label
         };

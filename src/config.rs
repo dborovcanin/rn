@@ -387,18 +387,24 @@ mod tests {
             let views = VIEWS.iter().zip(compact);
             views.filter(|(_, c)| *c).map(|(v, _)| v.name).collect()
         };
-        assert_eq!(compact(""), ["root", "calc"]);
-        assert_eq!(compact("[window]\ncompact = false\n"), ["calc"]);
+        assert_eq!(compact(""), ["root", "calc", "translate"]);
+        assert_eq!(
+            compact("[window]\ncompact = false\n"),
+            ["calc", "translate"]
+        );
         assert_eq!(
             compact("[views.apps]\ncompact = true\n[views.calc]\ncompact = false\n"),
-            ["root", "apps"]
+            ["root", "apps", "translate"]
         );
         // Root's own setting is the closer one.
         assert_eq!(
             compact("[window]\ncompact = false\n[views.root]\ncompact = true\n"),
-            ["root", "calc"]
+            ["root", "calc", "translate"]
         );
-        assert_eq!(compact("[views.ai]\ncompact = true\n"), ["root", "calc"]);
+        assert_eq!(
+            compact("[views.ai]\ncompact = true\n"),
+            ["root", "calc", "translate"]
+        );
     }
 
     #[test]
