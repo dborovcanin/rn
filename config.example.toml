@@ -81,6 +81,14 @@ places = []
 # "metric" (°C, km/h) or "imperial" (°F, mph).
 units = "metric"
 
+[translate]
+# "l: text" shows the text in each of these languages but its own, by code
+# ("de", "sr-Latn", "zh-CN") or English name ("German"); "l: text to German"
+# goes to that one alone. The text is sent to Google Translate (no key) when
+# you pause typing.
+#   languages = ["en", "de", "fr"]
+languages = ["en"]
+
 [web]
 # Web search: "<prefix>: query" in the window opens an engine's search page,
 # "web: query" the default engine's. `rn check` lists the prefixes.

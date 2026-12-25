@@ -4,8 +4,8 @@
 //! on the network.
 
 use crate::config::Weather as Config;
+use crate::fetch::get;
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// How often the home forecast is fetched again.
@@ -13,7 +13,6 @@ pub const REFRESH: Duration = Duration::from_secs(15 * 60);
 /// A reading older than this says how old it is.
 const STALE: i64 = 60 * 60;
 const HOURS: usize = 12;
-const FETCH_SECONDS: &str = "15";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
@@ -158,19 +157,6 @@ pub fn weekday(date: &str) -> &'static str {
     let y = if m < 3 { y - 1 } else { y };
     let i = (y + y / 4 - y / 100 + y / 400 + T[((m - 1).clamp(0, 11)) as usize] + d).rem_euclid(7);
     ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][i as usize]
-}
-
-fn get(url: &str) -> Result<String, String> {
-    let out = Command::new("curl")
-        .args(["-fsS", "--max-time", FETCH_SECONDS, url])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| format!("cannot run curl: {e}"))?;
-    if !out.status.success() {
-        let error = String::from_utf8_lossy(&out.stderr);
-        return Err(error.trim().trim_start_matches("curl: ").to_string());
-    }
-    String::from_utf8(out.stdout).map_err(|e| e.to_string())
 }
 
 /// Up to `count` places named `name`, best first.

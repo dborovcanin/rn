@@ -15,6 +15,7 @@ pub mod config;
 pub mod dir_size;
 pub mod dirs;
 pub mod emoji;
+pub mod fetch;
 pub mod files;
 pub mod frecency;
 pub mod help;
@@ -31,6 +32,7 @@ pub mod scripts;
 #[cfg(test)]
 mod testing;
 pub mod theme;
+pub mod translate;
 pub mod views;
 pub mod weather;
 pub mod web;

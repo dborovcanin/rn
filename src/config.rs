@@ -17,6 +17,7 @@ pub struct Config {
     pub views: BTreeMap<String, View>,
     pub web: Web,
     pub weather: Weather,
+    pub translate: Translate,
     pub ai: Ai,
     /// The quick action menus by name, read by `quick::menus`, which
     /// reports a mistake in one action and keeps the rest.
@@ -114,6 +115,23 @@ impl Default for Weather {
             enabled: true,
             places: Vec::new(),
             units: "metric".into(),
+        }
+    }
+}
+
+/// The `l:` view: what it translates to.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Translate {
+    /// Codes or names, as `translate::configured` knows them. Each gets a
+    /// row, but the one the text is in.
+    pub languages: Vec<String>,
+}
+
+impl Default for Translate {
+    fn default() -> Self {
+        Self {
+            languages: vec!["en".into()],
         }
     }
 }

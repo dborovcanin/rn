@@ -278,6 +278,7 @@ fn check() -> ExitCode {
     }
     let config = rn::config::load();
     let mut warnings = config.view_warnings();
+    warnings.append(&mut rn::translate::configured(&config.translate.languages).1);
     let rn::config::Config { web, quick, .. } = config;
     let (prefixes, mut wrong) = rn::web::prefixes(&web);
     warnings.append(&mut wrong);
