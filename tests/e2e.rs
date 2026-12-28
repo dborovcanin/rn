@@ -707,6 +707,54 @@ fn return_right_after_typing_opens_the_file_typed_not_the_last_app() {
     assert!(!session.path("home/picked").exists());
 }
 
+#[test]
+fn keys_right_after_typing_act_on_the_file_typed_not_the_last_one() {
+    let Some(mut session) = session_with_files(&["zqxone.md", "docs/wvktwo.md"]) else {
+        return;
+    };
+    fake_xdg_open(&mut session);
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    // `rn type` empties the field first, and the list with it. `rn open`
+    // goes from one query to the next, as a key does.
+    let last_then = |key: &str| {
+        session.rn(&["open", "files", "zqxone"]);
+        session.wait_titles("the last query", |t| t == ["zqxone.md"]);
+        session.rn(&["open", "files", "wvktwo"]);
+        session.rn(&["press", key]);
+    };
+    let opened = |by: &str| {
+        let path = wait_file(&session, "opened");
+        std::fs::remove_file(session.path("home/opened")).unwrap();
+        assert!(path.trim().ends_with(by), "{path}");
+    };
+    last_then("Return");
+    opened("docs/wvktwo.md");
+    last_then("ctrl+Return");
+    opened("docs");
+
+    last_then("ctrl+c");
+    let path = session.path("home/docs/wvktwo.md");
+    let mut copied = String::new();
+    for _ in 0..100 {
+        let out = session.command("wl-paste").arg("-n").output().unwrap();
+        copied = String::from_utf8(out.stdout).unwrap();
+        if !copied.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(copied, path.to_string_lossy());
+
+    // Nothing matches: the key is dropped, not kept for a later query.
+    session.rn(&["open", "files", "zqxnone"]);
+    session.rn(&["press", "Return"]);
+    session.wait_titles("no match", |t| t.is_empty());
+    session.rn(&["open", "files", "zqxone"]);
+    session.wait_titles("a later query", |t| t == ["zqxone.md"]);
+    assert!(!session.path("home/opened").exists());
+}
+
 /// Copies `input` with wl-copy; false when wl-copy refused the arguments.
 fn copy(session: &Session, args: &[&str], input: &[u8]) -> bool {
     use std::io::Write;

@@ -263,12 +263,12 @@ pub struct Launcher {
     /// Root shows file rows of the last query, or only its rows, until the
     /// files of this one arrive (see `APPS_ALONE_AFTER`).
     root_wait: RefCell<Option<glib::SourceId>>,
-    /// Every row root shows is the last query's: nothing matched this one by
-    /// name, so its first row waits for the files.
-    root_stale: Cell<bool>,
-    /// Return pressed on such a row, with Ctrl or not: it picks the first
-    /// row of the query typed once that is known.
-    root_pick: Cell<Option<bool>>,
+    /// Every row root or `f:` shows is the last query's: in root nothing
+    /// matched this one by name, so its first row waits for the files.
+    rows_stale: Cell<bool>,
+    /// The key pressed on such a row: it acts on the first row of the query
+    /// typed once that is known.
+    first_pick: Cell<Option<Pick>>,
     /// Keep the same action when rescanning or adding files to the same query.
     root_keep_selection: Cell<bool>,
     files_pending: Cell<bool>,
@@ -289,6 +289,15 @@ pub struct Launcher {
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
+}
+
+/// A key that acts on the selected row.
+#[derive(Clone, Copy)]
+enum Pick {
+    Return,
+    CtrlReturn,
+    ShiftReturn,
+    CopyPath,
 }
 
 /// A quick action menu as shown, and the action its warning is about.
@@ -502,8 +511,8 @@ impl Launcher {
             every_ran: RefCell::default(),
             root_apps: RefCell::default(),
             root_wait: RefCell::default(),
-            root_stale: Cell::new(false),
-            root_pick: Cell::new(None),
+            rows_stale: Cell::new(false),
+            first_pick: Cell::new(None),
             root_keep_selection: Cell::new(false),
             files_pending: Cell::new(false),
             files_shown: Cell::new(FILES_LIMIT),
@@ -2673,8 +2682,8 @@ impl Launcher {
         self.footer.stop_clock();
         self.loader.stop();
         self.stop_root_wait();
-        self.root_stale.set(false);
-        self.root_pick.set(None);
+        self.rows_stale.set(false);
+        self.first_pick.set(None);
         self.files.cancel(self.next_generation());
         self.files.release();
         self.calc_pending.borrow_mut().take();
@@ -2977,8 +2986,8 @@ impl Launcher {
         self.files_total.set(None);
         self.stop_root_wait();
         // Listing the same query again: what waited for it still does.
-        let stale = self.root_stale.take() && keep_selection;
-        let pick = self.root_pick.take().filter(|_| keep_selection);
+        let stale = self.rows_stale.take() && keep_selection;
+        let pick = self.first_pick.take().filter(|_| keep_selection);
         let text = self.entry.text().to_string();
         // Compact: the field alone until something is typed. A shown window
         // does not resize to new content by itself; asking the surface for a
@@ -3101,8 +3110,8 @@ impl Launcher {
                     );
                 if hold {
                     let stale = stale || !keep_selection;
-                    self.root_stale.set(stale);
-                    // Return on the first row waits (see `root_pick`); one
+                    self.rows_stale.set(stale);
+                    // A key for the first row waits (see `first_pick`); a row
                     // moved to from here is picked as shown.
                     if stale && !keep_selection && self.rows.len() > 0 {
                         self.rows.select(Some(0));
@@ -3114,7 +3123,7 @@ impl Launcher {
                     self.wait_for_root_files(generation);
                 }
                 if files {
-                    self.root_pick.set(pick);
+                    self.first_pick.set(pick);
                     self.files_pending.set(true);
                     self.files
                         .request(generation, text, ROOT_FILES * CANDIDATES_PER_RESULT);
@@ -3137,8 +3146,14 @@ impl Launcher {
                 self.request_recent_files(generation);
                 searching = true;
             }
-            // The rows of the last query stay until this one's arrive.
+            // The rows of the last query stay until this one's arrive, and a
+            // key for the first row waits, as in root.
             Kind::Files => {
+                self.rows_stale.set(stale || !keep_selection);
+                if !keep_selection && self.rows.len() > 0 {
+                    self.rows.select(Some(0));
+                }
+                self.first_pick.set(pick);
                 self.files_pending.set(true);
                 self.files
                     .request(generation, text, FILES_LIMIT * CANDIDATES_PER_RESULT);
@@ -3296,14 +3311,14 @@ impl Launcher {
             self.root_apps
                 .borrow_mut()
                 .splice(..0, rows.iter().cloned());
-            if !self.root_stale.get() {
+            if !self.rows_stale.get() {
                 self.rows.prepend(rows);
             }
             if !files_pending {
                 self.show_count();
             }
         }
-        self.run_root_pick();
+        self.run_first_pick();
     }
 
     /// Lists root's apps (and calculator) of the newest query; `keep_files`
@@ -3320,23 +3335,43 @@ impl Launcher {
     /// Lists root's apps, then `files`: arriving later, they push nothing
     /// down.
     fn show_root(&self, files: Vec<Row>) {
-        self.root_stale.set(false);
+        self.rows_stale.set(false);
         let mut rows = self.root_apps.borrow().clone();
         rows.extend(files);
         self.rows
             .set_results(rows, self.root_keep_selection.replace(true));
     }
 
-    /// Picks the first row for a Return pressed before it was listed. Until
-    /// a calculation ends it can still take that place.
-    fn run_root_pick(&self) {
-        if self.root_stale.get() || self.calculating.get() || self.rows.len() == 0 {
+    /// Whether the first row, if any, is selected and of the last query: what
+    /// is typed has another, not listed yet.
+    fn awaits_first_row(&self) -> bool {
+        self.rows_stale.get() && self.rows.selected().is_none_or(|i| i == 0)
+    }
+
+    /// Picks the first row for a key pressed before it was listed. Until a
+    /// calculation ends it can still take that place.
+    fn run_first_pick(&self) {
+        if self.rows_stale.get() || self.calculating.get() || self.rows.len() == 0 {
             return;
         }
-        if let Some(second) = self.root_pick.take()
-            && let Some(this) = self.me.upgrade()
-        {
-            this.activate(0, second);
+        let (Some(pick), Some(this)) = (self.first_pick.take(), self.me.upgrade()) else {
+            return;
+        };
+        let first = self.rows.action(0);
+        match pick {
+            Pick::Return => this.activate(0, false),
+            Pick::CtrlReturn => this.activate(0, true),
+            Pick::ShiftReturn => {
+                match first.and_then(|a| a.shift_return(self.files_pending.get())) {
+                    Some(action) => this.execute(action, false),
+                    None => this.activate(0, false),
+                }
+            }
+            Pick::CopyPath => {
+                if let Some(Action::OpenPath { path, .. }) = first {
+                    this.copy_and_hide(CopyRequest::Text(path));
+                }
+            }
         }
     }
 
@@ -3350,7 +3385,7 @@ impl Launcher {
             if this.generation.get() == generation {
                 this.show_root_apps(false);
                 this.show_count();
-                this.run_root_pick();
+                this.run_first_pick();
             }
         });
         *self.root_wait.borrow_mut() = Some(source);
@@ -3511,8 +3546,11 @@ impl Launcher {
         } else {
             self.show_count();
         }
-        if kind == Kind::Root {
-            self.run_root_pick();
+        self.rows_stale.set(false);
+        self.run_first_pick();
+        if kind == Kind::Files {
+            // Nothing found, so nothing to pick once the index changes.
+            self.first_pick.set(None);
         }
     }
 
@@ -4092,6 +4130,15 @@ impl Launcher {
                     && !self.field_has_selection())
         {
             self.copy_output();
+        } else if self.awaits_first_row()
+            && let Some(pick) = match key {
+                gdk::Key::Return | gdk::Key::KP_Enter if ctrl => Some(Pick::CtrlReturn),
+                gdk::Key::Return | gdk::Key::KP_Enter if shift => Some(Pick::ShiftReturn),
+                gdk::Key::Return | gdk::Key::KP_Enter => Some(Pick::Return),
+                _ => (copies && !shift).then_some(Pick::CopyPath),
+            }
+        {
+            self.first_pick.set(Some(pick));
         } else if (key == gdk::Key::Return || key == gdk::Key::KP_Enter)
             && shift
             && let Some(action @ Action::OpenPath { .. }) =
@@ -4104,8 +4151,6 @@ impl Launcher {
         } else if key == gdk::Key::Return || key == gdk::Key::KP_Enter {
             if self.menu_searching.get() {
                 self.menu_pick_pending.set(true);
-            } else if self.root_stale.get() && self.rows.selected().is_none_or(|i| i == 0) {
-                self.root_pick.set(Some(ctrl));
             } else if let Some(i) = self.rows.selected() {
                 self.activate(i, ctrl);
             } else if self.dmenu.borrow().is_some() {
