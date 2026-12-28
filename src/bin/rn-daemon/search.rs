@@ -45,13 +45,15 @@ impl FileSearch {
         (search, receiver)
     }
 
-    /// Maps the index again when the file was replaced since.
-    pub fn reload_if_changed(&self) {
+    /// Maps the index again when the file was replaced since; whether it was.
+    pub fn reload_if_changed(&self) -> bool {
         let stamp = modified(&self.path);
-        if stamp != self.stamp.get() {
+        let changed = stamp != self.stamp.get();
+        if changed {
             self.stamp.set(stamp);
             *self.index.borrow_mut() = Arc::new(FileIndex::open(&self.path));
         }
+        changed
     }
 
     /// Searches for `query` after the debounce, keeping the best `limit`

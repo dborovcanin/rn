@@ -175,6 +175,27 @@ fn reopening_the_same_root_query_lifts_the_picked_folder() {
 }
 
 #[test]
+fn reopening_the_same_query_searches_an_index_rebuilt_meanwhile() {
+    let Some(session) = session_with_files(&["zqxold.md"]) else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    let home = session.path("home");
+    let mut name = "zqxold.md";
+    for (view, next) in [("files", "zqxnew.md"), ("root", "zqxlast.md")] {
+        session.rn(&["open", view, "zqx"]);
+        session.wait_titles(view, |t| t == [name]);
+        session.rn(&["press", "Escape"]);
+        std::fs::rename(home.join(name), home.join(next)).unwrap();
+        session.rn(&["index"]);
+        session.rn(&["open", view, "zqx"]);
+        session.wait_titles("the new index", |t| t == [next]);
+        name = next;
+    }
+}
+
+#[test]
 fn files_picked_often_rank_first() {
     let Some(session) = session_with_files(&["new/report.md", "old/report.md"]) else {
         return;

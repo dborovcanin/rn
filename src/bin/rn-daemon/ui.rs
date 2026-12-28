@@ -2572,18 +2572,25 @@ impl Launcher {
         }
     }
 
-    /// Called when the index was rebuilt: a list showing files searches
-    /// the new one, as on the first run, when the index arrives late.
-    pub fn index_changed(&self) {
-        self.files.reload_if_changed();
+    /// Whether the list has files found in the index.
+    fn lists_index(&self) -> bool {
         let query = self.entry.text();
-        let shows_files = match self.kind() {
+        match self.kind() {
             Kind::Files => !query.trim().is_empty(),
             Kind::Root => query.trim().chars().count() >= ROOT_FILES_FROM,
             _ => false,
-        };
-        if self.window.is_visible() && shows_files {
-            if self.actions.is_open() {
+        }
+    }
+
+    /// Called when the index was rebuilt: a list showing files searches
+    /// the new one, as on the first run, when the index arrives late. A
+    /// hidden one does once shown.
+    pub fn index_changed(&self) {
+        self.files.reload_if_changed();
+        if self.lists_index() {
+            if !self.window.is_visible() {
+                self.settled.set(false);
+            } else if self.actions.is_open() {
                 self.refresh_waiting.set(true);
             } else {
                 self.refresh_inner(true);
@@ -2612,7 +2619,10 @@ impl Launcher {
         self.record_view_use(view);
         let shown = self.window.is_visible();
         if !shown {
-            self.files.reload_if_changed();
+            // Rebuilt by `rn index` by hand, which the daemon is not told of.
+            if self.files.reload_if_changed() && self.lists_index() {
+                self.settled.set(false);
+            }
             self.reload_scripts_if_changed();
         }
         // The clipboard, today's date, the emoji last picked and root's most
