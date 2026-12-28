@@ -17,7 +17,11 @@ pub type Answer = Result<Value, String>;
 
 pub struct Client {
     name: String,
-    stdin: Mutex<Option<ChildStdin>>,
+    /// Locked only to take it: a write the child does not read must not
+    /// hold up `alive` or `kill`.
+    stdin: Mutex<Option<Arc<ChildStdin>>>,
+    /// Held while a message is written, so that two do not mix.
+    writing: Mutex<()>,
     child: Mutex<Option<Child>>,
     next_id: AtomicU64,
     waiting: Mutex<HashMap<u64, mpsc::Sender<Answer>>>,
@@ -43,7 +47,8 @@ impl Client {
         let stdout = child.stdout.take().expect("piped");
         let client = Arc::new(Self {
             name,
-            stdin: Mutex::new(child.stdin.take()),
+            stdin: Mutex::new(child.stdin.take().map(Arc::new)),
+            writing: Mutex::default(),
             child: Mutex::new(Some(child)),
             next_id: AtomicU64::new(0),
             waiting: Mutex::default(),
@@ -63,13 +68,10 @@ impl Client {
     }
 
     fn write(&self, message: &Value) -> Result<(), String> {
-        let mut stdin = self.stdin.lock().unwrap();
-        let stdin = stdin
-            .as_mut()
-            .ok_or_else(|| format!("{} is not running", self.name))?;
-        writeln!(stdin, "{message}")
-            .and_then(|_| stdin.flush())
-            .map_err(|e| format!("{}: {e}", self.name))
+        let _writing = self.writing.lock().unwrap();
+        let stdin = self.stdin.lock().unwrap().clone();
+        let stdin = stdin.ok_or_else(|| format!("{} is not running", self.name))?;
+        writeln!(&*stdin, "{message}").map_err(|e| format!("{}: {e}", self.name))
     }
 
     /// Sends a request and waits for its answer.
@@ -159,5 +161,27 @@ mod tests {
         gone.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(!client.alive());
         assert!(client.request("model/list", json!({})).is_err());
+    }
+
+    #[test]
+    fn a_child_that_does_not_read_can_be_ended() {
+        let path = std::env::temp_dir().join(format!("rn-rpc-deaf-{}.sh", std::process::id()));
+        // Its own child holds the pipe open after the script is killed, as
+        // the codex that npm installs does.
+        crate::testing::write_script(&path, "#!/bin/sh\nsleep 3\n");
+        let client =
+            Client::spawn(&path.to_string_lossy(), &["app-server"], |_, _| {}, || {}).unwrap();
+        let writer = client.clone();
+        // More than a pipe holds.
+        let written = std::thread::spawn(move || writer.notify(&"x".repeat(200_000)));
+        std::thread::sleep(Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        assert!(client.alive());
+        client.kill();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert!(!client.alive());
+        assert!(written.join().unwrap().is_err());
+        let _ = std::fs::remove_file(&path);
     }
 }

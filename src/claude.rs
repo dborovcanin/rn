@@ -25,7 +25,8 @@ const EFFORTS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 
 #[derive(Default)]
 struct State {
-    stdin: Option<ChildStdin>,
+    /// Shared, so that a write the process does not read holds no lock.
+    stdin: Option<Arc<ChildStdin>>,
     child: Option<Child>,
     /// Counts processes, so a killed one's last lines are dropped.
     process: u64,
@@ -104,7 +105,7 @@ fn start(
         .map_err(|e| format!("cannot start {command}: {e}"))?;
     let stdout = child.stdout.take().expect("piped");
     kill(&mut s);
-    s.stdin = child.stdin.take();
+    s.stdin = child.stdin.take().map(Arc::new);
     s.child = Some(child);
     s.options = options.clone();
     s.seen = 0;
@@ -192,10 +193,11 @@ fn ask(
         s.seen = history.len().saturating_sub(1);
     }
     s.seen += 1;
-    let stdin = s.stdin.as_mut().ok_or("claude is not running")?;
-    writeln!(stdin, "{line}")
-        .and_then(|_| stdin.flush())
-        .map_err(|e| format!("claude: {e}"))
+    let stdin = s.stdin.clone().ok_or("claude is not running")?;
+    // A text longer than the pipe holds waits for the process to read it,
+    // and `stop` needs the lock to end one that does not.
+    drop(s);
+    writeln!(&*stdin, "{line}").map_err(|e| format!("claude: {e}"))
 }
 
 impl Backend for Claude {
@@ -416,6 +418,31 @@ mod tests {
             Options::default(),
         );
         assert_eq!(failed, [Event::Failed("the model refused".into())]);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_process_that_does_not_read_can_be_stopped() {
+        let path = std::env::temp_dir().join(format!("rn-claude-deaf-{}.sh", std::process::id()));
+        crate::testing::write_script(&path, "#!/bin/sh\nexec sleep 5\n");
+        let mut claude = Claude::new(&path.to_string_lossy());
+        let (send, receive) = mpsc::channel();
+        // More than a pipe holds.
+        claude.send(
+            vec![msg(Role::User, &"x".repeat(200_000))],
+            Options::default(),
+            Arc::new(move |e| send.send(e).unwrap()),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let started = Instant::now();
+        claude.stop();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(receive.try_recv(), Ok(Event::Done));
+        assert!(
+            receive.recv_timeout(Duration::from_millis(200)).is_err(),
+            "nothing after"
+        );
         let _ = std::fs::remove_file(&path);
     }
 
