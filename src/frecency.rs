@@ -7,6 +7,7 @@ use crate::rank::Signals;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Use {
@@ -16,7 +17,8 @@ pub struct Use {
 
 pub struct Frecency {
     conn: Option<Connection>,
-    uses: HashMap<String, Use>,
+    /// Shared with the snapshots; copied by a pick only while one is held.
+    uses: Arc<HashMap<String, Use>>,
 }
 
 impl Frecency {
@@ -36,7 +38,19 @@ impl Frecency {
                 .is_ok()
             });
         let uses = conn.as_ref().map(load).unwrap_or_default();
-        Self { conn, uses }
+        Self {
+            conn,
+            uses: Arc::new(uses),
+        }
+    }
+
+    /// The uses as they are now, for another thread: later picks here do not
+    /// change it, and its own are not stored.
+    pub fn snapshot(&self) -> Self {
+        Self {
+            conn: None,
+            uses: self.uses.clone(),
+        }
     }
 
     /// The table in `dir`, read without changing anything: for the API.
@@ -48,12 +62,16 @@ impl Frecency {
         .ok();
         let uses = conn.as_ref().map(load).unwrap_or_default();
         // Never written through.
-        Self { conn: None, uses }
+        Self {
+            conn: None,
+            uses: Arc::new(uses),
+        }
     }
 
     /// Counts a pick of `key` at `now`.
     pub fn record(&mut self, key: &str, now: i64) {
-        let entry = self.uses.entry(key.to_string()).or_insert(Use {
+        let uses = Arc::make_mut(&mut self.uses);
+        let entry = uses.entry(key.to_string()).or_insert(Use {
             count: 0,
             last: now,
         });
@@ -120,7 +138,10 @@ mod tests {
         let mut f = Frecency::open(&dir);
         f.record("app:a.desktop", 10);
         f.record("app:a.desktop", 20);
+        let before = f.snapshot();
         f.record("file:/x", 30);
+        assert_eq!(before.keys_with("file:").count(), 0);
+        assert_eq!(before.get("app:a.desktop"), f.get("app:a.desktop"));
         drop(f);
         let f = Frecency::open(&dir);
         assert_eq!(f.get("app:a.desktop"), Some(Use { count: 2, last: 20 }));

@@ -4,7 +4,9 @@
 //! Results come back to the main loop over a channel.
 
 use gtk4::glib;
-use rn::files::{self, Candidate, FileIndex};
+use rn::clipboard;
+use rn::files::{self, CANDIDATES_PER_RESULT, Candidate, FileIndex};
+use rn::frecency::Frecency;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -18,7 +20,10 @@ pub const DEBOUNCE: Duration = Duration::from_millis(50);
 pub struct Found {
     pub generation: u64,
     pub query: String,
-    pub candidates: Vec<Candidate>,
+    /// Best first, with the files picked before that match.
+    pub ranked: Vec<Candidate>,
+    /// The index has more than those.
+    pub more: bool,
 }
 
 pub struct FileSearch {
@@ -56,9 +61,11 @@ impl FileSearch {
         changed
     }
 
-    /// Searches for `query` after the debounce, keeping the best `limit`
-    /// candidates by match; anything older is cancelled.
-    pub fn request(&self, generation: u64, query: String, limit: usize) {
+    /// Searches for `query` after the debounce and ranks what it finds with
+    /// the use in `history`, keeping the best `limit`; anything older is
+    /// cancelled. Ranking looks at each file, which a network mount can hold
+    /// up, so it is done here too.
+    pub fn request(&self, generation: u64, query: String, limit: usize, history: Frecency) {
         self.cancel(generation);
         let index = self.index.borrow().clone();
         let (current, found, waiting) = (
@@ -70,15 +77,23 @@ impl FileSearch {
             waiting.borrow_mut().take();
             std::thread::spawn(move || {
                 let stale = || current.load(Ordering::Relaxed) != generation;
-                let Some(hits) = index.search(&query, limit, &stale) else {
+                let candidates = limit * CANDIDATES_PER_RESULT;
+                let Some(hits) = index.search(&query, candidates, &stale) else {
                     return;
                 };
                 let candidates = files::with_times(hits);
+                if stale() {
+                    return;
+                }
+                let more = candidates.len() > limit;
+                let now = clipboard::now();
+                let ranked = files::rank_with_history(candidates, &query, &history, now, limit);
                 if !stale() {
                     let _ = found.send_blocking(Found {
                         generation,
                         query,
-                        candidates,
+                        ranked,
+                        more,
                     });
                 }
             });

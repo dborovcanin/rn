@@ -28,7 +28,7 @@ use rn::calendar;
 use rn::clipboard::{self, Edit as ClipEdit, History as ClipHistory, Kind as ClipKind};
 use rn::config::Engine;
 use rn::emoji;
-use rn::files::{self, CANDIDATES_PER_RESULT};
+use rn::files;
 use rn::frecency::Frecency;
 use rn::ipc::ClipOp;
 use rn::process::{self, Event, Input, Limit, Outcome, Phase, Running};
@@ -3138,8 +3138,7 @@ impl Launcher {
                 if files {
                     self.first_pick.set(pick);
                     self.files_pending.set(true);
-                    self.files
-                        .request(generation, text, ROOT_FILES * CANDIDATES_PER_RESULT);
+                    self.search_files(generation, text, ROOT_FILES);
                     searching = true;
                 } else {
                     self.files.cancel(generation);
@@ -3168,8 +3167,7 @@ impl Launcher {
                 }
                 self.first_pick.set(pick);
                 self.files_pending.set(true);
-                self.files
-                    .request(generation, text, FILES_LIMIT * CANDIDATES_PER_RESULT);
+                self.search_files(generation, text, FILES_LIMIT);
                 searching = true;
             }
             Kind::Clipboard => {
@@ -3527,8 +3525,13 @@ impl Launcher {
             })
     }
 
-    /// Search results, ranked again with use and time, and files picked
-    /// before that match.
+    /// Asks for the best `limit` files for `query` (`files_found`).
+    fn search_files(&self, generation: u64, query: String, limit: usize) {
+        let history = self.frecency.borrow().snapshot();
+        self.files.request(generation, query, limit, history);
+    }
+
+    /// Lists the files of the newest query.
     fn files_found(&self, found: Found) {
         if found.generation != self.generation.get() {
             return;
@@ -3537,31 +3540,15 @@ impl Launcher {
         self.loader.set_loading(self.calculating.get());
         self.stop_root_wait();
         self.settled.set(!self.calculating.get());
-        let kind = self.kind();
-        let limit = if kind == Kind::Root {
-            ROOT_FILES
-        } else {
-            self.files_shown.get()
-        };
-        // Past `limit` the index found more than are listed.
-        let more = found.candidates.len() > limit;
-        let now = clipboard::now();
-        let ranked = files::rank_with_history(
-            found.candidates,
-            &found.query,
-            &self.frecency.borrow(),
-            now,
-            limit,
-        );
-        self.show_files(ranked, more, &found.query);
-        if more && self.files_total.get().is_none() {
+        self.show_files(found.ranked, found.more, &found.query);
+        if found.more && self.files_total.get().is_none() {
             self.count_files(found.generation, found.query);
         } else {
             self.show_count();
         }
         self.rows_stale.set(false);
         self.run_first_pick();
-        if kind == Kind::Files {
+        if self.kind() == Kind::Files {
             // Nothing found, so nothing to pick once the index changes.
             self.first_pick.set(None);
         }
@@ -3670,8 +3657,7 @@ impl Launcher {
         if query.trim().is_empty() {
             self.request_recent_files(generation);
         } else {
-            self.files
-                .request(generation, query, shown * CANDIDATES_PER_RESULT);
+            self.search_files(generation, query, shown);
         }
         self.loader.set_loading(true);
         self.settled.set(false);
