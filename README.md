@@ -142,7 +142,8 @@ Usable day to day:
   `[views.apps] compact = true` does it for a single view.
 
 Measured: 37 MB PSS at start, about 57 MB after use, flat over repeated show
-and hide; showing the window or typing a key takes about 1 ms end to end.
+and hide. The daemon answers a key that shows the window or changes the query
+in about 2 ms (median); files follow 50 ms after the last key plus the search.
 RSS reads higher (about 90 MB), as it counts the shared GTK libraries and
 fonts in full.
 
