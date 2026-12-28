@@ -672,14 +672,13 @@ impl Launcher {
             .set_size_request(if previewed { beside } else { -1 }, -1);
     }
 
-    /// A copy was recorded: a shown history lists it.
+    /// A copy was recorded: a shown history lists it, and one left for
+    /// another view is read again on the way back.
     pub fn clip_changed(&self) {
-        if self.window.is_visible() && self.kind() == Kind::Clipboard {
-            self.clip.borrow_mut().take();
-            if self.body.get_visible() {
-                self.set_clip_rows(&self.entry.text());
-                self.show_clip_status();
-            }
+        self.clip.borrow_mut().take();
+        if self.window.is_visible() && self.kind() == Kind::Clipboard && self.body.get_visible() {
+            self.set_clip_rows(&self.entry.text());
+            self.show_clip_status();
         }
     }
 

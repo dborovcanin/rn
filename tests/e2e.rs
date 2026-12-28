@@ -804,6 +804,21 @@ fn clipboard_history_records_copies_newest_first() {
 
     session.rn(&["open", "clipboard", "second"]);
     session.wait_titles("history for second", |t| t == ["second entry"]);
+
+    // Copied while another view shows, without hiding the window.
+    session.rn(&["open", "apps"]);
+    copy(&session, &[], b"third entry");
+    let mut stored = String::new();
+    for _ in 0..100 {
+        stored = session.rn(&["query", "clipboard", "third"]).0;
+        if stored.contains("third entry") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(stored.contains("third entry"), "{stored}");
+    session.rn(&["open", "clipboard"]);
+    session.wait_titles("back in the history", |t| t[0] == "third entry");
 }
 
 #[test]
