@@ -24,6 +24,9 @@ const ICON_SIZE: i32 = 128;
 const COUNT_AFTER: Duration = Duration::from_millis(150);
 /// How often the size counted so far is shown.
 const COUNT_SHOWN_EVERY: Duration = Duration::from_millis(250);
+/// Previews read at once: a big picture passed on the way does not hold up
+/// the one selected now.
+const LOADS: usize = 2;
 
 /// What to show.
 pub enum Source {
@@ -42,7 +45,7 @@ pub struct Preview {
     icon: gtk::Image,
     empty: gtk::Label,
     details: gtk::Box,
-    generation: Cell<u64>,
+    turns: Cell<Turns>,
     pending: RefCell<Option<(u64, Source)>>,
     /// The file shown or being read, not to be read again on every key.
     file: RefCell<Option<PathBuf>>,
@@ -52,7 +55,35 @@ pub struct Preview {
     /// Sizes counted before, shown until they are counted again: nothing
     /// cheap tells that something deep in a folder changed.
     sizes: RefCell<Sizes>,
-    loading: Cell<bool>,
+    loading: Cell<usize>,
+}
+
+/// Which of the previews asked for may show. One that is ready after the
+/// selection moved on still does, so that holding an arrow key shows what it
+/// passes, but never over a newer one or after the preview was cleared.
+#[derive(Clone, Copy, Default)]
+struct Turns {
+    asked: u64,
+    shown: u64,
+}
+
+impl Turns {
+    fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    /// Whether the preview asked for as `turn` shows, now that it is ready.
+    fn show(&mut self, turn: u64) -> bool {
+        let newer = turn > self.shown;
+        self.shown = self.shown.max(turn);
+        newer
+    }
+
+    /// Nothing asked for so far shows any more.
+    fn clear(&mut self) {
+        self.shown = self.asked;
+    }
 }
 
 impl Preview {
@@ -104,13 +135,13 @@ impl Preview {
             icon,
             empty,
             details,
-            generation: Cell::new(0),
+            turns: Cell::default(),
             pending: RefCell::default(),
             file: RefCell::default(),
             size_label: RefCell::default(),
             counting: RefCell::default(),
             sizes: RefCell::default(),
-            loading: Cell::new(false),
+            loading: Cell::new(0),
         })
     }
 
@@ -136,24 +167,26 @@ impl Preview {
         if file.is_some() && *self.file.borrow() == file {
             return;
         }
-        self.invalidate();
-        self.file.replace(file);
         let Some(source) = source else {
-            self.show(None, "");
+            self.clear();
             return;
         };
-        self.pending.replace(Some((self.generation.get(), source)));
+        self.leave();
+        self.file.replace(file);
+        let mut turns = self.turns.get();
+        self.pending.replace(Some((turns.ask(), source)));
+        self.turns.set(turns);
         self.load_pending();
     }
 
     fn load_pending(self: &Rc<Self>) {
-        if self.loading.get() {
+        if self.loading.get() == LOADS {
             return;
         }
-        let Some((generation, source)) = self.pending.borrow_mut().take() else {
+        let Some((turn, source)) = self.pending.borrow_mut().take() else {
             return;
         };
-        self.loading.set(true);
+        self.loading.set(self.loading.get() + 1);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let (content, query) = gio::spawn_blocking(move || match source {
@@ -163,11 +196,15 @@ impl Preview {
             .await
             .unwrap_or_default();
             if let Some(this) = weak.upgrade() {
-                this.loading.set(false);
-                if this.generation.get() == generation {
+                this.loading.set(this.loading.get() - 1);
+                let mut turns = this.turns.get();
+                if turns.show(turn) {
                     this.show(content, &query);
-                    this.count_folder();
+                    if turn == turns.asked {
+                        this.count_folder();
+                    }
                 }
+                this.turns.set(turns);
                 this.load_pending();
             }
         });
@@ -298,12 +335,15 @@ impl Preview {
 
     /// Drops the shown content: the picture's texture and the text.
     pub fn clear(&self) {
-        self.invalidate();
+        self.leave();
+        let mut turns = self.turns.get();
+        turns.clear();
+        self.turns.set(turns);
         self.show(None, "");
     }
 
-    fn invalidate(&self) {
-        self.generation.set(self.generation.get() + 1);
+    /// Stops what goes on for the file selected until now.
+    fn leave(&self) {
         self.pending.borrow_mut().take();
         self.file.borrow_mut().take();
         if let Some(progress) = self.counting.borrow_mut().take() {
@@ -362,6 +402,20 @@ fn size_text(size: Size) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_previews_show_in_order_until_cleared() {
+        let mut turns = Turns::default();
+        let [a, b, c] = [(); 3].map(|()| turns.ask());
+        assert!(turns.show(a), "passed, but nothing newer is shown");
+        assert!(turns.show(c));
+        assert!(!turns.show(b), "older than what is shown");
+        let d = turns.ask();
+        turns.clear();
+        assert!(!turns.show(d), "cleared while it was read");
+        let e = turns.ask();
+        assert!(turns.show(e));
+    }
 
     #[test]
     fn the_oldest_folder_size_goes_first() {
