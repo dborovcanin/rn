@@ -2306,6 +2306,33 @@ fn a_text_is_translated_in_l_and_copied() {
 }
 
 #[test]
+fn a_text_left_before_typing_paused_is_not_sent() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_translate(&mut session);
+    let config = session.path("config").join("rn");
+    std::fs::create_dir_all(&config).unwrap();
+    let text = "[translate]\nlanguages = [\"de\"]\n[weather]\nenabled = false\n";
+    std::fs::write(config.join("config.toml"), text).unwrap();
+    session.rn(&["toggle"]);
+    session.rn(&["open", "translate", "for another view"]);
+    session.rn(&["open", "apps"]);
+    session.rn(&["open", "translate", "to be hidden"]);
+    session.rn(&["press", "Escape"]);
+    // Well past the pause it waits for.
+    std::thread::sleep(Duration::from_millis(900));
+    let log = session.path("home").join("curl.log");
+    assert!(!log.exists(), "{:?}", std::fs::read_to_string(log));
+
+    // Shown again as it was left, it is looked up.
+    session.rn(&["open", "translate", "to be hidden"]);
+    session.wait_titles("translated", |t| t == ["Guten Morgen"]);
+    let sent = std::fs::read_to_string(log).unwrap();
+    assert_eq!(sent, "de q=to%20be%20hidden\n");
+}
+
+#[test]
 fn more_weather_places_list_in_w_and_open_from_the_cache() {
     let Some(mut session) = Session::try_start() else {
         return;

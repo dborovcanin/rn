@@ -1390,6 +1390,8 @@ impl Launcher {
         done: impl FnOnce(&Self, T) + 'static,
     ) {
         self.cancel_lookup();
+        // Hiding drops it: shown again, the query is looked up again.
+        self.settled.set(false);
         let generation = self.lookup_generation.get();
         let me = self.me.clone();
         let source = glib::timeout_add_local_once(delay, move || {
@@ -2685,6 +2687,7 @@ impl Launcher {
         self.first_pick.set(None);
         self.files.cancel(self.next_generation());
         self.files.release();
+        self.cancel_lookup();
         self.calc_pending.borrow_mut().take();
         self.preview.clear();
         self.cancel_favicons();
@@ -2711,6 +2714,7 @@ impl Launcher {
         }
         self.answer_dmenu(None);
         self.stop_run();
+        self.cancel_lookup();
         self.engine.set(None);
         self.quick.take();
         self.script_rows.take();
