@@ -7,7 +7,7 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store | version | help]";
+const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] [--preview] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store | version | help]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -184,18 +184,25 @@ fn api(data: std::path::PathBuf) -> ExitCode {
 }
 
 /// `rn dmenu`: rows from stdin, the picked row's value on stdout; exit 1
-/// when the menu closes without a pick. The options are `vicinae dmenu`'s.
+/// when the menu closes without a pick. The options are `vicinae dmenu`'s,
+/// and `--preview`.
 fn dmenu(options: &[&str]) -> ExitCode {
     use std::io::{IsTerminal, Read};
-    const USAGE: &str = "usage: <command> | rn dmenu [-p placeholder] [-n title]\n\
+    const USAGE: &str = "usage: <command> | rn dmenu [-p placeholder] [-n title] [--preview]\n\
         example: printf 'one\\ntwo\\n' | rn dmenu -p Pick";
     let (mut title, mut placeholder) = ("Menu".to_string(), String::new());
+    let mut preview = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let target = match *option {
             "-p" | "--placeholder" => &mut placeholder,
             "-n" | "--navigation-title" => &mut title,
             "--no-quick-look" => continue,
+            "--preview" => {
+                let dir = std::env::current_dir().unwrap_or_else(|_| "/".into());
+                preview = Some(dir.to_string_lossy().into_owned());
+                continue;
+            }
             _ => {
                 eprintln!("{USAGE}");
                 return ExitCode::from(2);
@@ -223,6 +230,7 @@ fn dmenu(options: &[&str]) -> ExitCode {
         rows,
         title,
         placeholder,
+        preview,
     };
     match ipc::send(&request) {
         Ok(reply) if reply.starts_with("error: ") => {

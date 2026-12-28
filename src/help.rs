@@ -13,7 +13,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rn run <script> [args]", "open or run one of your scripts"),
     ("rn quick <menu>", "show or hide a quick action menu"),
     (
-        "<command> | rn dmenu [-p text] [-n title]",
+        "<command> | rn dmenu [-p text] [-n title] [--preview]",
         "a menu of the command's lines; prints the one picked",
     ),
     (

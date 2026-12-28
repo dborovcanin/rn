@@ -44,6 +44,9 @@ pub enum Request {
         rows: Vec<String>,
         title: String,
         placeholder: String,
+        /// Shows the file each row's value names beside the list. This is
+        /// the client's folder, where relative paths start.
+        preview: Option<String>,
     },
     /// The daemon's memory, from its own `/proc/self/smaps_rollup`.
     #[cfg(any(debug_assertions, feature = "diagnostics"))]

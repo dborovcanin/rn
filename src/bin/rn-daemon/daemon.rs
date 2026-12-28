@@ -196,9 +196,10 @@ async fn serve(launcher: &Rc<ui::Launcher>, connection: &gio::SocketConnection) 
             rows,
             title,
             placeholder,
+            preview,
         }) => {
             let (send, receive) = async_channel::bounded(1);
-            launcher.dmenu(&rows, &title, &placeholder, send);
+            launcher.dmenu(&rows, &title, &placeholder, preview.map(Into::into), send);
             drop(rows);
             let picked = receive.recv().await.ok().flatten();
             serde_json::to_string(&picked).unwrap_or_default()

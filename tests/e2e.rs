@@ -1776,6 +1776,26 @@ fn dmenu_prints_the_pick_or_what_was_typed() {
 }
 
 #[test]
+fn dmenu_with_a_preview_still_picks_any_row() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let home = session.path("home");
+    std::fs::write(home.join("note.txt"), "hello").unwrap();
+    // A file, a folder, and a line that names neither.
+    let menu = dmenu(
+        &session,
+        &["--preview", "-n", "Files"],
+        "~/note.txt\n~\nneither\n",
+    );
+    session.wait_titles("menu", |t| t == ["~/note.txt", "~", "neither"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(picked(menu), (true, "neither\n".into()));
+}
+
+#[test]
 fn built_in_commands_and_live_scripts_share_root_ranking() {
     let Some(session) = Session::try_start() else {
         return;

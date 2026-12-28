@@ -110,6 +110,8 @@ fn apply_theme(css: &gtk::CssProvider) -> (Color, f32) {
 struct Menu {
     client: async_channel::Sender<Option<String>>,
     rows: Arc<[ScriptRow]>,
+    /// With `--preview`: the folder the rows' relative paths start from.
+    preview: Option<PathBuf>,
 }
 
 pub struct Launcher {
@@ -641,6 +643,18 @@ impl Launcher {
         }
     }
 
+    /// Whether what is selected shows beside the list.
+    fn previewed(&self) -> bool {
+        let menu = self.dmenu.borrow();
+        has_preview(self.kind()) || menu.as_ref().is_some_and(|menu| menu.preview.is_some())
+    }
+
+    fn show_preview_pane(&self, shown: bool) {
+        self.preview.root.set_visible(shown);
+        self.rows.scroller.set_hexpand(!shown);
+        self.apply_list_width(shown);
+    }
+
     fn apply_list_width(&self, previewed: bool) {
         let (width, _) = self.window_size.get();
         let beside = (width.saturating_mul(2) / 5).clamp(1, PREVIEWED_LIST_WIDTH);
@@ -776,7 +790,7 @@ impl Launcher {
         let resized = self.window_size.replace(size) != size;
         if resized {
             self.apply_window_size();
-            self.apply_list_width(has_preview(self.kind()));
+            self.apply_list_width(self.previewed());
         }
         if resized
             && let Some(surface) = self.window.surface()
@@ -2345,6 +2359,7 @@ impl Launcher {
         lines: &[String],
         title: &str,
         placeholder: &str,
+        preview: Option<PathBuf>,
         client: async_channel::Sender<Option<String>>,
     ) {
         self.reload_scripts_if_changed();
@@ -2353,7 +2368,15 @@ impl Launcher {
             self.entry.set_placeholder_text(Some(placeholder));
         }
         let rows = lines.iter().map(|l| ScriptRow::parse(l)).collect();
-        self.dmenu.replace(Some(Menu { client, rows }));
+        if preview.is_some() {
+            self.show_preview_pane(true);
+            self.preview.set_empty_text("No preview");
+        }
+        self.dmenu.replace(Some(Menu {
+            client,
+            rows,
+            preview,
+        }));
         self.refresh();
         self.show_hints();
         self.present();
@@ -2706,9 +2729,7 @@ impl Launcher {
         self.chip.set_text(VIEWS[view].title);
         self.chip.set_visible(view != 0);
         let previewed = has_preview(kind);
-        self.preview.root.set_visible(previewed);
-        self.rows.scroller.set_hexpand(!previewed);
-        self.apply_list_width(previewed);
+        self.show_preview_pane(previewed);
         if changed {
             self.translation.take();
         }
@@ -3729,7 +3750,7 @@ impl Launcher {
     }
 
     fn update_preview(&self) {
-        if !has_preview(self.kind()) {
+        if !self.previewed() {
             return;
         }
         let source = match self.rows.selected().and_then(|i| self.rows.action(i)) {
@@ -3740,6 +3761,13 @@ impl Launcher {
                 .and_then(|clip| clip.entry(id).cloned())
                 .map(|entry| Source::Entry(entry, self.entry.text().into())),
             Some(Action::OpenPath { path, .. }) => Some(Source::File(path.into())),
+            // A menu's row; one that names no file shows the empty text.
+            Some(Action::Select(value)) => self
+                .dmenu
+                .borrow()
+                .as_ref()
+                .and_then(|menu| menu.preview.as_ref())
+                .map(|dir| Source::File(dir.join(rn::dirs::expand(&value)))),
             _ => None,
         };
         self.preview.request(source);

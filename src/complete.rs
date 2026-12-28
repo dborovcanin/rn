@@ -45,6 +45,7 @@ fn candidates(words: &[&str]) -> Vec<Candidate> {
         ["dmenu", options @ ..] if !matches!(options.last(), Some(&("-p" | "-n"))) => [
             ("-p", "text shown in the empty field"),
             ("-n", "the menu's title"),
+            ("--preview", "show the file each line names"),
         ]
         .map(own)
         .into(),
@@ -122,6 +123,6 @@ mod tests {
             assert!(words(free).is_empty(), "{free:?}");
         }
         assert!(words(&["query", "--limit", "5", "--json"]).contains(&"files".into()));
-        assert_eq!(words(&["dmenu", "-p", "Pick"]), ["-p", "-n"]);
+        assert_eq!(words(&["dmenu", "-p", "Pick"]), ["-p", "-n", "--preview"]);
     }
 }
