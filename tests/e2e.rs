@@ -1472,6 +1472,30 @@ fn wait_file(session: &Session, file: &str) -> String {
 }
 
 #[test]
+fn a_script_does_not_start_after_a_timeout_spent_on_the_clipboard() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    let bin = session.path("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let path = bin.join("wl-paste");
+    let slow = "#!/bin/sh\n[ \"$1\" = --watch ] && exec sleep 60\n\
+                exec sleep 1.6\n";
+    std::fs::write(&path, slow).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let search = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    session.set_env("PATH", &search);
+    let text = "#!/bin/sh\n# @title Mark\n# @mode output\n# @timeout 1\n\
+                touch \"$HOME/started\"\n";
+    add_script(&session, "mark", text);
+
+    session.rn(&["run", "mark"]);
+    std::thread::sleep(Duration::from_millis(2200));
+    assert!(!session.path("home/started").exists());
+}
+
+#[test]
 fn list_and_live_scripts_list_rows_and_select_one() {
     let Some(session) = Session::try_start() else {
         return;

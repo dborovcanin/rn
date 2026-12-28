@@ -8,12 +8,14 @@ use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// `RN_CLIPBOARD` holds at most this much text.
 const CLIPBOARD_MAX: usize = 64 * 1024;
+/// How often a wait checks whether it was stopped.
+const POLL: Duration = Duration::from_millis(20);
 /// Stderr kept for the notification.
 const STDERR_KEEP: usize = 4096;
 const STDERR_LINES: usize = 5;
@@ -97,7 +99,7 @@ struct Sink<'a> {
 
 /// The command for one run of `script`: its own session, the home
 /// directory as working directory, the `RN_*` variables set.
-pub fn command(script: &Script, phase: Phase, input: &Input) -> Command {
+fn command(script: &Script, phase: Phase, input: &Input, clipboard: String) -> Command {
     let mut command = Command::new(&script.path);
     command.args(&input.args).stdin(Stdio::null());
     if let Some(home) = std::env::var_os("HOME") {
@@ -122,7 +124,7 @@ pub fn command(script: &Script, phase: Phase, input: &Input) -> Command {
     }
     command
         .env("RN_QUERY", &input.query)
-        .env("RN_CLIPBOARD", clipboard_text());
+        .env("RN_CLIPBOARD", clipboard);
     if script.file_action
         && let Some(path) = input.args.first()
     {
@@ -142,19 +144,66 @@ pub fn command(script: &Script, phase: Phase, input: &Input) -> Command {
 }
 
 /// The clipboard's text, or "" for anything else or nothing copied.
-fn clipboard_text() -> String {
-    let Ok(out) = Command::new("wl-paste")
-        .args(["--no-newline", "--type", "text/plain"])
+fn clipboard_text(deadline: Option<Instant>, stop: &AtomicBool) -> Result<String, Outcome> {
+    let mut paste = Command::new("wl-paste");
+    paste.args(["--no-newline", "--type", "text/plain"]);
+    printed(paste, deadline, stop)
+}
+
+/// The text `command` prints, or "" when it fails or prints more than
+/// `CLIPBOARD_MAX`. An error when the run ends first: `wl-paste` waits for
+/// the program that copied, which may be slow or hung.
+fn printed(
+    mut command: Command,
+    deadline: Option<Instant>,
+    stop: &AtomicBool,
+) -> Result<String, Outcome> {
+    let child = command
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
-    else {
-        return String::new();
+        .spawn();
+    let Ok(mut child) = child else {
+        return Ok(String::new());
     };
-    if !out.status.success() || out.stdout.len() > CLIPBOARD_MAX {
-        return String::new();
+    let stdout = child.stdout.take().expect("piped");
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let read = stdout
+            .take(CLIPBOARD_MAX as u64 + 1)
+            .read_to_end(&mut text)
+            .is_ok_and(|n| n <= CLIPBOARD_MAX);
+        let _ = send.send(read.then_some(text));
+    });
+    let text = loop {
+        match receive.recv_timeout(POLL) {
+            Ok(text) => break Ok(text),
+            Err(_) => {
+                if let Some(outcome) = ended(deadline, stop) {
+                    break Err(outcome);
+                }
+            }
+        }
+    };
+    if !matches!(text, Ok(Some(_))) {
+        let _ = child.kill();
     }
-    String::from_utf8(out.stdout).unwrap_or_default()
+    let success = child.wait().is_ok_and(|status| status.success());
+    Ok(text?
+        .filter(|_| success)
+        .and_then(|text| String::from_utf8(text).ok())
+        .unwrap_or_default())
+}
+
+/// How a run ends that was stopped or is past its `deadline`.
+fn ended(deadline: Option<Instant>, stop: &AtomicBool) -> Option<Outcome> {
+    if stop.load(Ordering::Relaxed) {
+        return Some(Outcome::Stopped);
+    }
+    deadline
+        .is_some_and(|d| Instant::now() >= d)
+        .then_some(Outcome::TimedOut)
 }
 
 /// SIGTERM to the group led by `pid`, SIGKILL after `KILL_AFTER` to what
@@ -267,7 +316,16 @@ fn run_to_end(
     timeout: Option<Duration>,
     stop: &AtomicBool,
 ) -> Outcome {
-    let mut command = command(script, phase, input);
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let clipboard = match clipboard_text(deadline, stop) {
+        Ok(text) => text,
+        Err(outcome) => return outcome,
+    };
+    // Stopped just as the clipboard was read: the script does not start.
+    if let Some(outcome) = ended(deadline, stop) {
+        return outcome;
+    }
+    let mut command = command(script, phase, input, clipboard);
     command
         .stdout(if sink.is_some() {
             Stdio::piped()
@@ -297,7 +355,6 @@ fn run_to_end(
             }
         }
     });
-    let deadline = timeout.map(|t| Instant::now() + t);
     let status = std::thread::scope(|scope| {
         let lines = stdout
             .zip(sink)
@@ -305,11 +362,10 @@ fn run_to_end(
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Ok(status),
-                Ok(None) if stop.load(Ordering::Relaxed) => break Err(Outcome::Stopped),
-                Ok(None) if deadline.is_some_and(|d| Instant::now() >= d) => {
-                    break Err(Outcome::TimedOut);
-                }
-                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => match ended(deadline, stop) {
+                    Some(outcome) => break Err(outcome),
+                    None => std::thread::sleep(POLL),
+                },
                 Err(error) => break Err(Outcome::NotStarted(error.to_string())),
             }
         };
@@ -468,6 +524,32 @@ mod tests {
         let out = std::fs::read_to_string(dir.join("out")).unwrap();
         done(&dir);
         assert_eq!(out, "first|typed|run|Belgrade\n");
+    }
+
+    #[test]
+    fn a_slow_clipboard_ends_with_the_run() {
+        let sh = |line: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", line]);
+            command
+        };
+        let go = AtomicBool::new(false);
+        let soon = || Some(Instant::now() + Duration::from_millis(200));
+        assert_eq!(printed(sh("printf 'a b'"), None, &go), Ok("a b".into()));
+        assert_eq!(printed(sh("printf a; exit 1"), None, &go), Ok("".into()));
+        let most = format!("head -c {CLIPBOARD_MAX} /dev/zero");
+        assert_eq!(
+            printed(sh(&most), None, &go).map(|t| t.len()),
+            Ok(CLIPBOARD_MAX)
+        );
+        assert_eq!(printed(sh("exec yes"), None, &go), Ok("".into()));
+
+        let started = Instant::now();
+        let hung = || sh("exec sleep 10");
+        assert_eq!(printed(hung(), soon(), &go), Err(Outcome::TimedOut));
+        let stopped = AtomicBool::new(true);
+        assert_eq!(printed(hung(), None, &stopped), Err(Outcome::Stopped));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
