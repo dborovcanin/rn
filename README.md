@@ -581,6 +581,10 @@ Set `[window]` `width` and `height` in logical pixels. The defaults are
 search field until results appear. GTK may grow the window to fit its
 contents if a dimension is too small.
 
+With `[window] compact = false`, root opens full with Suggestions: what you
+use most, then your other apps. Typing replaces them in place with Results and
+Files, each with its number, so the window and the first row do not move.
+
 `[window] compact` is for the root search. Other views open full, except
 `calc`; to open one as the search field alone, set it by name:
 

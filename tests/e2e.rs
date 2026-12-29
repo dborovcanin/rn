@@ -708,7 +708,14 @@ fn a_search_shows_how_many_results_it_found() {
     assert!(shows(""), "nothing is searched for yet");
     session.rn(&["open", "root", "zqx"]);
     session.wait_titles("root for zqx", |t| t == ["Zqx Alpha", "zqxreport.md"]);
-    assert!(shows("2 results"));
+    // Root has the numbers in its headings.
+    wait_headings(&session, "Results (1) | Files (1)");
+    assert!(shows(""));
+    session.rn(&["type", "zqxnothing"]);
+    session.wait_titles("root for nothing", |t| t.is_empty());
+    assert!(shows("No results"));
+    session.rn(&["type", "wvk"]);
+    wait_headings(&session, "Results (60)");
     // More match than are listed.
     session.rn(&["open", "apps", "wvk"]);
     session.wait_titles("apps for wvk", |t| t.len() == 50);
@@ -736,15 +743,20 @@ fn files_past_those_listed_are_counted() {
     wait_for_index(&session);
     session.rn(&["open", "root", "zqxfile"]);
     session.wait_titles("root for zqxfile", |t| t.len() == 102);
+    // Every file, past the 100 listed and the 400 ranked.
+    wait_headings(&session, "Results (1) | Files (450)");
+}
+
+/// The headings in the list become `headings`.
+fn wait_headings(session: &Session, headings: &str) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    // The app and every file, past the 100 listed and the 400 ranked.
     loop {
-        let shown = session.rn(&["footer"]).0;
-        if shown.contains("\t451 results\t") {
-            break;
+        let mem = session.rn(&["mem"]).0;
+        let shown = mem.lines().find_map(|l| l.split_once("headings "));
+        if shown.is_some_and(|(_, shown)| shown.trim() == headings) {
+            return;
         }
-        assert!(!shown.contains("+ results"), "not yet counted: {shown}");
-        assert!(std::time::Instant::now() < deadline, "{shown}");
+        assert!(std::time::Instant::now() < deadline, "{headings}: {mem}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -817,7 +829,7 @@ fn files_picked_before_can_all_be_listed() {
     session.wait_titles("root for zqxfile", |t| {
         t.len() == 101 && t[100] == "More files"
     });
-    wait_count(&session, "130");
+    wait_headings(&session, "Files (130)");
     session.rn(&["open", "files", "zqxfile"]);
     session.wait_titles("files for zqxfile", |t| t.len() == 130);
     wait_count(&session, "130");

@@ -207,11 +207,12 @@ list.rows > row {{
 }}
 list.rows > row:hover {{ background: {hover}; }}
 list.rows > row.selected {{ background: {selected}; }}
+.section {{ opacity: 0.6; font-size: {small}; padding: 2px 10px 6px 10px; }}
 .subtitle {{ opacity: 0.6; font-size: {small}; }}
 list.rows > row.card, list.rows > row.card:hover, list.rows > row.card.selected {{
   background: transparent; padding: 2px 0 8px 0;
 }}
-.card-heading {{ opacity: 0.6; font-size: {small}; margin-left: 4px; }}
+.card-heading {{ opacity: 0.6; font-size: {small}; margin-left: 10px; }}
 .calc {{
   background: {card}; border-radius: {card_radius}px;
   min-height: 108px; padding: 12px;

@@ -17,7 +17,7 @@ use crate::loader::Loader;
 use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
-use crate::rows::{Action, Card, Icon, PINNED_STAR, Row, RowList};
+use crate::rows::{Action, Card, Headings, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -3041,6 +3041,14 @@ impl Launcher {
         }
         self.ask
             .set_visible(kind == Kind::Root && !text.starts_with('!'));
+        // Always one on top in root, so typing leaves the rows in place.
+        self.rows.set_headings(match kind {
+            Kind::Root if text.is_empty() => Headings::All("Suggestions"),
+            Kind::Root if text.starts_with('!') => Headings::All("Command"),
+            Kind::Root if text == ":" => Headings::All("Prefixes"),
+            Kind::Root => Headings::Results,
+            _ => Headings::None,
+        });
         let mut searching = false;
         match kind {
             // No rows behind the field alone, where Return would pick one
@@ -3125,6 +3133,7 @@ impl Launcher {
                     None => self.start_calculation(&text, false, generation),
                 };
                 rows.extend(self.root_item_rows(&text));
+                self.rows.set_counts(self.unlisted.get(), None);
                 let any = !rows.is_empty();
                 *self.root_apps.borrow_mut() = rows;
                 let files = text.trim().chars().count() >= ROOT_FILES_FROM;
@@ -3258,7 +3267,8 @@ impl Launcher {
     }
 
     /// The number of results in the footer, once something is searched for:
-    /// there it moves nothing when it comes and goes.
+    /// there it moves nothing when it comes and goes. Root has its numbers in
+    /// the headings, and the footer says only that nothing was found.
     fn show_count(&self) {
         let text = self.entry.text();
         let query = text.trim();
@@ -3278,8 +3288,14 @@ impl Launcher {
                 files
             };
             let count = others + self.unlisted.get() + files;
+            let root = self.kind() == Kind::Root;
+            if root {
+                self.rows.set_counts(self.unlisted.get(), Some(files));
+                self.rows.update_headings();
+            }
             self.footer.set_status(&match count {
                 0 => "No results".into(),
+                _ if root => String::new(),
                 1 => "1 result".into(),
                 _ => format!("{count} results"),
             });
@@ -4753,11 +4769,12 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}, rows {}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}, headings {}",
             self.window.width(),
             self.window.height(),
             self.body.get_visible(),
-            self.rows.len()
+            self.rows.len(),
+            self.rows.heading_texts().join(" | ")
         )
     }
 }

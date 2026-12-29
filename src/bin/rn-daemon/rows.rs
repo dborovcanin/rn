@@ -166,6 +166,53 @@ pub struct Card {
     pub to_label: String,
 }
 
+/// The headings above a list's groups of rows. They are no rows themselves:
+/// the first one keeps its place while what is under it changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Headings {
+    #[default]
+    None,
+    /// One above all rows.
+    All(&'static str),
+    /// Root's: calculations, then "Results" and "Files" with their numbers.
+    Results,
+}
+
+impl Headings {
+    /// The first row of each group with its heading. `unlisted` results
+    /// matched past those in `rows`; `files` did in all, 0 if not known.
+    fn sections(self, rows: &[Row], unlisted: usize, files: usize) -> Vec<(usize, String)> {
+        let name = |row: &Row| match row.action {
+            Action::OpenPath { .. } | Action::MoreFiles => "Files",
+            Action::Copy { .. } | Action::Nothing => "Calculator",
+            _ => "Results",
+        };
+        match self {
+            _ if rows.is_empty() => Vec::new(),
+            Self::None => Vec::new(),
+            Self::All(name) => vec![(0, name.into())],
+            Self::Results => {
+                let mut sections = Vec::new();
+                let mut start = 0;
+                for group in rows.chunk_by(|a, b| name(a) == name(b)) {
+                    match name(&group[0]) {
+                        // A card has the heading in it.
+                        _ if group[0].card.is_some() => {}
+                        "Results" => {
+                            let count = group.len() + unlisted;
+                            sections.push((start, format!("Results ({count})")));
+                        }
+                        "Files" if files > 0 => sections.push((start, format!("Files ({files})"))),
+                        name => sections.push((start, name.into())),
+                    }
+                    start += group.len();
+                }
+                sections
+            }
+        }
+    }
+}
+
 /// A card's widgets, made for a slot the first time it shows one.
 struct CardSlot {
     root: gtk::Box,
@@ -208,6 +255,11 @@ pub struct RowList {
     /// A page is about to be added.
     growing: Cell<bool>,
     selected: Cell<Option<usize>>,
+    headings: Cell<Headings>,
+    /// Results past those listed, and every file found (see `set_counts`).
+    counts: Cell<(usize, usize)>,
+    /// The headings of `rows`, shared with the list's header function.
+    sections: Rc<RefCell<Vec<(usize, String)>>>,
     favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
 }
@@ -228,6 +280,26 @@ impl RowList {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.set_activate_on_single_click(true);
         list.set_valign(gtk::Align::Start);
+        let sections: Rc<RefCell<Vec<(usize, String)>>> = Rc::default();
+        if !menu {
+            let sections = sections.clone();
+            list.set_header_func(move |row, _| {
+                let sections = sections.borrow();
+                let index = row.index().max(0) as usize;
+                let Some((_, text)) = sections.iter().find(|(start, _)| *start == index) else {
+                    row.set_header(gtk::Widget::NONE);
+                    return;
+                };
+                if let Some(label) = row.header().and_downcast::<gtk::Label>() {
+                    set_text(&label, text);
+                    return;
+                }
+                let label = gtk::Label::new(Some(text));
+                label.set_xalign(0.0);
+                label.add_css_class("section");
+                row.set_header(Some(&label));
+            });
+        }
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -242,6 +314,9 @@ impl RowList {
             filled: Cell::new(0),
             growing: Cell::new(false),
             selected: Cell::new(None),
+            headings: Cell::default(),
+            counts: Cell::default(),
+            sections,
             favicons: RefCell::default(),
             on_select: RefCell::default(),
         });
@@ -312,6 +387,39 @@ impl RowList {
     /// `changed(selected)` whenever the selection moves.
     pub fn connect_selected(&self, changed: impl Fn(Option<usize>) + 'static) {
         *self.on_select.borrow_mut() = Some(Box::new(changed));
+    }
+
+    /// The headings for the rows set from now on; those shown keep theirs.
+    pub fn set_headings(&self, headings: Headings) {
+        self.headings.set(headings);
+    }
+
+    /// For the headings: how many results matched past those listed, and how
+    /// many files did in all; without it the last number of files stays.
+    pub fn set_counts(&self, unlisted: usize, files: Option<usize>) {
+        let files = files.unwrap_or(self.counts.get().1);
+        self.counts.set((unlisted, files));
+    }
+
+    /// Shows the headings again, after `set_counts`.
+    pub fn update_headings(&self) {
+        if self.regroup(&self.rows.borrow()) {
+            self.list.invalidate_headers();
+        }
+    }
+
+    /// Takes the headings for `rows`; whether they changed.
+    fn regroup(&self, rows: &[Row]) -> bool {
+        let (unlisted, files) = self.counts.get();
+        let sections = self.headings.get().sections(rows, unlisted, files);
+        self.sections.replace(sections.clone()) != sections
+    }
+
+    /// The headings shown.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
+    pub fn heading_texts(&self) -> Vec<String> {
+        let sections = self.sections.borrow();
+        sections.iter().map(|(_, text)| text.clone()).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -495,10 +603,15 @@ impl RowList {
             PAGE
         }
         .min(rows.len());
+        // Before the rows: showing one asks for its heading.
+        let regrouped = self.regroup(&rows);
         self.fill(&rows, 0, end);
         let filled_before = self.filled.replace(end);
         for slot in self.slots.borrow().iter().take(filled_before).skip(end) {
             slot.row.set_visible(false);
+        }
+        if regrouped {
+            self.list.invalidate_headers();
         }
         let count = rows.len();
         *self.rows.borrow_mut() = rows;
@@ -627,7 +740,10 @@ impl RowList {
             return;
         };
         let adjustment = self.scroller.vadjustment();
-        let (top, bottom) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
+        // A group's first row brings its heading into view.
+        let heading = row.header().and_then(|h| h.compute_bounds(&self.list));
+        let top = heading.map_or(bounds.y(), |h| h.y().min(bounds.y())) as f64;
+        let bottom = (bounds.y() + bounds.height()) as f64;
         let page = adjustment.page_size();
         if top < adjustment.value() {
             adjustment.set_value(top);
@@ -1009,7 +1125,57 @@ mod tests {
             return;
         }
         reusing_a_hidden_calculator_slot_restores_the_line();
+        headings_follow_the_groups_without_being_rows();
         scrolling_near_the_end_adds_a_page();
+    }
+
+    fn headings_follow_the_groups_without_being_rows() {
+        let list = RowList::new();
+        let shown = || -> Vec<(usize, String)> {
+            let slots = list.slots.borrow();
+            let visible = slots
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.row.get_visible());
+            visible
+                .filter_map(|(i, s)| {
+                    let label = s.row.header().and_downcast::<gtk::Label>()?;
+                    Some((i, label.text().into()))
+                })
+                .collect()
+        };
+        let app = || Action::Launch("a.desktop".into());
+        list.set_headings(Headings::All("Suggestions"));
+        list.set(rows(&[app(), app(), app()]), false);
+        assert_eq!(shown(), [(0, "Suggestions".into())]);
+        list.set_headings(Headings::Results);
+        list.set(rows(&[app(), app(), Action::MoreFiles]), false);
+        assert_eq!(shown(), [(0, "Results (2)".into()), (2, "Files".into())]);
+        assert_eq!((list.len(), list.selected()), (3, Some(0)));
+        list.set(rows(&[app(), Action::MoreFiles, Action::MoreFiles]), false);
+        assert_eq!(shown(), [(0, "Results (1)".into()), (1, "Files".into())]);
+        // Counted later, past the rows listed.
+        list.set_counts(4, Some(502));
+        list.update_headings();
+        assert_eq!(
+            shown(),
+            [(0, "Results (5)".into()), (1, "Files (502)".into())]
+        );
+        list.set_counts(0, Some(0));
+        // A card has its own heading.
+        let mut calculation = rows(&[Action::Nothing, app()]);
+        calculation[0].card = Some(Card {
+            heading: "Calculator".into(),
+            from: "6*7".into(),
+            from_label: "Expression".into(),
+            to: "42".into(),
+            to_label: "Result".into(),
+        });
+        list.set(calculation, false);
+        assert_eq!(shown(), [(1, "Results (1)".into())]);
+        list.set_headings(Headings::None);
+        list.set(rows(&[app(), app()]), false);
+        assert!(shown().is_empty());
     }
 
     fn scrolling_near_the_end_adds_a_page() {
