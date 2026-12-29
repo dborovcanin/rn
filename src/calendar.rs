@@ -46,8 +46,8 @@ pub struct Answer {
 pub struct Conversion {
     /// The row the calendar would list first, date and time in full.
     pub answer: Answer,
-    /// The result as the query writes times: `9:00 PM`, `21:00`, with the
-    /// date when the query names one or the day is another there.
+    /// The result, a time with AM or PM (`9:00 PM`), with the date when the
+    /// query names one or the day is another there.
     pub shown: String,
     /// `Europe/Belgrade (GMT+1 — your time)`, `Unix seconds`.
     pub from_label: String,

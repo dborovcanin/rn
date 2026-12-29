@@ -221,9 +221,8 @@ struct Moment {
     ts: Timestamp,
     /// The source's zone and its name as typed; `None` for `now`.
     origin: Option<(TimeZone, String)>,
-    /// The query names a day, and writes its time as `3pm`, or with seconds.
+    /// The query names a day, or writes its time with seconds.
     dated: bool,
-    twelve: bool,
     seconds: bool,
     /// The zone to convert to and its name as typed; `None` for Unix time.
     target: Option<(TimeZone, String)>,
@@ -251,7 +250,7 @@ fn read(q: &str, now: DateTime<Local>, format: &str) -> Option<Reading> {
         return None;
     }
     let current = Timestamp::from_second(now.timestamp()).ok()?;
-    let (mut dated, mut twelve, mut seconds) = (false, false, false);
+    let (mut dated, mut seconds) = (false, false);
     let mut origin = None;
     let ts = if source == "now" {
         current
@@ -266,7 +265,6 @@ fn read(q: &str, now: DateTime<Local>, format: &str) -> Option<Reading> {
         };
         let time = typed.map_or(Some(NaiveTime::MIN), clock)?;
         dated = date.is_some();
-        twelve = typed.is_some_and(|s| s.ends_with('m'));
         seconds = typed.is_some_and(|s| s.matches(':').count() == 2);
         let name = words.collect::<Vec<_>>().join(" ");
         let tz = zone(&name)?;
@@ -292,7 +290,6 @@ fn read(q: &str, now: DateTime<Local>, format: &str) -> Option<Reading> {
         ts,
         origin,
         dated,
-        twelve,
         seconds,
         target,
     }))
@@ -351,8 +348,13 @@ pub(super) fn conversion(q: &str, now: DateTime<Local>, format: &str) -> Option<
         Reading::Epoch { ts, millis } => {
             let unit = if millis { "milliseconds" } else { "seconds" };
             let answer = display(ts, local.clone(), "Local");
+            let time = if ts.subsec_nanosecond() == 0 {
+                "%F %-I:%M:%S %p"
+            } else {
+                "%F %-I:%M:%S%.3f %p"
+            };
             return Some(Conversion {
-                shown: answer.value.clone(),
+                shown: ts.to_zoned(local.clone()).strftime(time).to_string(),
                 answer,
                 from_label: format!("Unix {unit}"),
                 to_label: zone_label(ts, &local, ""),
@@ -375,10 +377,10 @@ pub(super) fn conversion(q: &str, now: DateTime<Local>, format: &str) -> Option<
     let there = ts.to_zoned(to.clone());
     // The day only where the time alone would mislead.
     let day = moment.dated || there.date() != ts.to_zoned(from).date();
-    let time = match (moment.twelve, moment.seconds) {
-        (true, _) => "%-I:%M %p",
-        (false, true) => "%H:%M:%S",
-        (false, false) => "%H:%M",
+    let time = if moment.seconds {
+        "%-I:%M:%S %p"
+    } else {
+        "%-I:%M %p"
     };
     let shown = if day {
         there.strftime(&format!("%F {time}")).to_string()
@@ -489,7 +491,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_shows_the_time_as_typed_and_names_both_zones() {
+    fn a_card_shows_am_or_pm_however_typed_and_names_both_zones() {
         let now = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
         for (query, shown, from, to) in [
             (
@@ -500,7 +502,7 @@ mod tests {
             ),
             (
                 "22:00 cet to utc+5:30",
-                "2026-12-17 02:30",
+                "2026-12-17 2:30 AM",
                 "CET (GMT+1",
                 "GMT+5:30",
             ),
@@ -510,7 +512,7 @@ mod tests {
                 "UTC",
                 "America/New_York (GMT-4",
             ),
-            ("12:00:05 gmt to utc", "12:00:05", "GMT", "UTC"),
+            ("12:00:05 gmt to utc", "12:00:05 PM", "GMT", "UTC"),
             ("12am gmt to utc", "12:00 AM", "GMT", "UTC"),
             (
                 "2027-01-01 utc to unix",
@@ -524,9 +526,18 @@ mod tests {
             assert!(found.from_label.starts_with(from), "{}", found.from_label);
             assert!(found.to_label.starts_with(to), "{}", found.to_label);
         }
+        let noon = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 16, 11, 14, 0)
+            .unwrap();
+        for (query, half) in [("now in dallas", "5:14 AM"), ("now to tokyo", "8:14 PM")] {
+            let found = conversion(query, noon.with_timezone(&Local), "").unwrap();
+            assert!(found.shown.ends_with(half), "{query}: {}", found.shown);
+        }
         let epoch = conversion("0 to date", now, "").unwrap();
         assert_eq!(epoch.from_label, "Unix seconds");
-        assert_eq!(epoch.shown, epoch.answer.value);
+        assert!(epoch.shown.ends_with('M'), "{}", epoch.shown);
+        let millis = conversion("1700000000123 to date", now, "").unwrap();
+        assert!(millis.shown.contains(":20.123 "), "{}", millis.shown);
         for query in ["now to utc", "3pm to utc", "3pm local to utc"] {
             let label = conversion(query, now, "").unwrap().from_label;
             assert!(label.ends_with(" — your time)"), "{query}: {label}");
