@@ -4681,9 +4681,9 @@ fn calc_rows(answers: Vec<Answer>) -> Vec<Row> {
                 Card {
                     heading: "Calculator".into(),
                     from: answer.expression.clone(),
-                    from_label: "Expression".into(),
+                    from_label: answer.labels[0].into(),
                     to: answer.title.clone(),
-                    to_label: "Result".into(),
+                    to_label: answer.labels[1].into(),
                 }
             });
             Row {

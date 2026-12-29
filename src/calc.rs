@@ -6,6 +6,9 @@
 //! a line, the base itself at 1.
 
 mod color;
+mod names;
+
+pub use names::connector;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -81,6 +84,8 @@ impl fend_core::ExchangeRateFnV2 for ExchangeRates {
     }
 }
 
+const LABELS: [&str; 2] = ["Expression", "Result"];
+
 /// One result row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
@@ -91,6 +96,9 @@ pub struct Answer {
     pub subtitle: String,
     /// What was calculated, as typed or tidied: `5 ft to cm`, `25 °C`.
     pub expression: String,
+    /// What the two sides of it are: `Feet` and `Centimeters`, or
+    /// `Expression` and `Result` when they have no names.
+    pub labels: [&'static str; 2],
     /// Copied by Return: the result without "approx.".
     pub copy: String,
     /// Copied by Ctrl+Return: `query = result`, or the bare number for a
@@ -143,6 +151,9 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
         Some(value) => (false, value),
         None => (true, text),
     };
+    let labels = names::names(query).map_or(LABELS, |n| {
+        [n.from.unwrap_or(LABELS[0]), n.to.unwrap_or(LABELS[1])]
+    });
     Some(Answer {
         title: if exact {
             value.into()
@@ -151,6 +162,7 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
         },
         subtitle: query.into(),
         expression: query.trim().into(),
+        labels,
         copy: value.into(),
         copy_alt: format!("{query} = {value}"),
         swatch: None,
@@ -259,6 +271,14 @@ impl Scale {
         }
     }
 
+    fn name(self) -> &'static str {
+        match self {
+            Scale::Celsius => "Celsius",
+            Scale::Fahrenheit => "Fahrenheit",
+            Scale::Kelvin => "Kelvin",
+        }
+    }
+
     fn to_kelvin(self, value: f64) -> f64 {
         match self {
             Scale::Celsius => value + 273.15,
@@ -303,6 +323,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
             title: "Below absolute zero".into(),
             subtitle: format!("{} {}", round(value), scale.symbol()),
             expression: format!("{} {}", round(value), scale.symbol()),
+            labels: LABELS,
             copy: String::new(),
             copy_alt: String::new(),
             swatch: None,
@@ -325,6 +346,7 @@ fn temperature(query: &str) -> Option<Vec<Answer>> {
                     title: format!("{number} {}", to.symbol()),
                     subtitle: format!("{} {} · Temperature", round(value), scale.symbol()),
                     expression: format!("{} {}", round(value), scale.symbol()),
+                    labels: [scale.name(), to.name()],
                     copy: format!("{number} {}", to.symbol()),
                     copy_alt: number,
                     swatch: None,
@@ -373,6 +395,18 @@ mod tests {
         assert_eq!(root.title, "≈ 1.4142135624");
         assert_eq!(root.copy, "1.4142135624");
         assert_eq!(root.copy_alt, "sqrt 2 = 1.4142135624");
+    }
+
+    #[test]
+    fn conversions_name_both_sides() {
+        let _serial = serial();
+        for (query, labels) in [
+            ("5 ft to cm", ["Feet", "Centimeters"]),
+            ("25c", ["Celsius", "Fahrenheit"]),
+            ("2+2", LABELS),
+        ] {
+            assert_eq!(answers(query, false)[0].labels, labels, "{query}");
+        }
     }
 
     #[test]

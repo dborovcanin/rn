@@ -826,6 +826,7 @@ impl CardSlot {
         let pill = || {
             let label = gtk::Label::new(None);
             label.add_css_class("pill");
+            label.set_ellipsize(pango::EllipsizeMode::End);
             label.set_halign(gtk::Align::Center);
             label
         };
@@ -875,8 +876,21 @@ impl CardSlot {
     }
 }
 
-/// `text` as Pango markup with its operators dimmed: `12+12`, `5 ft to cm`.
+/// `text` as Pango markup with its operators dimmed, and the word between
+/// the sides of a conversion: `12+12`, `5 ft to cm`.
 fn expression_markup(text: &str) -> String {
+    if let Some(word) = rn::calc::connector(text) {
+        return format!(
+            "{}<span alpha=\"55%\">{}</span>{}",
+            operators_markup(&text[..word.start]),
+            &text[word.clone()],
+            operators_markup(&text[word.end..])
+        );
+    }
+    operators_markup(text)
+}
+
+fn operators_markup(text: &str) -> String {
     let mut markup = String::with_capacity(text.len() + 16);
     for c in text.chars() {
         match c {
@@ -979,7 +993,10 @@ mod tests {
             expression_markup("12+12"),
             r#"12<span alpha="55%">+</span>12"#
         );
-        assert_eq!(expression_markup("5 ft to cm"), "5 ft to cm");
+        assert_eq!(
+            expression_markup("5 in to cm"),
+            r#"5 in <span alpha="55%">to</span> cm"#
+        );
         assert_eq!(expression_markup("1<2 & 3>2"), "1&lt;2 &amp; 3&gt;2");
         assert!(pango::parse_markup(&expression_markup("<b>&(x"), '\0').is_ok());
     }

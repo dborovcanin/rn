@@ -83,6 +83,7 @@ pub(super) fn answers(query: &str) -> Option<Vec<Answer>> {
                 title,
                 subtitle: label.into(),
                 expression: query.into(),
+                labels: super::LABELS,
                 copy_alt: String::new(),
                 error: false,
             })
