@@ -171,7 +171,7 @@ its binaries. (The AUR's `rn` is an unrelated file renamer; as it has the same
 command, the two cannot be installed together.)
 
 ```sh
-paru -S rn-launcher-bin    # or rn-launcher
+yay -S rn-launcher-bin    # or rn-launcher
 ```
 
 Each [release](https://github.com/dborovcanin/rn/releases) has, for x86_64
