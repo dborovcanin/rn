@@ -297,6 +297,9 @@ impl RowList {
                 let label = gtk::Label::new(Some(text));
                 label.set_xalign(0.0);
                 label.add_css_class("section");
+                if index > 0 {
+                    label.add_css_class("later");
+                }
                 row.set_header(Some(&label));
             });
         }
