@@ -84,7 +84,7 @@ Usable day to day:
   `rn query calendar`.
 
   | After `cal:` | Result |
-  |---|---|
+  | --- | --- |
   | `now`, `now + 45m` | Local time at query time, including seconds |
   | `14:30 + 2h`, `11:45pm - 15 minutes` | Local time after an elapsed offset |
   | `2027-01-01 - today`, `days until 2027-01-01` | Signed day count |
@@ -174,8 +174,22 @@ command, the two cannot be installed together.)
 yay -S rn-launcher-bin    # or rn-launcher
 ```
 
-Each [release](https://github.com/dborovcanin/rn/releases) has, for x86_64
-and aarch64:
+On other distributions, for x86_64 and aarch64:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dborovcanin/rn/main/install.sh | sh
+```
+
+[`install.sh`](install.sh) takes the latest release, checks it against its
+checksum and installs the `.deb` on Debian 13 or Ubuntu 25.10 and later, the
+`.rpm` on Fedora, both with `sudo`, and the tarball into `~/.local` anywhere
+else. Run it again to update. For the tarball it names the libraries still to
+install. Options go after `| sh -s --`: `--tarball` installs without root,
+`--prefix DIR` elsewhere than `~/.local`, and `--version X` another release. It
+needs glibc 2.39 or later, so not Alpine; there, build from source.
+
+Or do it by hand. Each [release](https://github.com/dborovcanin/rn/releases)
+has, for both:
 
 | File | For |
 |---|---|
