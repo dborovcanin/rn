@@ -267,8 +267,8 @@ pub struct Launcher {
     /// Root shows file rows of the last query, or only its rows, until the
     /// files of this one arrive (see `APPS_ALONE_AFTER`).
     root_wait: RefCell<Option<glib::SourceId>>,
-    /// Every row root or `f:` shows is the last query's: in root nothing
-    /// matched this one by name, so its first row waits for the files.
+    /// Every row shown is the last query's: this one's files or script have
+    /// yet to answer. In root, when nothing matched it by name either.
     rows_stale: Cell<bool>,
     /// The key pressed on such a row: it acts on the first row of the query
     /// typed once that is known.
@@ -302,6 +302,7 @@ enum Pick {
     CtrlReturn,
     ShiftReturn,
     CopyPath,
+    Actions,
 }
 
 /// A quick action menu as shown, and the action its warning is about.
@@ -2045,7 +2046,9 @@ impl Launcher {
             return;
         };
         if matches!(script.mode, Mode::List | Mode::Live) {
+            self.first_pick.set(None);
             self.schedule_run(script, self.entry.text().into());
+            self.await_rows();
         }
     }
 
@@ -2170,6 +2173,7 @@ impl Launcher {
             if fresh {
                 self.rows_fresh.set(false);
                 self.script_rows.borrow_mut().clear();
+                self.rows_stale.set(false);
                 replaced = true;
             }
             match event {
@@ -2224,6 +2228,11 @@ impl Launcher {
         };
         self.rows.set(rows, !replaced);
         self.show_hints();
+        if replaced {
+            self.run_first_pick();
+            // Nothing found, so nothing to pick once the script runs again.
+            self.first_pick.set(None);
+        }
     }
 
     fn update_countdowns(&self) {
@@ -2566,6 +2575,7 @@ impl Launcher {
     fn stop_run(&self) {
         self.run_generation.set(self.run_generation.get() + 1);
         self.selection_moved.set(None);
+        self.rows_fresh.set(false);
         if let Some(source) = self.countdown_tick.take() {
             source.remove();
         }
@@ -3167,9 +3177,10 @@ impl Launcher {
             // The rows of the last query stay until this one's arrive, and a
             // key for the first row waits, as in root.
             Kind::Files => {
-                self.rows_stale.set(stale || !keep_selection);
-                if !keep_selection && self.rows.len() > 0 {
-                    self.rows.select(Some(0));
+                if keep_selection {
+                    self.rows_stale.set(stale);
+                } else {
+                    self.await_rows();
                 }
                 self.first_pick.set(pick);
                 self.files_pending.set(true);
@@ -3192,8 +3203,22 @@ impl Launcher {
                 match script.mode {
                     _ if self.output.root.get_visible() => self.show_hints(),
                     Mode::List if self.search_large_menu(generation, &text) => {}
-                    Mode::List => self.rows.set(self.list_rows(&text), false),
-                    Mode::Live => self.schedule_run(script, text),
+                    Mode::List => {
+                        self.rows.set(self.list_rows(&text), false);
+                        // Still those of the last run, for other arguments.
+                        if self.live_wait.borrow().is_some() || self.rows_fresh.get() {
+                            self.await_rows();
+                        }
+                    }
+                    Mode::Live => {
+                        self.schedule_run(script, text);
+                        if keep_selection {
+                            self.rows_stale.set(stale);
+                        } else {
+                            self.await_rows();
+                        }
+                        self.first_pick.set(pick);
+                    }
                     Mode::Silent | Mode::Output => {
                         self.rows.set(vec![script_row(&script, false)], false);
                     }
@@ -3367,6 +3392,15 @@ impl Launcher {
             .set_results(rows, self.root_keep_selection.replace(true));
     }
 
+    /// The rows shown stay until those of the query typed arrive; a key for
+    /// the first of them waits (see `first_pick`).
+    fn await_rows(&self) {
+        self.rows_stale.set(true);
+        if self.rows.len() > 0 {
+            self.rows.select(Some(0));
+        }
+    }
+
     /// Whether the first row, if any, is selected and of the last query: what
     /// is typed has another, not listed yet.
     fn awaits_first_row(&self) -> bool {
@@ -3397,6 +3431,7 @@ impl Launcher {
                     this.copy_and_hide(CopyRequest::Text(path));
                 }
             }
+            Pick::Actions => this.open_actions(),
         }
     }
 
@@ -4069,7 +4104,11 @@ impl Launcher {
             && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
             && (self.rows.scroller.get_visible() || self.bash_output_shown())
         {
-            self.open_actions();
+            if self.awaits_first_row() {
+                self.first_pick.set(Some(Pick::Actions));
+            } else {
+                self.open_actions();
+            }
         } else if key == gdk::Key::Escape {
             self.hide_on_escape_release.set(true);
         } else if ctrl

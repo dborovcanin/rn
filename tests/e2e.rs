@@ -501,19 +501,23 @@ fn query_root_places_files_before_apps_that_only_match_keywords() {
 }
 
 #[test]
-fn actions_close_when_the_files_of_a_new_query_replace_their_row() {
-    let Some(session) = session_with_files(&["zqxone.md", "wvktwo.md"]) else {
+fn actions_do_not_stay_on_a_file_of_the_last_query() {
+    let Some(session) = session_with_files(&["zqxone.md", "zqxtwo.md", "wvktwo.md"]) else {
         return;
     };
     session.rn(&["toggle"]);
     wait_for_index(&session);
-    session.rn(&["open", "files", "zqxone"]);
-    session.wait_titles("one", |t| t == ["zqxone.md"]);
-    // The old row stays until the new files arrive.
+    session.rn(&["open", "files", "zqx"]);
+    session.wait_titles("zqx", |t| t.len() == 2);
+    // The old rows stay until the new files arrive, and one moved to is
+    // acted on as shown: its actions close once they do.
     session.rn(&["open", "files", "wvktwo"]);
+    session.rn(&["press", "Down"]);
     session.rn(&["press", "alt+Return"]);
-    session.wait_titles("two", |t| t == ["wvktwo.md"]);
-    assert_eq!(actions(&session)[0], "Open ↵");
+    std::thread::sleep(Duration::from_millis(500));
+    // Of the row, or of its actions when the files came before the keys.
+    session.rn(&["press", "ctrl+c"]);
+    assert!(pasted(&session).ends_with("/wvktwo.md"));
 }
 
 #[test]
@@ -654,6 +658,78 @@ fn files_past_those_listed_are_counted() {
         assert!(!shown.contains("+ results"), "not yet counted: {shown}");
         assert!(std::time::Instant::now() < deadline, "{shown}");
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// What the session's clipboard holds.
+fn pasted(session: &Session) -> String {
+    let mut paste = session.command("wl-paste");
+    let output = paste.arg("--no-newline").output().unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+#[test]
+fn a_live_script_gets_the_row_of_the_query_typed() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "find",
+        r#"#!/bin/sh
+# @prefix fi
+# @mode live
+if [ "$1" = select ]; then echo "$2 for $RN_QUERY" > "$HOME/found"; exit; fi
+[ -n "$1" ] && [ "$1" != none ] && echo "value-$1"
+"#,
+    );
+    let found = || {
+        let text = wait_file(&session, "found");
+        std::fs::remove_file(session.path("home/found")).unwrap();
+        text
+    };
+    session.rn(&["run", "find"]);
+    session.rn(&["type", "apple"]);
+    session.wait_titles("apple", |t| t == ["value-apple"]);
+    // The rows of the last query are still listed.
+    session.rn(&["type", "banana"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(found(), "value-banana for banana\n");
+
+    // Nor is root's row picked when the view opened only now.
+    session.rn(&["open", "root", "fi"]);
+    session.rn(&["type", "fi:cherry"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(found(), "value-cherry for cherry\n");
+
+    // A key for a query without rows is not kept for the next one.
+    session.rn(&["run", "find"]);
+    session.rn(&["type", "apple"]);
+    session.wait_titles("apple", |t| t == ["value-apple"]);
+    session.rn(&["type", "none"]);
+    session.rn(&["press", "Return"]);
+    session.wait_titles("none", |t| t.is_empty());
+    session.rn(&["type", "apple"]);
+    session.wait_titles("apple again", |t| t == ["value-apple"]);
+    assert!(!session.path("home/found").exists());
+}
+
+#[test]
+fn the_actions_are_those_of_the_file_typed() {
+    let Some(session) = session_with_files(&["zqxone.md", "wvktwo.md"]) else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    for view in ["files", "root"] {
+        session.rn(&["open", view, "zqxone"]);
+        session.wait_titles("the first file", |t| t == ["zqxone.md"]);
+        session.rn(&["open", view, "wvktwo"]);
+        session.rn(&["press", "alt+Return"]);
+        session.wait_titles("the actions", |t| t.iter().any(|t| t == "Copy path"));
+        session.rn(&["press", "ctrl+c"]);
+        let copied = pasted(&session);
+        assert!(copied.ends_with("/wvktwo.md"), "{view}: {copied}");
     }
 }
 
