@@ -2,7 +2,7 @@
 
 use super::{Entry, Store, boost};
 use crate::rank::Ranker;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct History {
     store: Option<Store>,
@@ -13,6 +13,26 @@ pub struct History {
 pub enum Edit {
     TogglePin,
     Delete,
+}
+
+/// An edit to store. Doing it again changes nothing more.
+#[derive(Debug, Clone)]
+pub struct PendingEdit {
+    dir: PathBuf,
+    id: i64,
+    /// Pinned or not; `None` deletes the entry.
+    pinned: Option<bool>,
+}
+
+impl PendingEdit {
+    /// Stores the edit. Waits for the disk, and for a copy being recorded.
+    pub fn run(&self) -> rusqlite::Result<()> {
+        let store = Store::open(&self.dir)?;
+        match self.pinned {
+            Some(pinned) => store.set_pinned(self.id, pinned),
+            None => store.delete(self.id),
+        }
+    }
 }
 
 impl History {
@@ -53,17 +73,32 @@ impl History {
         self.store.as_ref()?.content(id).ok().flatten()
     }
 
-    /// Writes an edit for a known entry. Reopen the snapshot to see the edit.
-    pub fn edit(&self, id: i64, edit: Edit) -> rusqlite::Result<bool> {
-        let (Some(store), Some(entry)) = (&self.store, self.entry(id)) else {
-            return Ok(false);
+    /// Edits a known entry of this snapshot; what is left to store.
+    pub fn edit(&mut self, id: i64, edit: Edit) -> Option<PendingEdit> {
+        let write = PendingEdit {
+            dir: self.store.as_ref()?.dir.clone(),
+            id,
+            pinned: match (edit, self.entry(id)?.pinned) {
+                (Edit::TogglePin, pinned) => Some(!pinned),
+                (Edit::Delete, _) => None,
+            },
         };
-        let store = Store::open(&store.dir)?;
-        match edit {
-            Edit::TogglePin => store.set_pinned(id, !entry.pinned)?,
-            Edit::Delete => store.delete(id)?,
+        self.apply(&write);
+        Some(write)
+    }
+
+    /// Shows an edit that may not be stored yet.
+    pub fn apply(&mut self, write: &PendingEdit) {
+        let Some(pinned) = write.pinned else {
+            self.entries.retain(|entry| entry.id != write.id);
+            return;
+        };
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == write.id) {
+            entry.pinned = pinned;
         }
-        Ok(true)
+        // As `Store::list` has them.
+        self.entries
+            .sort_by_key(|e| std::cmp::Reverse((e.pinned, e.used_at, e.copy_order)));
     }
 }
 

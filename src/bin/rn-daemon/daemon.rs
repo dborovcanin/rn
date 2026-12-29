@@ -89,6 +89,7 @@ pub fn run() -> ExitCode {
         }
     });
     launcher.set_background(background.clone());
+    let exiting = launcher.clone();
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
     let quit = main_loop.clone();
@@ -123,6 +124,7 @@ pub fn run() -> ExitCode {
     });
     main_loop.run();
     background.stop();
+    exiting.finish_writes();
     let _ = std::fs::remove_file(&path);
     drop(lock);
     // Only now: a command run after `rn quit` returns must neither reach

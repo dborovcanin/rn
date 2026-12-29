@@ -25,7 +25,9 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use rn::apps::{self, App};
 use rn::calc::{self, Answer};
 use rn::calendar;
-use rn::clipboard::{self, Edit as ClipEdit, History as ClipHistory, Kind as ClipKind};
+use rn::clipboard::{
+    self, Edit as ClipEdit, History as ClipHistory, Kind as ClipKind, PendingEdit,
+};
 use rn::config::Engine;
 use rn::emoji;
 use rn::files;
@@ -41,6 +43,7 @@ use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -286,6 +289,8 @@ pub struct Launcher {
     listed: Cell<Kind>,
     me: std::rc::Weak<Self>,
     clip: RefCell<Option<ClipHistory>>,
+    /// Edits to the history not stored yet, oldest first.
+    clip_writes: RefCell<VecDeque<PendingEdit>>,
     copies: Copies,
     copy_done: RefCell<Option<async_channel::Receiver<Completion>>>,
     favicons_enabled: bool,
@@ -526,6 +531,7 @@ impl Launcher {
             listed: Cell::new(Kind::Root),
             me: me.clone(),
             clip: RefCell::new(None),
+            clip_writes: RefCell::default(),
             copies: Copies::new(),
             copy_done: RefCell::default(),
             favicons_enabled: config.clipboard.favicons,
@@ -3805,7 +3811,13 @@ impl Launcher {
     /// and pins for a query.
     fn clip_rows(&self, query: &str) -> Vec<Row> {
         let mut clip = self.clip.borrow_mut();
-        let clip = clip.get_or_insert_with(|| ClipHistory::open(&rn::dirs::data()));
+        let clip = clip.get_or_insert_with(|| {
+            let mut history = ClipHistory::open(&rn::dirs::data());
+            for write in self.clip_writes.borrow().iter() {
+                history.apply(write);
+            }
+            history
+        });
         let now = clipboard::now();
         let found = clip.search(&mut self.ranker.borrow_mut(), query, usize::MAX, now);
         self.cut(found.collect(), CLIP_ROWS)
@@ -4504,20 +4516,60 @@ impl Launcher {
         }
     }
 
-    /// Changes a clipboard entry through a writable store, then lists the
-    /// history again with the selection kept in place.
+    /// Changes a clipboard entry and lists the history again with the
+    /// selection kept in place. The change is stored in the background.
     fn edit_clip(&self, id: i64, edit: ClipEdit) {
-        if let Some(history) = self.clip.borrow().as_ref() {
-            match history.edit(id, edit) {
-                Ok(false) => return,
-                Ok(true) => {}
-                Err(error) => eprintln!("rn: clipboard history: {error}"),
-            }
-        } else {
-            return;
+        let write = match self.clip.borrow_mut().as_mut() {
+            Some(history) => history.edit(id, edit),
+            None => None,
+        };
+        let Some(write) = write else { return };
+        self.clip_writes.borrow_mut().push_back(write);
+        if self.clip_writes.borrow().len() == 1 {
+            self.store_clip_edits();
         }
+        self.list_clips_again();
+    }
+
+    /// Stores the edits one after another: a pin undone must not come last.
+    /// Each stays in the queue until stored, so that a history read
+    /// meanwhile shows it (see `clip_rows`).
+    fn store_clip_edits(&self) {
+        let Some(write) = self.clip_writes.borrow().front().cloned() else {
+            return;
+        };
+        self.in_background(
+            move || write.run(),
+            |this, stored| {
+                this.clip_writes.borrow_mut().pop_front();
+                this.store_clip_edits();
+                let Err(error) = stored else { return };
+                eprintln!("rn: clipboard history: {error}");
+                // As it still is.
+                this.clip.borrow_mut().take();
+                let listed = this.kind() == Kind::Clipboard && this.body.get_visible();
+                if listed && this.window.is_visible() {
+                    this.close_actions();
+                    this.list_clips_again();
+                    this.footer.set_status("The change could not be stored");
+                }
+            },
+        );
+    }
+
+    /// Waits for what the background still has to store, for a clean exit.
+    pub fn finish_writes(&self) {
+        self.frecency.borrow_mut().close();
+        // The first may be running: again, it changes nothing.
+        for write in self.clip_writes.take() {
+            if let Err(error) = write.run() {
+                eprintln!("rn: clipboard history: {error}");
+            }
+        }
+    }
+
+    fn list_clips_again(&self) {
         let selected = self.rows.selected().unwrap_or(0);
-        self.clip.borrow_mut().take();
         self.set_clip_rows(&self.entry.text());
         let count = self.rows.len();
         if count > 0 {

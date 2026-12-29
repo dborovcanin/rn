@@ -21,7 +21,7 @@ pub use recording::Recording;
 pub mod preview;
 
 pub(crate) use history::rank_entries;
-pub use history::{Edit, History};
+pub use history::{Edit, History, PendingEdit};
 
 /// Text longer than this is kept in a file rather than in the database.
 pub const INLINE_MAX: usize = 64 << 10;
@@ -1004,7 +1004,7 @@ mod tests {
             .insert("text/plain", b"two", 2, NO_LIMITS)
             .unwrap()
             .unwrap();
-        let history = History::open(&dir);
+        let mut history = History::open(&dir);
         let mut ranker = crate::rank::Ranker::default();
         assert_eq!(history.count(), 2);
         assert_eq!(
@@ -1020,15 +1020,27 @@ mod tests {
         assert!(content.details.contains(&("Times copied", "1".into())));
         assert!(content.details.contains(&("First copied", "N/A".into())));
 
-        assert!(history.edit(old, Edit::TogglePin).unwrap());
-        let history = History::open(&dir);
-        assert_eq!(
-            history.search(&mut ranker, "", 1, 3).next().unwrap().id,
-            old
-        );
-        assert!(history.edit(old, Edit::Delete).unwrap());
-        assert!(preview::read(&dir, history.entry(old).unwrap()).is_none());
-        assert_eq!(History::open(&dir).count(), 1);
+        let ids = |history: &History| -> Vec<i64> {
+            let mut ranker = crate::rank::Ranker::default();
+            let found = history.search(&mut ranker, "", 9, 3);
+            found.map(|entry| entry.id).collect()
+        };
+        // Every edit shows at once, and the same once stored; storing it
+        // twice changes nothing.
+        let entry = history.entry(old).unwrap().clone();
+        for (edit, expected) in [
+            (Edit::TogglePin, vec![old, latest]),
+            (Edit::TogglePin, vec![latest, old]),
+            (Edit::Delete, vec![latest]),
+        ] {
+            let write = history.edit(old, edit).unwrap();
+            assert_eq!(ids(&history), expected);
+            write.run().unwrap();
+            write.run().unwrap();
+            assert_eq!(ids(&History::open(&dir)), expected);
+        }
+        assert!(history.edit(old, Edit::Delete).is_none());
+        assert!(preview::read(&dir, &entry).is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

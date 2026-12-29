@@ -560,6 +560,94 @@ fn clipboard_and_bash_actions_run_from_the_panel() {
     assert_eq!(wait_file(&session, "ran"), "done");
 }
 
+/// A connection that holds the write lock of `name`, until it is dropped.
+fn lock_database(session: &Session, name: &str) -> rusqlite::Connection {
+    let path = session.path("data").join("rn").join(name);
+    let lock = rusqlite::Connection::open(path).unwrap();
+    lock.busy_timeout(Duration::from_secs(5)).unwrap();
+    lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+    lock
+}
+
+/// Well below the 2 s and 5 s the daemon waits for a locked database.
+const RESPONSIVE: Duration = Duration::from_secs(1);
+
+#[test]
+fn a_locked_clipboard_history_does_not_hold_up_the_window() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    session.rn(&["toggle"]);
+    std::thread::sleep(Duration::from_millis(300));
+    for text in [&b"first"[..], b"second", b"third"] {
+        copy(&session, &[], text);
+        session.rn(&["open", "clipboard"]);
+        session.wait_titles("history", |t| t.iter().any(|t| t.as_bytes() == text));
+    }
+    let listed = || -> Vec<String> { session.rows().into_iter().map(|[t, ..]| t).collect() };
+    let stored = || -> Vec<String> {
+        let history = rn::clipboard::History::open(&session.path("data").join("rn"));
+        let mut ranker = rn::rank::Ranker::default();
+        let found = history.search(&mut ranker, "", 9, rn::clipboard::now());
+        found.map(|entry| entry.preview.clone()).collect()
+    };
+    assert_eq!(listed(), ["third", "second", "first"]);
+
+    let lock = lock_database(&session, "clipboard.db");
+    let start = std::time::Instant::now();
+    session.rn(&["press", "Delete"]);
+    // The next key acts on the next entry.
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "ctrl+p"]);
+    assert_eq!(listed(), ["first", "second"]);
+    // Read again while neither is stored.
+    session.rn(&["toggle", "clipboard"]);
+    session.rn(&["open", "clipboard"]);
+    assert_eq!(listed(), ["first", "second"]);
+    assert!(start.elapsed() < RESPONSIVE, "{:?}", start.elapsed());
+    assert_eq!(stored(), ["third", "second", "first"]);
+    drop(lock);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while stored() != ["first", "second"] {
+        assert!(std::time::Instant::now() < deadline, "{:?}", stored());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // One that cannot be stored is listed again.
+    let lock = lock_database(&session, "clipboard.db");
+    session.rn(&["press", "Delete"]);
+    assert_eq!(listed().len(), 1);
+    session.wait_titles("the entry not deleted", |t| t == ["first", "second"]);
+    let footer = session.rn(&["footer"]).0;
+    assert!(footer.contains("could not be stored"), "{footer}");
+    drop(lock);
+}
+
+#[test]
+fn a_locked_use_table_does_not_hold_up_the_window() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["toggle"]);
+    let uses = || {
+        rn::frecency::Frecency::open_read_only(&session.path("data").join("rn"))
+            .get("view:files")
+            .map_or(0, |used| used.count)
+    };
+    let lock = lock_database(&session, "frecency.db");
+    let start = std::time::Instant::now();
+    for view in ["files", "root", "files", "root", "files"] {
+        session.rn(&["open", view]);
+    }
+    assert!(start.elapsed() < RESPONSIVE, "{:?}", start.elapsed());
+    assert_eq!(uses(), 0);
+    drop(lock);
+    // What is left is stored before the daemon exits.
+    session.rn(&["quit"]);
+    assert_eq!(uses(), 3);
+}
+
 #[test]
 fn root_lists_files_below_every_app() {
     let Some(session) = session_with_files(&["projects/zqxreport.md"]) else {

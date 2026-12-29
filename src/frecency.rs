@@ -7,7 +7,8 @@ use crate::rank::Signals;
 use rusqlite::{Connection, params};
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::thread::JoinHandle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Use {
@@ -16,9 +17,49 @@ pub struct Use {
 }
 
 pub struct Frecency {
-    conn: Option<Connection>,
+    writer: Option<Writer>,
     /// Shared with the snapshots; copied by a pick only while one is held.
     uses: Arc<HashMap<String, Use>>,
+}
+
+/// Stores picks in order on a thread of its own: each waits for the disk,
+/// and for whoever else holds the database. Dropping it waits for the last.
+struct Writer {
+    picks: Option<mpsc::Sender<(String, Use)>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Writer {
+    fn start(conn: Connection) -> Option<Self> {
+        let (picks, received) = mpsc::channel::<(String, Use)>();
+        let store = move || {
+            for (key, used) in received {
+                // Counts are stored whole: one that fails is made up for by
+                // the next pick of the same item.
+                if let Err(error) = conn.execute(
+                    "INSERT INTO uses (key, count, last) VALUES (?1, ?2, ?3)
+                     ON CONFLICT (key) DO UPDATE SET count = ?2, last = ?3",
+                    params![key, used.count, used.last],
+                ) {
+                    eprintln!("rn: cannot store the use of {key}: {error}");
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("frecency".into());
+        Some(Self {
+            thread: Some(thread.spawn(store).ok()?),
+            picks: Some(picks),
+        })
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.picks.take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Frecency {
@@ -39,16 +80,22 @@ impl Frecency {
             });
         let uses = conn.as_ref().map(load).unwrap_or_default();
         Self {
-            conn,
+            writer: conn.and_then(Writer::start),
             uses: Arc::new(uses),
         }
+    }
+
+    /// Waits for the picks so far to be stored, for a clean exit; later ones
+    /// are not.
+    pub fn close(&mut self) {
+        self.writer.take();
     }
 
     /// The uses as they are now, for another thread: later picks here do not
     /// change it, and its own are not stored.
     pub fn snapshot(&self) -> Self {
         Self {
-            conn: None,
+            writer: None,
             uses: self.uses.clone(),
         }
     }
@@ -63,12 +110,12 @@ impl Frecency {
         let uses = conn.as_ref().map(load).unwrap_or_default();
         // Never written through.
         Self {
-            conn: None,
+            writer: None,
             uses: Arc::new(uses),
         }
     }
 
-    /// Counts a pick of `key` at `now`.
+    /// Counts a pick of `key` at `now`, and has it stored meanwhile.
     pub fn record(&mut self, key: &str, now: i64) {
         let uses = Arc::make_mut(&mut self.uses);
         let entry = uses.entry(key.to_string()).or_insert(Use {
@@ -77,12 +124,8 @@ impl Frecency {
         });
         entry.count = entry.count.saturating_add(1);
         entry.last = now;
-        if let Some(conn) = &self.conn {
-            let _ = conn.execute(
-                "INSERT INTO uses (key, count, last) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (key) DO UPDATE SET count = ?2, last = ?3",
-                params![key, entry.count, entry.last],
-            );
+        if let Some(picks) = self.writer.as_ref().and_then(|w| w.picks.as_ref()) {
+            let _ = picks.send((key.to_string(), *entry));
         }
     }
 
