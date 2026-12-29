@@ -237,8 +237,11 @@ pub struct Footer {
     /// The clock's format in GLib's `g_date_time_format` codes (strftime's,
     /// such as "%H:%M" or "%l:%M %p"); "" hides the clock.
     pub time_format: String,
-    /// The calendar selection date in the same codes. An empty format uses ISO.
+    /// The footer's date and the calendar selection date in the same codes. An
+    /// empty format uses ISO.
     pub date_format: String,
+    /// Today's date in the footer, after the time.
+    pub show_date: bool,
 }
 
 impl Default for Footer {
@@ -246,6 +249,7 @@ impl Default for Footer {
         Self {
             time_format: "%H:%M".into(),
             date_format: "%a, %b %-d, %Y".into(),
+            show_date: true,
         }
     }
 }

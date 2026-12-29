@@ -1276,7 +1276,7 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        "[footer]\ntime_format = \"%Y\"\n",
+        "[footer]\ntime_format = \"%Y\"\nshow_date = false\n",
     )
     .unwrap();
     session.rn(&["toggle"]);
@@ -1314,13 +1314,30 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
     );
 
     // An empty format hides the clock; `rn reload` reads it.
-    std::fs::write(config.join("config.toml"), "[footer]\ntime_format = \"\"\n").unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[footer]\ntime_format = \"\"\nshow_date = false\n",
+    )
+    .unwrap();
     session.rn(&["reload"]);
     assert!(session.rn(&["footer"]).0.starts_with("\t\tCopy ↵"));
 
+    // The date follows the time, and shows without it.
     std::fs::write(
         config.join("config.toml"),
-        "[footer]\ntime_format = \"%Y\"\n",
+        "[footer]\ntime_format = \"\"\ndate_format = \"on %Y\"\n",
+    )
+    .unwrap();
+    session.rn(&["reload"]);
+    let footer = session.rn(&["footer"]).0;
+    assert!(
+        footer.starts_with(&format!(" on {year}\t\tCopy ↵")),
+        "{footer}"
+    );
+
+    std::fs::write(
+        config.join("config.toml"),
+        "[footer]\ntime_format = \"%Y\"\ndate_format = \"on %Y\"\n",
     )
     .unwrap();
     session.rn(&["reload"]);
@@ -1328,7 +1345,7 @@ fn footer_shows_the_configured_time_and_the_keys_for_the_selection() {
         session
             .rn(&["footer"])
             .0
-            .starts_with(&format!("{year}\t\tCopy ↵"))
+            .starts_with(&format!("{year} on {year}\t\tCopy ↵"))
     );
 }
 
@@ -1424,7 +1441,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
         session
             .rn(&["footer"])
             .0
-            .starts_with(&format!("{}\t", glib_year()))
+            .starts_with(&format!("{} ", glib_year()))
     );
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["type", "2023-02-29"]);

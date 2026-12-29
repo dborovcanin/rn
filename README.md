@@ -569,7 +569,7 @@ cp config.example.toml ~/.config/rn/config.toml
 |---|---|
 | `[files]` | the directories indexed (`dirs`), what to skip in them (`exclude`), how often, how many folder sizes are remembered (`folder_sizes`, 1000), the terminal |
 | `[clipboard]` | recording, retention, and link favicons |
-| `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. |
+| `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the footer's date and the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. `show_date = false` leaves the date out of the footer. |
 | `[window]` | width, full height, compact mode, animations |
 | `[views.<name>]` | `compact` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
