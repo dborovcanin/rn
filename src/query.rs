@@ -183,7 +183,7 @@ impl Search<'_> {
                 &|| false,
             )
             .unwrap_or_default();
-        let ranked = files::rank_with_history(
+        let (ranked, _) = files::rank_with_history(
             files::with_times(hits),
             self.query,
             &self.frecency,

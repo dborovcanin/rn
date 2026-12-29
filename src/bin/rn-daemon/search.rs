@@ -22,8 +22,12 @@ pub struct Found {
     pub query: String,
     /// Best first, with the files picked before that match.
     pub ranked: Vec<Candidate>,
-    /// The index has more than those.
+    /// There are more than those.
     pub more: bool,
+    /// The files known to match, and whether they are all: the index stops
+    /// at a multiple of what is shown.
+    pub known: usize,
+    pub all: bool,
 }
 
 pub struct FileSearch {
@@ -81,19 +85,22 @@ impl FileSearch {
                 let Some(hits) = index.search(&query, candidates, &stale) else {
                     return;
                 };
+                let all = hits.len() < candidates;
                 let candidates = files::with_times(hits);
                 if stale() {
                     return;
                 }
-                let more = candidates.len() > limit;
                 let now = clipboard::now();
-                let ranked = files::rank_with_history(candidates, &query, &history, now, limit);
+                let (ranked, known) =
+                    files::rank_with_history(candidates, &query, &history, now, limit);
                 if !stale() {
                     let _ = found.send_blocking(Found {
                         generation,
                         query,
                         ranked,
-                        more,
+                        more: known > limit,
+                        known,
+                        all,
                     });
                 }
             });

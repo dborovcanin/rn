@@ -2668,6 +2668,8 @@ impl Launcher {
             self.window.set_visible(true);
             self.window.present();
             self.schedule_favicons();
+            // Hiding stopped it.
+            self.count_files();
             // Dropped when it was hidden; the files listed may be as they were.
             if self.kind() == Kind::Files {
                 self.update_preview();
@@ -3282,9 +3284,15 @@ impl Launcher {
         }
     }
 
-    /// Counts the files past those listed, in the background. The number in
-    /// the footer grows meanwhile; a count done within a tick shows at once.
-    fn count_files(&self, generation: u64, query: String) {
+    /// Counts the files past those listed, in the background, unless their
+    /// number is known; whether it does. The number in the footer grows
+    /// meanwhile; a count done within a tick shows at once.
+    fn count_files(&self) -> bool {
+        let listed = self.lists_index() && !self.files_pending.get();
+        if !listed || self.files_total.get().is_some() || !self.rows.count().2 {
+            return false;
+        }
+        let (generation, query) = (self.generation.get(), self.entry.text().into());
         let (counted, progress) = self.files.count(generation, query);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
@@ -3294,7 +3302,10 @@ impl Launcher {
                     return;
                 };
                 match total {
-                    Ok(Ok(total)) => this.files_total.set(Some(total)),
+                    // Files picked before may lie outside the index.
+                    Ok(Ok(total)) => this
+                        .files_total
+                        .set(Some(total.max(this.files_counted.get()))),
                     // Given up on.
                     Ok(Err(_)) => return,
                     // More files of the same query count again from none.
@@ -3310,6 +3321,7 @@ impl Launcher {
                 }
             }
         });
+        true
     }
 
     /// Keeps the best `limit` of `found`, counting the rest.
@@ -3590,9 +3602,12 @@ impl Launcher {
         self.stop_root_wait();
         self.settled.set(!self.calculating.get());
         self.show_files(found.ranked, found.more, &found.query);
-        if found.more && self.files_total.get().is_none() {
-            self.count_files(found.generation, found.query);
-        } else {
+        self.files_counted
+            .set(self.files_counted.get().max(found.known));
+        if found.all {
+            self.files_total.set(Some(found.known));
+        }
+        if !self.count_files() {
             self.show_count();
         }
         self.rows_stale.set(false);

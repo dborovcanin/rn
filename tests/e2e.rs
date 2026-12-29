@@ -668,6 +668,73 @@ fn pasted(session: &Session) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// The number of results in the footer reaches `count`.
+fn wait_count(session: &Session, count: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let footer = session.rn(&["footer"]).0;
+        if footer.contains(&format!("\t{count} results\t")) {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{count}: {footer}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_count_stopped_by_hiding_goes_on_when_shown() {
+    let names: Vec<String> = (0..4100).map(|i| format!("many/zqxfile{i}.md")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let Some(session) = session_with_files(&names) else {
+        return;
+    };
+    // An index that takes a while to count: more files that match by their
+    // folder alone.
+    let mut index = String::new();
+    for name in names {
+        index.push_str(&format!("{}\n", session.path("home").join(name).display()));
+    }
+    for i in 0..60_000 {
+        index.push_str(&format!("/gone/zqxfile/some/folder/of/it/{i}\n"));
+    }
+    std::fs::create_dir_all(session.path("cache").join("rn")).unwrap();
+    std::fs::write(session.path("cache").join("rn/files.idx"), index).unwrap();
+    session.rn(&["toggle", "files"]);
+    session.rn(&["open", "files", "zqxfile"]);
+    session.wait_titles("files for zqxfile", |t| t.len() == 1001);
+    session.rn(&["toggle", "files"]);
+    session.rn(&["open", "files", "zqxfile"]);
+    wait_count(&session, "64100");
+}
+
+#[test]
+fn files_picked_before_can_all_be_listed() {
+    let Some(session) = session_with_files(&["zqxfile0.md"]) else {
+        return;
+    };
+    // Too many for root, and none of them indexed.
+    let outside = session.path("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(session.path("data").join("rn")).unwrap();
+    let mut used = rn::frecency::Frecency::open(&session.path("data").join("rn"));
+    for i in 1..130 {
+        let path = outside.join(format!("zqxfile{i}.md"));
+        std::fs::write(&path, "x").unwrap();
+        used.record(&format!("file:{}", path.display()), rn::clipboard::now());
+    }
+    drop(used);
+    session.rn(&["toggle"]);
+    wait_for_index(&session);
+    session.rn(&["open", "root", "zqxfile"]);
+    session.wait_titles("root for zqxfile", |t| {
+        t.len() == 101 && t[100] == "More files"
+    });
+    wait_count(&session, "130");
+    session.rn(&["open", "files", "zqxfile"]);
+    session.wait_titles("files for zqxfile", |t| t.len() == 130);
+    wait_count(&session, "130");
+}
+
 #[test]
 fn a_live_script_gets_the_row_of_the_query_typed() {
     let Some(session) = Session::try_start() else {

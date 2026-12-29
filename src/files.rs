@@ -423,22 +423,26 @@ pub fn recent(mut paths: Vec<(i64, String)>, limit: usize) -> Vec<Candidate> {
 }
 
 /// Include previously opened paths even when the index left them outside
-/// the text-match limit, then apply the same ranking to both sets.
+/// the text-match limit, then apply the same ranking to both sets. The best
+/// `limit`, and how many there were.
 pub fn rank_with_history(
     mut candidates: Vec<Candidate>,
     query: &str,
     history: &crate::frecency::Frecency,
     now: i64,
     limit: usize,
-) -> Vec<Candidate> {
+) -> (Vec<Candidate>, usize) {
     let picked = history.keys_with("file:").map(|(key, _)| &key[5..]);
     candidates.extend(with_times(match_paths(query, picked)));
-    rank(
+    let mut ranked = rank(
         candidates,
         |path| history.signals(&format!("file:{path}")),
         now,
-        limit,
-    )
+        usize::MAX,
+    );
+    let found = ranked.len();
+    ranked.truncate(limit);
+    (ranked, found)
 }
 
 /// Which of `paths` match `query`, by the same rules as the index: for the
