@@ -273,8 +273,8 @@ impl Search<'_> {
         let format = &self.config.footer.date_format;
         let answer = calendar::conversion(self.query, chrono::Local::now(), format);
         let found = answer.is_some();
-        if let Some(row) = answer {
-            self.calendar_row(row);
+        if let Some(found) = answer {
+            self.calendar_row(found.answer);
         }
         found
     }

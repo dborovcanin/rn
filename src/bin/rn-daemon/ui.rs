@@ -3097,7 +3097,7 @@ impl Launcher {
                 // whose names match; files; the rest.
                 let now = chrono::Local::now();
                 let mut rows = match calendar::conversion(&text, now, &self.footer.date_format()) {
-                    Some(answer) => vec![calendar_row(answer)],
+                    Some(found) => vec![conversion_row(&text, found)],
                     None => self.start_calculation(&text, false, generation),
                 };
                 rows.extend(self.root_item_rows(&text));
@@ -4667,6 +4667,26 @@ fn calendar_row(answer: calendar::Answer) -> Row {
         },
         card: None,
     }
+}
+
+/// Root's time conversion, a card like the calculator's. Return copies the
+/// time as shown.
+fn conversion_row(query: &str, found: calendar::Conversion) -> Row {
+    let query = query.trim();
+    let mut row = calendar_row(found.answer);
+    row.title = found.shown.clone();
+    row.action = Action::Copy {
+        main: found.shown.clone(),
+        alt: format!("{query} = {}", found.shown),
+    };
+    row.card = Some(Card {
+        heading: "Calculator".into(),
+        from: query.into(),
+        from_label: found.from_label,
+        to: found.shown,
+        to_label: found.to_label,
+    });
+    row
 }
 
 fn calc_rows(answers: Vec<Answer>) -> Vec<Row> {

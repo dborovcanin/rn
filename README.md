@@ -96,7 +96,10 @@ Usable day to day:
 
   Root answers the conversions too, when the query names both a time and a
   target: `3pm GMT to CET`, `now in Tokyo`, `now to unix`, `0 to date`. It
-  shows one row, the target time (local time for `to date`).
+  shows one card, the target time (local time for `to date`) with both zones
+  and their UTC offsets, and Return copies the time as shown. A source written
+  with AM or PM gives `9:00 PM`, any other `21:00`; the date is there when the
+  query names one or the day differs between the two.
 
   Standalone time results show the date and UTC offset below the time.
   Return copies just the time in 24-hour format. The result stays fixed

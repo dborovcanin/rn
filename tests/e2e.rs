@@ -1797,7 +1797,7 @@ fn root_shows_one_row_for_a_time_conversion() {
     let Some(session) = Session::try_start() else {
         return;
     };
-    let (query, value) = ("2026-12-14 3pm GMT to CET", "2026-12-14 16:00:00");
+    let (query, value) = ("2026-12-14 3pm GMT to CET", "2026-12-14 4:00 PM");
     session.rn(&["open", "root", query]);
     let titles = session.wait_titles("root", |t| t.first().is_some_and(|s| s == value));
     assert!(!titles.iter().any(|t| t == "2026-12-14 15:00:00"));

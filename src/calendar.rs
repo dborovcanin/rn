@@ -42,6 +42,18 @@ pub struct Answer {
     pub description: String,
 }
 
+/// A conversion with what a card says of it.
+pub struct Conversion {
+    /// The row the calendar would list first, date and time in full.
+    pub answer: Answer,
+    /// The result as the query writes times: `9:00 PM`, `21:00`, with the
+    /// date when the query names one or the day is another there.
+    pub shown: String,
+    /// `Europe/Belgrade (GMT+1 — your time)`, `Unix seconds`.
+    pub from_label: String,
+    pub to_label: String,
+}
+
 pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
     let date = |s| parse(s, now, format);
     if let Some(day) = date(query) {
@@ -85,22 +97,15 @@ pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<Resul
     datetime::convert(q, now, format)
 }
 
-/// Root's one row for a query that names a time and what to convert it to
+/// Root's one answer for a query that names a time and what to convert it to
 /// (`3pm GMT to CET`, `now to unix`, `0 to date`): the target, and local time
 /// for a timestamp. Dates, bare times and bare numbers stay in the calendar.
-pub fn conversion(query: &str, now: DateTime<Local>, format: &str) -> Option<Answer> {
+pub fn conversion(query: &str, now: DateTime<Local>, format: &str) -> Option<Conversion> {
     let q = query.trim().to_ascii_lowercase();
     if !q.contains(" to ") && !q.contains(" in ") {
         return None;
     }
-    let ResultView::Rows(mut rows) = datetime::convert(&q, now, format)? else {
-        return None;
-    };
-    if q.ends_with(" to date") {
-        rows.pop()
-    } else {
-        rows.into_iter().next()
-    }
+    datetime::conversion(&q, now, format)
 }
 
 fn absolute(query: &str) -> Option<NaiveDate> {
@@ -227,7 +232,11 @@ mod tests {
             ("2027-01-01 UTC to unix", "1798761600"),
             ("1700000000 to date", local.as_str()),
         ] {
-            assert_eq!(conversion(query, now, "").unwrap().value, value, "{query}");
+            assert_eq!(
+                conversion(query, now, "").unwrap().answer.value,
+                value,
+                "{query}"
+            );
         }
         assert!(conversion("now in Tokyo", now, "").is_some());
         for query in [

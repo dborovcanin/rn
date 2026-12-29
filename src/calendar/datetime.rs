@@ -1,5 +1,5 @@
 //! Offline timezone and Unix conversions, for the calendar and root.
-use super::{Answer, ResultView, elapsed, parse, supported};
+use super::{Answer, Conversion, ResultView, elapsed, parse, supported};
 use chrono::{DateTime, Local, NaiveTime, TimeDelta};
 use jiff::{Timestamp, tz::TimeZone};
 
@@ -172,12 +172,37 @@ fn display(ts: Timestamp, tz: TimeZone, label: &str) -> Answer {
     }
 }
 
-pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
+/// What a conversion query asks for.
+enum Reading {
+    /// Unix time, to show in UTC and local time.
+    Epoch {
+        ts: Timestamp,
+        millis: bool,
+    },
+    Moment(Moment),
+    /// Clocks changing in the source zone skip or repeat this time.
+    Invalid,
+}
+
+struct Moment {
+    ts: Timestamp,
+    /// The source's zone and its name as typed; `None` for `now`.
+    origin: Option<(TimeZone, String)>,
+    /// The query names a day, and writes its time as `3pm`, or with seconds.
+    dated: bool,
+    twelve: bool,
+    seconds: bool,
+    /// The zone to convert to and its name as typed; `None` for Unix time.
+    target: Option<(TimeZone, String)>,
+}
+
+fn read(q: &str, now: DateTime<Local>, format: &str) -> Option<Reading> {
     let epoch = q.strip_suffix(" to date").unwrap_or(q);
     let number = epoch.strip_suffix(" ms").unwrap_or(epoch);
     if let Ok(n) = number.parse::<i64>() {
         let digits = number.trim_start_matches('-').len();
-        let ts = if number != epoch || digits == 13 {
+        let millis = number != epoch || digits == 13;
+        let ts = if millis {
             Timestamp::from_millisecond(n)
         } else if digits == 10 || epoch != q {
             Timestamp::from_second(n)
@@ -185,10 +210,7 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
             return None;
         }
         .ok()?;
-        return Some(ResultView::Rows(vec![
-            display(ts, TimeZone::UTC, "UTC"),
-            display(ts, zone("local")?, "Local"),
-        ]));
+        return Some(Reading::Epoch { ts, millis });
     }
 
     let (source, target) = q.split_once(" to ").or_else(|| q.split_once(" in "))?;
@@ -196,6 +218,7 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
         return None;
     }
     let current = Timestamp::from_second(now.timestamp()).ok()?;
+    let (mut dated, mut twelve, mut seconds) = (false, false, false);
     let mut origin = None;
     let ts = if source == "now" {
         current
@@ -203,14 +226,15 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
         let mut words = source.split_whitespace().peekable();
         let first = words.next()?;
         let date = parse(first, now, format);
-        let time = if date.is_some() {
-            words
-                .next_if(|s| clock(s).is_some())
-                .and_then(clock)
-                .unwrap_or(NaiveTime::MIN)
+        let typed = if date.is_some() {
+            words.next_if(|s| clock(s).is_some())
         } else {
-            clock(first)?
+            Some(first)
         };
+        let time = typed.map_or(Some(NaiveTime::MIN), clock)?;
+        dated = date.is_some();
+        twelve = typed.is_some_and(|s| s.ends_with('m'));
+        seconds = typed.is_some_and(|s| s.matches(':').count() == 2);
         let name = words.collect::<Vec<_>>().join(" ");
         let tz = zone(&name)?;
         // Relative days refer to the source city even across midnight.
@@ -222,32 +246,146 @@ pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<Res
             _ => date.map_or_else(|| today.to_string(), |d| d.to_string()),
         };
         let Ok(ts) = instant(&day, time, &tz)? else {
-            return Some(ResultView::InvalidTime);
+            return Some(Reading::Invalid);
         };
-        origin = Some((
-            tz,
-            if name.is_empty() {
-                "Local".into()
-            } else {
-                name
-            },
-        ));
+        origin = Some((tz, name));
         ts
     };
-    if target == "unix" {
-        return Some(ResultView::Rows(vec![Answer {
-            value: ts.as_second().to_string(),
-            description: "Unix seconds".into(),
-        }]));
+    let target = match target {
+        "unix" => None,
+        name => Some((zone(name)?, name.to_string())),
+    };
+    Some(Reading::Moment(Moment {
+        ts,
+        origin,
+        dated,
+        twelve,
+        seconds,
+        target,
+    }))
+}
+
+pub(super) fn convert(q: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
+    let moment = match read(q, now, format)? {
+        Reading::Invalid => return Some(ResultView::InvalidTime),
+        Reading::Epoch { ts, .. } => {
+            return Some(ResultView::Rows(vec![
+                display(ts, TimeZone::UTC, "UTC"),
+                display(ts, zone("local")?, "Local"),
+            ]));
+        }
+        Reading::Moment(moment) => moment,
+    };
+    let first = moment.answer();
+    let ts = moment.ts;
+    let mut rows = vec![first];
+    let Some((_, target)) = moment.target else {
+        return Some(ResultView::Rows(rows));
+    };
+    let from_utc = moment
+        .origin
+        .as_ref()
+        .is_some_and(|(_, name)| name == "utc");
+    if let Some((tz, name)) = moment.origin {
+        let name = if name.is_empty() { "Local" } else { &name };
+        rows.push(display(ts, tz, name));
     }
-    let mut rows = vec![display(ts, zone(target)?, target)];
-    if let Some((tz, name)) = origin {
-        rows.push(display(ts, tz, &name));
-    }
-    if target != "utc" && !source.ends_with(" utc") {
+    if target != "utc" && !from_utc {
         rows.push(display(ts, TimeZone::UTC, "UTC"));
     }
     Some(ResultView::Rows(rows))
+}
+
+impl Moment {
+    /// The target's row.
+    fn answer(&self) -> Answer {
+        match &self.target {
+            Some((tz, name)) => display(self.ts, tz.clone(), name),
+            None => Answer {
+                value: self.ts.as_second().to_string(),
+                description: "Unix seconds".into(),
+            },
+        }
+    }
+}
+
+/// Root's one answer: the target's row, or local time for a timestamp, and
+/// both sides as a card shows them.
+pub(super) fn conversion(q: &str, now: DateTime<Local>, format: &str) -> Option<Conversion> {
+    let local = zone("local")?;
+    let moment = match read(q, now, format)? {
+        Reading::Invalid => return None,
+        Reading::Epoch { ts, millis } => {
+            let unit = if millis { "milliseconds" } else { "seconds" };
+            let answer = display(ts, local.clone(), "Local");
+            return Some(Conversion {
+                shown: answer.value.clone(),
+                answer,
+                from_label: format!("Unix {unit}"),
+                to_label: zone_label(ts, &local, ""),
+            });
+        }
+        Reading::Moment(moment) => moment,
+    };
+    let answer = moment.answer();
+    let ts = moment.ts;
+    let (from, name) = moment.origin.unwrap_or((local, String::new()));
+    let from_label = zone_label(ts, &from, &name);
+    let Some((to, name)) = moment.target else {
+        return Some(Conversion {
+            shown: answer.value.clone(),
+            to_label: answer.description.clone(),
+            answer,
+            from_label,
+        });
+    };
+    let there = ts.to_zoned(to.clone());
+    // The day only where the time alone would mislead.
+    let day = moment.dated || there.date() != ts.to_zoned(from).date();
+    let time = match (moment.twelve, moment.seconds) {
+        (true, _) => "%-I:%M %p",
+        (false, true) => "%H:%M:%S",
+        (false, false) => "%H:%M",
+    };
+    let shown = if day {
+        there.strftime(&format!("%F {time}")).to_string()
+    } else {
+        there.strftime(time).to_string()
+    };
+    Some(Conversion {
+        answer,
+        shown,
+        from_label,
+        to_label: zone_label(ts, &to, &name),
+    })
+}
+
+/// `Europe/Belgrade (GMT+1 — your time)`, `CET (GMT+1)`, `GMT+5:30`, `UTC`.
+fn zone_label(ts: Timestamp, tz: &TimeZone, typed: &str) -> String {
+    let minutes = tz.to_offset(ts).seconds() / 60;
+    let (hours, rest) = (minutes.abs() / 60, minutes.abs() % 60);
+    let sign = if minutes < 0 { '-' } else { '+' };
+    let mut offset = format!("GMT{sign}{hours}");
+    if rest != 0 {
+        offset.push_str(&format!(":{rest:02}"));
+    }
+    let is_local = matches!(typed, "" | "local");
+    let system = is_local || {
+        let system = TimeZone::try_system().ok();
+        let system = system.as_ref().and_then(TimeZone::iana_name);
+        system.is_some() && system == tz.iana_name()
+    };
+    let name = match tz.iana_name() {
+        Some(name) => name.to_string(),
+        None if is_local => "Local".into(),
+        None if utc_offset(typed).is_some() => return offset,
+        None => typed.to_uppercase(),
+    };
+    match (name.as_str(), system) {
+        ("UTC" | "GMT", false) => name,
+        (_, true) => format!("{name} ({offset} — your time)"),
+        (_, false) => format!("{name} ({offset})"),
+    }
 }
 
 #[cfg(test)]
@@ -314,6 +452,51 @@ mod tests {
                 _ => panic!("{query}"),
             };
             assert_eq!(value, expected, "{query}");
+        }
+    }
+
+    #[test]
+    fn a_card_shows_the_time_as_typed_and_names_both_zones() {
+        let now = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
+        for (query, shown, from, to) in [
+            (
+                "10pm sarajevo to lisbon",
+                "9:00 PM",
+                "Europe/Sarajevo (GMT+1",
+                "Europe/Lisbon (GMT+0",
+            ),
+            (
+                "22:00 cet to utc+5:30",
+                "2026-12-17 02:30",
+                "CET (GMT+1",
+                "GMT+5:30",
+            ),
+            (
+                "2026-07-01 3:15pm utc to new york",
+                "2026-07-01 11:15 AM",
+                "UTC",
+                "America/New_York (GMT-4",
+            ),
+            ("12:00:05 gmt to utc", "12:00:05", "GMT", "UTC"),
+            ("12am gmt to utc", "12:00 AM", "GMT", "UTC"),
+            (
+                "2027-01-01 utc to unix",
+                "1798761600",
+                "UTC",
+                "Unix seconds",
+            ),
+        ] {
+            let found = conversion(query, now, "").unwrap();
+            assert_eq!(found.shown, shown, "{query}");
+            assert!(found.from_label.starts_with(from), "{}", found.from_label);
+            assert!(found.to_label.starts_with(to), "{}", found.to_label);
+        }
+        let epoch = conversion("0 to date", now, "").unwrap();
+        assert_eq!(epoch.from_label, "Unix seconds");
+        assert_eq!(epoch.shown, epoch.answer.value);
+        for query in ["now to utc", "3pm to utc", "3pm local to utc"] {
+            let label = conversion(query, now, "").unwrap().from_label;
+            assert!(label.ends_with(" — your time)"), "{query}: {label}");
         }
     }
 
