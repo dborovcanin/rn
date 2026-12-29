@@ -68,6 +68,7 @@ fn typing_a_time_conversion_fits_a_keystroke() {
         for query in [
             "15:00 Istanbul to Buenos Aires",
             "now in Tokyo",
+            "4:30PM belgrade to fort worth",
             "5 ft to cm",
         ] {
             for end in 1..=query.len() {

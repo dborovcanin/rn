@@ -38,6 +38,10 @@ const ABBREVIATIONS: &[&str] = &[
     "HST10",
 ];
 
+/// A zone and its cities a line, `Europe/Berlin|cologne|dresden|`, written by
+/// `scripts/cities.py` from GeoNames.
+const CITIES: &str = include_str!("cities.txt");
+
 fn abbreviation(name: &str) -> Option<TimeZone> {
     let rule = ABBREVIATIONS.iter().find(|rule| {
         rule.trim_end_matches(|c: char| !c.is_ascii_alphabetic())
@@ -83,17 +87,46 @@ fn zone(name: &str) -> Option<TimeZone> {
     if key.contains('/') {
         return TimeZone::get(&key).ok();
     }
-    // Accept a city only when it identifies one zone, under however many
-    // names (Europe/Istanbul is Asia/Istanbul).
+    database_city(&key).or_else(|| city(name))
+}
+
+/// The zone named after the city `key`, when it is one zone, under however
+/// many names (Europe/Istanbul is Asia/Istanbul).
+fn database_city(key: &str) -> Option<TimeZone> {
     let mut cities = jiff::tz::db().available().filter(|id| {
         id.as_str()
             .rsplit_once('/')
-            .is_some_and(|(region, city)| region != "Etc" && city.eq_ignore_ascii_case(&key))
+            .is_some_and(|(region, city)| region != "Etc" && city.eq_ignore_ascii_case(key))
     });
     let found = TimeZone::get(cities.next()?.as_str()).ok()?;
     cities
         .all(|id| TimeZone::get(id.as_str()).is_ok_and(|other| same_rules(&found, &other)))
         .then_some(found)
+}
+
+/// The zone of a larger city, or of a nickname such as `ny`. Of several
+/// cities sharing a name it is the largest.
+fn city(name: &str) -> Option<TimeZone> {
+    let key = format!("|{}|", city_key(name));
+    let at = memchr::memmem::find(CITIES.as_bytes(), key.as_bytes())?;
+    let line = CITIES[..at].rsplit('\n').next()?;
+    TimeZone::get(line.split('|').next()?).ok()
+}
+
+/// `St. Louis` and `Saint-Louis` as the table writes them, `st louis`.
+fn city_key(name: &str) -> String {
+    let mut key = String::with_capacity(name.len());
+    for word in name.split([' ', '-', '_']) {
+        let word = word.replace(['.', '\'', '’', '|'], "").to_lowercase();
+        if word.is_empty() {
+            continue;
+        }
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        key.push_str(if word == "saint" { "st" } else { &word });
+    }
+    key
 }
 
 /// Whether two zones are one under different names; `==` compares names too.
@@ -497,6 +530,48 @@ mod tests {
         for query in ["now to utc", "3pm to utc", "3pm local to utc"] {
             let label = conversion(query, now, "").unwrap().from_label;
             assert!(label.ends_with(" — your time)"), "{query}: {label}");
+        }
+    }
+
+    #[test]
+    fn cities_without_a_zone_of_their_own_are_known() {
+        for (query, zone) in [
+            ("3am belgrade to ny", "America/New_York ("),
+            ("4:30pm belgrade to fort worth", "America/Chicago ("),
+            ("3am to st. louis", "America/Chicago ("),
+            ("3am to saint louis", "America/Chicago ("),
+            ("3am to novi sad", "Europe/Belgrade ("),
+            ("3am to köln", "Europe/Berlin ("),
+            ("3am to cologne", "Europe/Berlin ("),
+            ("3am to nis", "Europe/Belgrade ("),
+            ("3am to lucerne", "Europe/Zurich ("),
+            ("3am to cluj-napoca", "Europe/Bucharest ("),
+            // The largest of that name.
+            ("3am to birmingham", "Europe/London ("),
+            ("3am to portland", "America/Los_Angeles ("),
+            // The timezone database's own come first.
+            ("3am to london", "Europe/London ("),
+        ] {
+            let now = Local.with_ymd_and_hms(2026, 12, 16, 12, 0, 0).unwrap();
+            let label = conversion(query, now, "").map(|found| found.to_label);
+            let label = label.unwrap_or_default();
+            assert!(label.starts_with(zone), "{query}: {label}");
+        }
+        for name in [
+            "", " ", "|", "ny|nyc", "nowhere", "date", "ist", "bst", "cst",
+        ] {
+            assert!(city(name).is_none(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn every_city_can_be_typed_and_has_a_known_zone() {
+        for line in CITIES.lines() {
+            let (zone, cities) = line.split_once('|').unwrap();
+            assert!(TimeZone::get(zone).is_ok(), "{zone}");
+            for city in cities.trim_end_matches('|').split('|') {
+                assert_eq!(city_key(city), city, "{zone}");
+            }
         }
     }
 

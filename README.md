@@ -106,8 +106,10 @@ Usable day to day:
   while you select it. Use spaces around `+` and `-`.
 
   Conversions use the system timezone database offline. Use an IANA zone,
-  an unambiguous city name, an abbreviation such as `GMT`, `CET`, `EST` or
-  `JST`, an offset such as `UTC+2`, `UTC` or `local`. Abbreviations are fixed
+  a city, an abbreviation such as `GMT`, `CET`, `EST` or `JST`, an offset such
+  as `UTC+2`, `UTC` or `local`. Cities are those of the timezone database,
+  others from 50,000 people (`fort worth`, `novi sad`) and a few nicknames
+  (`ny`, `la`, `sf`); of several sharing a name it is the largest. Abbreviations are fixed
   offsets: `CET` is UTC+1 all year and `CEST` is UTC+2; use a city to follow
   daylight saving. `CST`, `IST` and `BST` name several zones and are not
   accepted. The source defaults to local time, a missing date to today in the
@@ -682,3 +684,7 @@ cargo test --release --features diagnostics --test perf_e2e searching_a_full_cli
 ## License
 
 Apache License 2.0, see [LICENSE](LICENSE).
+
+The city names in `src/calendar/cities.txt` are from
+[GeoNames](https://www.geonames.org), under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
