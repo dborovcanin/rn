@@ -184,12 +184,14 @@ impl Search<'_> {
             )
             .unwrap_or_default();
         let (ranked, _) = files::rank_with_history(
-            files::with_times(hits),
+            files::with_times(hits, &|| false).unwrap_or_default(),
             self.query,
             &self.frecency,
             clipboard::now(),
             self.limit,
-        );
+            &|| false,
+        )
+        .unwrap_or_default();
         for c in ranked {
             let (dir, name) = c.hit.path.rsplit_once('/').unwrap_or(("", &c.hit.path));
             let icon = if c.hit.is_dir {

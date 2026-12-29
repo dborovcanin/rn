@@ -322,35 +322,41 @@ fn program_id(path: &str, meta: &std::fs::Metadata) -> Option<FileId> {
 }
 
 /// `hits` with their modified and created times; paths that no longer exist
-/// are dropped (the index is up to half an hour old).
-pub fn with_times(hits: Vec<Hit>) -> Vec<Candidate> {
+/// are dropped (the index is up to half an hour old). `None` once
+/// `cancelled`, asked before each: a network mount can hold up any of them.
+pub fn with_times(hits: Vec<Hit>, cancelled: &dyn Fn() -> bool) -> Option<Vec<Candidate>> {
     let secs = |t: std::io::Result<std::time::SystemTime>| {
         t.ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs() as i64)
     };
-    hits.into_iter()
-        .filter_map(|hit| {
-            let meta = std::fs::symlink_metadata(&hit.path).ok()?;
-            let mut hit = hit;
-            hit.is_dir |= meta.is_dir();
-            let executable = if hit.is_dir {
-                None
-            } else if meta.is_symlink() {
-                std::fs::metadata(&hit.path)
-                    .ok()
-                    .and_then(|target| program_id(&hit.path, &target))
-            } else {
-                program_id(&hit.path, &meta)
-            };
-            Some(Candidate {
-                modified: secs(meta.modified()),
-                created: secs(meta.created()),
-                executable,
-                hit,
-            })
+    let candidate = |mut hit: Hit| {
+        let meta = std::fs::symlink_metadata(&hit.path).ok()?;
+        hit.is_dir |= meta.is_dir();
+        let executable = if hit.is_dir {
+            None
+        } else if meta.is_symlink() {
+            std::fs::metadata(&hit.path)
+                .ok()
+                .and_then(|target| program_id(&hit.path, &target))
+        } else {
+            program_id(&hit.path, &meta)
+        };
+        Some(Candidate {
+            modified: secs(meta.modified()),
+            created: secs(meta.created()),
+            executable,
+            hit,
         })
-        .collect()
+    };
+    let mut found = Vec::with_capacity(hits.len());
+    for hit in hits {
+        if cancelled() {
+            return None;
+        }
+        found.extend(candidate(hit));
+    }
+    Some(found)
 }
 
 /// What each folder level a path goes down weighs on its score: the match
@@ -424,16 +430,18 @@ pub fn recent(mut paths: Vec<(i64, String)>, limit: usize) -> Vec<Candidate> {
 
 /// Include previously opened paths even when the index left them outside
 /// the text-match limit, then apply the same ranking to both sets. The best
-/// `limit`, and how many there were.
+/// `limit`, and how many there were; `None` once `cancelled`.
 pub fn rank_with_history(
     mut candidates: Vec<Candidate>,
     query: &str,
     history: &crate::frecency::Frecency,
     now: i64,
     limit: usize,
-) -> (Vec<Candidate>, usize) {
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<(Vec<Candidate>, usize)> {
     let picked = history.keys_with("file:").map(|(key, _)| &key[5..]);
-    candidates.extend(with_times(match_paths(query, picked)));
+    let picked = match_paths(query, picked, cancelled)?;
+    candidates.extend(with_times(picked, cancelled)?);
     let mut ranked = rank(
         candidates,
         |path| history.signals(&format!("file:{path}")),
@@ -442,21 +450,24 @@ pub fn rank_with_history(
     );
     let found = ranked.len();
     ranked.truncate(limit);
-    (ranked, found)
+    Some((ranked, found))
 }
 
 /// Which of `paths` match `query`, by the same rules as the index: for the
 /// files picked before, which may rank higher than the index alone finds.
-pub fn match_paths<'a>(query: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Hit> {
+/// `None` once `cancelled`.
+pub fn match_paths<'a>(
+    query: &str,
+    paths: impl Iterator<Item = &'a str>,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<Hit>> {
     let mut text = String::new();
     for path in paths.filter(|p| !p.contains('\n')) {
         text.push_str(path);
         text.push('\n');
     }
     let index = FileIndex::from_bytes(text.as_bytes());
-    index
-        .search(query, usize::MAX >> 1, &|| false)
-        .unwrap_or_default()
+    index.search(query, usize::MAX >> 1, cancelled)
 }
 
 /// Tier (the name matches, or only the directories), `weighted` score (in
@@ -1021,15 +1032,20 @@ mod tests {
 
     #[test]
     fn picked_paths_match_like_the_index_and_vanished_files_drop() {
-        let found = match_paths("rep", ["/a/report.md", "/b/notes.txt"].into_iter());
+        let go_on = || false;
+        let paths = ["/a/report.md", "/b/notes.txt"];
+        let found = match_paths("rep", paths.into_iter(), &go_on).unwrap();
         assert_eq!(found.len(), 1);
-        assert!(with_times(found).is_empty(), "/a/report.md does not exist");
-        let here = env!("CARGO_MANIFEST_DIR");
-        let kept = with_times(match_paths(
-            "cargo",
-            [format!("{here}/Cargo.toml").as_str()].into_iter(),
-        ));
-        assert!(kept[0].modified.is_some());
+        let kept = with_times(found, &go_on).unwrap();
+        assert!(kept.is_empty(), "/a/report.md does not exist");
+        let here = format!("{}/Cargo.toml", env!("CARGO_MANIFEST_DIR"));
+        let found = match_paths("cargo", [here.as_str()].into_iter(), &go_on).unwrap();
+        // Asked before each file, not only at the start.
+        let asked = std::cell::Cell::new(0);
+        let twice = vec![found[0].clone(), found[0].clone()];
+        let stopped = with_times(twice, &|| asked.replace(asked.get() + 1) == 1);
+        assert!(stopped.is_none());
+        assert!(with_times(found, &go_on).unwrap()[0].modified.is_some());
     }
 
     #[test]
