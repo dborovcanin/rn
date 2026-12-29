@@ -8,6 +8,7 @@ use rn::clipboard::preview::{Body, Content};
 use std::fs::{File, Metadata};
 use std::io::{BufReader, Read};
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::SystemTime;
 
 /// Read of a file for its type and its text.
@@ -16,6 +17,10 @@ const HEAD: u64 = 16 << 10;
 const PICTURE_SIZE: u32 = 1024;
 /// Pictures that take more memory than this to decode show an icon.
 const PICTURE_MEMORY: u64 = 256 << 20;
+/// Pictures that take more than this are decoded one at a time, as two are
+/// read at once (`LOADS`): their memory does not add up.
+const LARGE_PICTURE: u64 = 64 << 20;
+static LARGE_PICTURES: Mutex<()> = Mutex::new(());
 const FOLDER: &str = "inode/directory";
 /// The detail of a folder that is counted after it is shown.
 pub const FOLDER_SIZE: &str = "Size on disk";
@@ -120,6 +125,10 @@ fn picture(path: &Path) -> Option<(RgbaImage, (u32, u32))> {
     if decoder.total_bytes() > PICTURE_MEMORY {
         return None;
     }
+    // Held until it is scaled down. A decoder that panicked leaves nothing
+    // behind that the next would trip over.
+    let _alone = (decoder.total_bytes() > LARGE_PICTURE)
+        .then(|| LARGE_PICTURES.lock().unwrap_or_else(|e| e.into_inner()));
     let orientation = decoder.orientation().ok();
     let mut image = DynamicImage::from_decoder(decoder).ok()?;
     if let Some(orientation) = orientation {
