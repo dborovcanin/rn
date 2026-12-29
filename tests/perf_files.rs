@@ -115,7 +115,7 @@ fn real_index_search_when_given() {
             .collect();
         times.sort();
         let start = Instant::now();
-        let count = index.count(query, &|| false).unwrap();
+        let count = index.count(query, &Default::default(), &|| false).unwrap();
         eprintln!(
             "  {query:>8}: {:?}, all {count} counted in {:?}",
             times[1],

@@ -651,6 +651,7 @@ fn files_past_those_listed_are_counted() {
         if shown.contains("\t451 results\t") {
             break;
         }
+        assert!(!shown.contains("+ results"), "not yet counted: {shown}");
         assert!(std::time::Instant::now() < deadline, "{shown}");
         std::thread::sleep(Duration::from_millis(20));
     }

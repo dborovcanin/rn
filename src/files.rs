@@ -251,8 +251,14 @@ impl FileIndex {
     }
 
     /// How many paths `query` finds in all: `search` skips those that cannot
-    /// make its results. Slower, on few threads; `None` once cancelled.
-    pub fn count(&self, query: &str, cancelled: &(dyn Fn() -> bool + Sync)) -> Option<usize> {
+    /// make its results. Slower, on few threads; `None` once cancelled. Adds
+    /// what it finds to `found` on the way.
+    pub fn count(
+        &self,
+        query: &str,
+        found: &AtomicUsize,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Option<usize> {
         let bytes = self.bytes();
         if query.trim().is_empty() || bytes.is_empty() {
             return Some(0);
@@ -267,7 +273,7 @@ impl FileIndex {
                     let (pattern, needles) = (&pattern, &needles);
                     let lines = &bytes[start..end];
                     scope.spawn(move || {
-                        count_lines(lines, pattern, needles, &self.prefix, cancelled)
+                        count_lines(lines, pattern, needles, &self.prefix, found, cancelled)
                     })
                 })
                 .collect();
@@ -565,12 +571,13 @@ fn search_chunk(
 }
 
 /// How many of `lines` match as in `search_chunk`: by name, or with their
-/// directories.
+/// directories. `found` grows by them along the way.
 fn count_lines(
     lines: &[u8],
     pattern: &Pattern,
     needles: &[Vec<u8>],
     prefix: &[u8],
+    found: &AtomicUsize,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<usize> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
@@ -583,10 +590,14 @@ fn count_lines(
                 crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
             })
     };
-    let (mut count, mut line_start) = (0, 0);
+    let (mut count, mut told, mut line_start) = (0, 0, 0);
     for (seen, line_end) in memchr_iter(b'\n', lines).enumerate() {
-        if seen % 4096 == 0 && cancelled() {
-            return None;
+        if seen % 4096 == 0 {
+            if cancelled() {
+                return None;
+            }
+            found.fetch_add(count - told, Ordering::Relaxed);
+            told = count;
         }
         let line = &lines[line_start..line_end];
         line_start = line_end + 1;
@@ -596,6 +607,7 @@ fn count_lines(
             count += 1;
         }
     }
+    found.fetch_add(count - told, Ordering::Relaxed);
     Some(count)
 }
 
@@ -769,7 +781,10 @@ mod tests {
         paths.extend(["/home/u/é/Žreport".into(), "/home/u/projects/rn/".into()]);
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         let index = index(&refs);
-        assert_eq!(index.count("report", &never), Some(801));
+        let found = AtomicUsize::new(0);
+        assert_eq!(index.count("report", &found, &never), Some(801));
+        assert_eq!(found.into_inner(), 801);
+        let count = |query, cancelled| index.count(query, &AtomicUsize::new(0), cancelled);
         for query in [
             "report",
             "reports x1",
@@ -780,9 +795,9 @@ mod tests {
             " ",
         ] {
             let all = index.search(query, 10_000, &never).unwrap().len();
-            assert_eq!(index.count(query, &never), Some(all), "{query:?}");
+            assert_eq!(count(query, &never), Some(all), "{query:?}");
         }
-        assert_eq!(index.count("report", &|| true), None);
+        assert_eq!(count("report", &|| true), None);
     }
 
     #[test]

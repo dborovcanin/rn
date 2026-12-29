@@ -44,6 +44,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// The footer's share of the height, under the list.
@@ -81,9 +82,10 @@ const CLIP_ROWS: usize = 100;
 /// arrive, so they do not drop out on every key; files slower than this
 /// leave the apps alone.
 const APPS_ALONE_AFTER: Duration = Duration::from_millis(200);
-/// Files not counted by then show as `100+`: counting 890k paths takes 40 to
-/// 190 ms.
-const COUNTED_AFTER: Duration = Duration::from_millis(300);
+/// How often the footer's number grows while files are counted: counting
+/// 890k paths takes 40 to 190 ms.
+const COUNT_TICK: Duration = Duration::from_millis(40);
+
 /// Reads `config.toml` for what the window shows: the footer's formats and
 /// whether anything moves. The rest is for the caller.
 fn apply_config(footer: &Footer, loaders: &[&Loader]) -> rn::config::Config {
@@ -171,6 +173,8 @@ pub struct Launcher {
     unlisted: Cell<usize>,
     /// Every file the query finds, once counted (see `count_files`).
     files_total: Cell<Option<usize>>,
+    /// The files counted so far, until then.
+    files_counted: Cell<usize>,
     actions: Actions,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
@@ -447,6 +451,7 @@ impl Launcher {
             counted: Cell::new(false),
             unlisted: Cell::new(0),
             files_total: Cell::new(None),
+            files_counted: Cell::new(0),
             actions,
             preview,
             calendar: OnceCell::new(),
@@ -2997,6 +3002,7 @@ impl Launcher {
         self.files_shown.set(FILES_LIMIT);
         self.unlisted.set(0);
         self.files_total.set(None);
+        self.files_counted.set(0);
         self.stop_root_wait();
         // Listing the same query again: what waited for it still does.
         let stale = self.rows_stale.take() && keep_selection;
@@ -3232,12 +3238,16 @@ impl Launcher {
             };
         if counted {
             let (files, others, more) = self.rows.count();
-            let total = self.files_total.get().filter(|_| more);
-            let count = others + self.unlisted.get() + total.map_or(files, |t| t.max(files));
+            let files = if more {
+                let counted = self.files_total.get();
+                files.max(counted.unwrap_or(self.files_counted.get()))
+            } else {
+                files
+            };
+            let count = others + self.unlisted.get() + files;
             self.footer.set_status(&match count {
                 0 => "No results".into(),
                 1 => "1 result".into(),
-                _ if more && total.is_none() => format!("{count}+ results"),
                 _ => format!("{count} results"),
             });
         }
@@ -3247,28 +3257,32 @@ impl Launcher {
         }
     }
 
-    /// Counts the files past those listed, in the background. The last count
-    /// stays meanwhile, unless this takes longer than `COUNTED_AFTER`.
+    /// Counts the files past those listed, in the background. The number in
+    /// the footer grows meanwhile; a count done within a tick shows at once.
     fn count_files(&self, generation: u64, query: String) {
-        let counted = self.files.count(generation, query);
+        let (counted, progress) = self.files.count(generation, query);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
-            let Ok(total) = counted.recv().await else {
-                return;
-            };
-            if let Some(this) = me.upgrade()
-                && this.generation.get() == generation
-            {
-                this.files_total.set(Some(total));
+            loop {
+                let total = glib::future_with_timeout(COUNT_TICK, counted.recv()).await;
+                let Some(this) = me.upgrade().filter(|t| t.generation.get() == generation) else {
+                    return;
+                };
+                match total {
+                    Ok(Ok(total)) => this.files_total.set(Some(total)),
+                    // Given up on.
+                    Ok(Err(_)) => return,
+                    // More files of the same query count again from none.
+                    Err(_) => this.files_counted.set(
+                        progress
+                            .load(Ordering::Relaxed)
+                            .max(this.files_counted.get()),
+                    ),
+                }
                 this.show_count();
-            }
-        });
-        let me = self.me.clone();
-        glib::timeout_add_local_once(COUNTED_AFTER, move || {
-            if let Some(this) = me.upgrade()
-                && this.generation.get() == generation
-            {
-                this.show_count();
+                if this.files_total.get().is_some() {
+                    return;
+                }
             }
         });
     }

@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// How long a file query waits for the next key.
@@ -102,20 +102,27 @@ impl FileSearch {
     }
 
     /// Counts every match of `query` at idle priority, unless a newer query
-    /// than `generation` comes first: nothing is sent then.
-    pub fn count(&self, generation: u64, query: String) -> async_channel::Receiver<usize> {
+    /// than `generation` comes first: nothing is sent then. Also returns how
+    /// many it has found so far.
+    pub fn count(
+        &self,
+        generation: u64,
+        query: String,
+    ) -> (async_channel::Receiver<usize>, Arc<AtomicUsize>) {
         let (done, counted) = async_channel::bounded(1);
+        let progress = Arc::new(AtomicUsize::new(0));
+        let found = progress.clone();
         let (index, current) = (self.index.borrow().clone(), self.current.clone());
         std::thread::spawn(move || {
             // SAFETY: on Linux this changes the calling thread alone, and
             // the threads it starts inherit it.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 19) };
             let stale = || current.load(Ordering::Relaxed) != generation;
-            if let Some(count) = index.count(&query, &stale) {
+            if let Some(count) = index.count(&query, &found, &stale) {
                 let _ = done.send_blocking(count);
             }
         });
-        counted
+        (counted, progress)
     }
 
     /// Lets go of the index pages the searches mapped in, for a hidden
