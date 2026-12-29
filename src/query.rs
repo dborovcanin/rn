@@ -8,7 +8,7 @@ use crate::config::Config;
 use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
 use crate::rank::{self, Ranker, Weights};
-use crate::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
+use crate::views::{self, Kind, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use crate::{apps, calc, calendar, emoji, weather, web};
 use serde::Serialize;
 use std::path::Path;
@@ -149,11 +149,7 @@ impl Search<'_> {
         let apps = apps::load();
         let now = clipboard::now();
         let frecency = &self.frecency;
-        let limit = if names_first {
-            self.limit.max(ROOT_APP_CANDIDATES)
-        } else {
-            self.limit
-        };
+        let limit = if names_first { usize::MAX } else { self.limit };
         let order = self.ranker.rank_by(&apps, self.query, limit, |i| {
             rank::boost(&frecency.signals(&apps[i].key()), Weights::APPS, now)
         });

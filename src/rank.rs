@@ -112,37 +112,37 @@ impl Ranker {
         found.into_iter().map(|(_, i)| i).collect()
     }
 
-    /// Which of `found` (indices into `items`) `query` matches in the name,
-    /// not only elsewhere.
-    pub fn name_matches<T: Item>(
-        &mut self,
-        items: &[T],
-        query: &str,
-        found: &[usize],
-    ) -> Vec<bool> {
-        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-        found
-            .iter()
-            .map(|&i| {
-                let name = Utf32Str::new(items[i].name(), &mut self.buf);
-                pattern.score(name, &mut self.matcher).is_some()
-            })
-            .collect()
-    }
-
-    /// Put name matches first while retaining rank within each group.
+    /// Root's order for `found` (indices into `items`, best first), keeping
+    /// it within each group: names with the query at the start of their
+    /// words, other names, then descriptions and keywords, where it must
+    /// start words too: "slat" in "translations" is noise. With the number
+    /// of names.
     pub fn names_first<T: Item>(
         &mut self,
         items: &[T],
         query: &str,
         found: Vec<usize>,
     ) -> (Vec<usize>, usize) {
-        let names = self.name_matches(items, query, &found);
-        let (mut matching, rest): (Vec<_>, Vec<_>) =
-            found.into_iter().zip(names).partition(|(_, name)| *name);
-        let leading = matching.len();
-        matching.extend(rest);
-        (matching.into_iter().map(|(i, _)| i).collect(), leading)
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let (mut order, mut inside, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+        for i in found {
+            let mut fit_in = |text: &str| {
+                let text = Utf32Str::new(text, &mut self.buf);
+                fit(&pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
+            };
+            let name = items[i].name();
+            match fit_in(name) {
+                Some(Fit::Words) => order.push(i),
+                Some(Fit::Inside) => inside.push(i),
+                Some(Fit::Scattered) if !name.contains(char::is_whitespace) => inside.push(i),
+                _ if fit_in(items[i].haystack()) == Some(Fit::Words) => rest.push(i),
+                _ => {}
+            }
+        }
+        order.append(&mut inside);
+        let names = order.len();
+        order.append(&mut rest);
+        (order, names)
     }
 
     /// The match score of every item `query` finds, with its index.
@@ -173,23 +173,50 @@ impl Ranker {
     }
 }
 
-/// Matched characters this many in a row count even inside a word.
+/// A word of the query this long may match inside a word of the text.
 const TIGHT_RUN: usize = 3;
 
-/// `pattern`'s score in `text` when the match is tight: every run of
-/// matched characters starts a word or is `TIGHT_RUN` long. Letters picked
-/// one by one out of long text ("magistrala" across "file manager written
-/// in Rust…") are noise, while "fm" for "file manager" is not.
-pub(crate) fn tight_score(
+/// Where the characters a query matched lie in a text, worst first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    /// Some were picked one by one out of the middle of words.
+    Scattered,
+    /// In one piece, `TIGHT_RUN` or longer, inside a word.
+    Inside,
+    /// Every run of them starts a word: "fm" for "file manager".
+    Words,
+}
+
+/// `pattern`'s score in `text` and its fit, the worst of the query's words.
+fn fit(
     pattern: &Pattern,
     text: Utf32Str,
     matcher: &mut Matcher,
     indices: &mut Vec<u32>,
-) -> Option<u32> {
-    indices.clear();
-    let score = pattern.indices(text, matcher, indices)?;
-    indices.sort_unstable();
-    indices.dedup();
+) -> Option<(u32, Fit)> {
+    let (mut score, mut worst) = (0, Fit::Words);
+    for atom in &pattern.atoms {
+        indices.clear();
+        let mut found = atom.indices(text, matcher, indices)?;
+        indices.sort_unstable();
+        indices.dedup();
+        let mut fit = word_fit(text, indices);
+        // The matcher likes the start of a word better than one piece: the
+        // S and "heet" of "Spreadsheet" for "sheet".
+        if fit == Fit::Scattered {
+            indices.clear();
+            if let Some(whole) = matcher.substring_indices(text, atom.needle_text(), indices) {
+                (found, fit) = (whole, word_fit(text, indices));
+            }
+        }
+        score += u32::from(found);
+        worst = worst.min(fit);
+    }
+    Some((score, worst))
+}
+
+/// The fit of one word of the query, matched at `indices`, in order.
+fn word_fit(text: Utf32Str, indices: &[u32]) -> Fit {
     let starts_word = |i: u32| {
         let c = text.get(i);
         i == 0 || {
@@ -205,12 +232,31 @@ pub(crate) fn tight_score(
             .zip(start..)
             .take_while(|(i, expected)| **i == *expected)
             .count();
-        if run < TIGHT_RUN && !starts_word(start) {
-            return None;
+        if !starts_word(start) {
+            return if run == indices.len() && run >= TIGHT_RUN {
+                Fit::Inside
+            } else {
+                Fit::Scattered
+            };
         }
         k += run;
     }
-    Some(score)
+    Fit::Words
+}
+
+/// `pattern`'s score in `text` when the match is tight: each word of the
+/// query starts words or is there in one piece. Letters picked out of long
+/// text are noise: "magistrala" across "file manager written in Rust…", or
+/// "slat" as the s of "standard" and the lat of "emulator".
+pub(crate) fn tight_score(
+    pattern: &Pattern,
+    text: Utf32Str,
+    matcher: &mut Matcher,
+    indices: &mut Vec<u32>,
+) -> Option<u32> {
+    fit(pattern, text, matcher, indices)
+        .filter(|(_, fit)| *fit != Fit::Scattered)
+        .map(|(score, _)| score)
 }
 
 /// What an item's boost is made of. Times are Unix seconds.
@@ -401,17 +447,39 @@ mod tests {
     }
 
     #[test]
-    fn tells_name_matches_from_haystack_matches() {
+    fn a_run_inside_a_word_does_not_excuse_letters_from_other_words() {
+        const APPS: &[It] = &[
+            It(
+                "XTerm",
+                "standard terminal emulator for the X window system",
+            ),
+            It("Document Scanner", "Make a digital copy scan flatbed adf"),
+            It("Slate", "Minimal note-taking scratchpad"),
+        ];
         let mut ranker = Ranker::default();
+        assert_eq!(ranker.rank(APPS, "slat", 10), [2]);
+        // Each word of the query on its own, in any order.
+        assert_eq!(ranker.rank(APPS, "emul term", 10), [0]);
+        assert_eq!(ranker.rank(APPS, "docscan", 10), [1]);
+    }
+
+    #[test]
+    fn root_puts_words_of_names_first_and_descriptions_last() {
+        const APPS: &[It] = &[
+            It("Qt Linguist", "Add translations to Qt applications"),
+            It("Translate", "To English"),
+            It("Notes", "A slate to write on"),
+            It("Slate", "Minimal note-taking scratchpad"),
+        ];
+        let mut ranker = Ranker::default();
+        // However much more the others are used.
+        let found = ranker.rank_by(APPS, "slat", 10, |i| if i == 3 { 0.0 } else { 1.0 });
+        assert_eq!(found.len(), 4);
+        assert_eq!(ranker.names_first(APPS, "slat", found), (vec![3, 1, 2], 2));
         let found = ranker.rank(ITEMS, "fire", 10);
-        let names = ranker.name_matches(ITEMS, "fire", &found);
-        let by_name: Vec<usize> = found
-            .iter()
-            .zip(names)
-            .filter(|(_, n)| *n)
-            .map(|(i, _)| *i)
-            .collect();
-        assert_eq!(by_name, [1]);
+        assert_eq!(ranker.names_first(ITEMS, "fire", found), (vec![1, 3], 1));
+        // A one-word name still matches loosely.
+        assert_eq!(ranker.names_first(ITEMS, "ffx", vec![1]), (vec![1], 1));
     }
 
     #[test]

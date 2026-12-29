@@ -323,7 +323,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Emoji and Translate whose name matches, in one ranking; files (from 2 characters); the same matched by description |
+| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Emoji and Translate whose name matches, in one ranking, a name with a word that starts with the query first; the same matched by a word of their description or keywords; files (from 2 characters) |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |

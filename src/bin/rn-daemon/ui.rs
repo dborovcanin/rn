@@ -3559,7 +3559,7 @@ impl Launcher {
     }
 
     /// Root's items: those whose name matches first, then those matched only
-    /// by their description or keywords.
+    /// by their description or keywords (see `Ranker::names_first`).
     fn root_item_rows(&self, query: &str) -> Vec<Row> {
         if query.trim().is_empty() {
             return Vec::new();
@@ -3573,8 +3573,8 @@ impl Launcher {
         let found = ranker.rank_by(&items, query, usize::MAX, |i| {
             rank::boost(&frecency.signals(&items[i].key()), Weights::APPS, now)
         });
-        let found = self.cut(found, ROOT_APP_CANDIDATES);
         let (found, _) = ranker.names_first(&items, query, found);
+        let found = self.cut(found, ROOT_APP_CANDIDATES);
         // Weather without a forecast has no row.
         found
             .into_iter()

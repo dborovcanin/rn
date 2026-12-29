@@ -7,7 +7,7 @@ pub const ROOT_FILES_FROM: usize = 2;
 /// `rn query root` lists this many apps matched by name before files, so that
 /// they do not take up its whole limit. The window lists every app first.
 pub const ROOT_APPS_FIRST: usize = 6;
-/// Maximum number of apps, menus and scripts considered for the root view.
+/// Maximum number of apps, menus and scripts listed in the root view.
 pub const ROOT_APP_CANDIDATES: usize = 50;
 
 /// What a view lists.
