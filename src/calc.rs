@@ -151,11 +151,17 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
         Some(value) => (false, value),
         None => (true, text),
     };
-    let labels = names::names(query).map_or(LABELS, |n| {
+    let names = names::names(query);
+    let amount = names
+        .as_ref()
+        .filter(|n| n.money)
+        .and_then(|_| money(value));
+    let labels = names.map_or(LABELS, |n| {
         [n.from.unwrap_or(LABELS[0]), n.to.unwrap_or(LABELS[1])]
     });
+    let value = amount.as_deref().unwrap_or(value);
     Some(Answer {
-        title: if exact {
+        title: if exact || amount.is_some() {
             value.into()
         } else {
             format!("≈ {value}")
@@ -168,6 +174,14 @@ pub fn evaluate(query: &str, deadline: Duration) -> Option<Answer> {
         swatch: None,
         error: false,
     })
+}
+
+/// `2703.234183 RSD` in cents, `2703.23 RSD`; `None` for whole amounts and
+/// for those too small for cents to tell.
+fn money(value: &str) -> Option<String> {
+    let (number, code) = value.split_once(' ')?;
+    let number: f64 = number.parse().ok()?;
+    (number.fract() != 0.0 && number.abs() >= 0.01).then(|| format!("{number:.2} {code}"))
 }
 
 /// fend's main result, from a thread of its own: a panic in fend, or a
@@ -406,6 +420,18 @@ mod tests {
             ("2+2", LABELS),
         ] {
             assert_eq!(answers(query, false)[0].labels, labels, "{query}");
+        }
+    }
+
+    #[test]
+    fn money_is_shown_in_cents() {
+        for (value, shown) in [
+            ("2703.234183 RSD", Some("2703.23 RSD")),
+            ("12.5 USD", Some("12.50 USD")),
+            ("2 EUR", None),
+            ("0.0031 EUR", None),
+        ] {
+            assert_eq!(money(value).as_deref(), shown, "{value}");
         }
     }
 

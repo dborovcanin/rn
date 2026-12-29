@@ -1,7 +1,30 @@
-//! What a conversion's two sides are called: `5 ft to cm` is from `Feet` to
-//! `Centimeters`.
+//! What a conversion's two sides are called: `34 eur to usd` is from `Euro`
+//! to `US Dollar`, `5 ft to cm` from `Feet` to `Centimeters`.
 
 use std::ops::Range;
+
+/// `CODE name` lines: the currencies fend knows that still have a rate.
+const CURRENCIES: &str = include_str!("currencies.txt");
+
+/// What fend reads as a currency besides its code.
+const CURRENCY_WORDS: &[(&str, &str)] = &[
+    ("$", "USD"),
+    ("US$", "USD"),
+    ("dollar", "USD"),
+    ("dollars", "USD"),
+    ("€", "EUR"),
+    ("euro", "EUR"),
+    ("euros", "EUR"),
+    ("£", "GBP"),
+    ("¥", "JPY"),
+    ("AU$", "AUD"),
+    ("HK$", "HKD"),
+    ("NZ$", "NZD"),
+    ("zł", "PLN"),
+    ("zl", "PLN"),
+    ("₺", "TRY"),
+    ("TL", "TRY"),
+];
 
 /// A name and the ways fend lets one write the unit, all the same size. A
 /// unit not here is shown without a name.
@@ -111,6 +134,8 @@ const BASES: &[(&str, &str)] = &[
 pub(super) struct Names {
     pub from: Option<&'static str>,
     pub to: Option<&'static str>,
+    /// The result is an amount of a currency.
+    pub money: bool,
 }
 
 /// Where the word between the two sides of `5 ft to cm` is: the last `to`,
@@ -144,11 +169,16 @@ pub(super) fn names(query: &str) -> Option<Names> {
         return Some(Names {
             from: base_of(from),
             to: Some(base),
+            money: false,
         });
     }
+    let unit = find(UNITS, to);
+    let currency = if unit.is_none() { currency(to) } else { None };
     Some(Names {
-        from: unit_of(from).and_then(|from| find(UNITS, from)),
-        to: find(UNITS, to),
+        // Units first: `cup` is a measure, `CUP` the Cuban peso.
+        from: unit_of(from).and_then(|from| find(UNITS, from).or_else(|| self::currency(from))),
+        to: unit.or(currency),
+        money: currency.is_some(),
     })
 }
 
@@ -162,7 +192,19 @@ fn find(table: &[(&'static str, &str)], unit: &str) -> Option<&'static str> {
         .map(|(name, _)| *name)
 }
 
-/// The unit in `34 kg`, `(2+3) ft` or `$34`; `None` for `1/s`, whose unit
+fn currency(unit: &str) -> Option<&'static str> {
+    let code = CURRENCY_WORDS
+        .iter()
+        .find(|(word, _)| word.eq_ignore_ascii_case(unit))
+        .map_or(unit, |(_, code)| code);
+    CURRENCIES
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .find(|(known, _)| known.eq_ignore_ascii_case(code))
+        .map(|(_, name)| name)
+}
+
+/// The unit in `34 rsd`, `(2+3) ft` or `$34`; `None` for `1/s`, whose unit
 /// is not seconds.
 fn unit_of(side: &str) -> Option<&str> {
     let number = |c: char| c.is_ascii_digit() || " .,_+-*/^()".contains(c);
@@ -195,8 +237,24 @@ fn base_of(number: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
 
+    struct OneToOne;
+
+    impl fend_core::ExchangeRateFnV2 for OneToOne {
+        /// A rate of its own for each code, so two never pass as one.
+        fn relative_to_base_currency(
+            &self,
+            currency: &str,
+            _: &fend_core::ExchangeRateFnV2Options,
+        ) -> Result<f64, Box<dyn std::error::Error + Send + Sync + 'static>> {
+            Ok(currency
+                .bytes()
+                .fold(1.0, |rate, b| rate * 32.0 + f64::from(b - b'A')))
+        }
+    }
+
     fn fend(query: &str) -> Result<String, String> {
         let mut context = fend_core::Context::new();
+        context.set_exchange_rate_handler_v2(OneToOne);
         fend_core::evaluate(query, &mut context).map(|r| r.get_main_result().to_string())
     }
 
@@ -235,11 +293,32 @@ mod tests {
     }
 
     #[test]
+    fn every_currency_is_one_fend_knows() {
+        for line in CURRENCIES.lines() {
+            let (code, name) = line.split_once(' ').unwrap();
+            assert_eq!(code.len(), 3, "{line}");
+            assert!(!name.trim().is_empty(), "{line}");
+            assert_eq!(is_one(code, code), Ok(true), "{line}");
+        }
+        for (word, code) in CURRENCY_WORDS {
+            assert_eq!(is_one(word, code), Ok(true), "{word}");
+            assert!(currency(word).is_some(), "{word}");
+        }
+    }
+
+    #[test]
     fn both_sides_are_named() {
         for (query, from, to) in [
+            (
+                "34rsd to bam",
+                "Serbian Dinar",
+                "Bosnia-Herzegovina Convertible Mark",
+            ),
+            ("$34 in EUR", "US Dollar", "Euro"),
             ("5 ft to cm", "Feet", "Centimeters"),
             ("5 inch in cm", "Inches", "Centimeters"),
             ("1/2 cup to ml", "Cups", "Milliliters"),
+            ("5 CUP to eur", "Cuban Peso", "Euro"),
             ("(2+3) * 2 km to mi", "Kilometers", "Miles"),
             ("100 Mb to MB", "Megabits", "Megabytes"),
             ("0xff to binary", "Hexadecimal", "Binary"),

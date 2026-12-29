@@ -48,8 +48,8 @@ Usable day to day:
 - **Calculator and conversions**, offline: arithmetic, units (`5 ft to cm`),
   bases (`0xff to binary`), percentages, data sizes and temperatures (`25c`
   gives °F and K), with `fend-core`. Currencies (`100 usd in eur`) convert
-  with the rates a script keeps in `~/.cache/rn/rates` (see Scripts).
-  A conversion names both sides: `Feet` to `Centimeters`. In
+  with the rates a script keeps in `~/.cache/rn/rates` (see Scripts), rounded
+  to cents. A conversion names both sides: `Euro` to `US Dollar`. In
   root only what looks like a calculation becomes a result; `=` evaluates
   anything.
   Color inputs such as `#ff5733`, `#f00`, `rgb(255, 87, 51)` and
