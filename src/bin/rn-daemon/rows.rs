@@ -280,29 +280,6 @@ impl RowList {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.set_activate_on_single_click(true);
         list.set_valign(gtk::Align::Start);
-        let sections: Rc<RefCell<Vec<(usize, String)>>> = Rc::default();
-        if !menu {
-            let sections = sections.clone();
-            list.set_header_func(move |row, _| {
-                let sections = sections.borrow();
-                let index = row.index().max(0) as usize;
-                let Some((_, text)) = sections.iter().find(|(start, _)| *start == index) else {
-                    row.set_header(gtk::Widget::NONE);
-                    return;
-                };
-                if let Some(label) = row.header().and_downcast::<gtk::Label>() {
-                    set_text(&label, text);
-                    return;
-                }
-                let label = gtk::Label::new(Some(text));
-                label.set_xalign(0.0);
-                label.add_css_class("section");
-                if index > 0 {
-                    label.add_css_class("later");
-                }
-                row.set_header(Some(&label));
-            });
-        }
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -319,7 +296,7 @@ impl RowList {
             selected: Cell::new(None),
             headings: Cell::default(),
             counts: Cell::default(),
-            sections,
+            sections: Rc::default(),
             favicons: RefCell::default(),
             on_select: RefCell::default(),
         });
@@ -406,16 +383,28 @@ impl RowList {
 
     /// Shows the headings again, after `set_counts`.
     pub fn update_headings(&self) {
-        if self.regroup(&self.rows.borrow()) {
-            self.list.invalidate_headers();
-        }
+        self.regroup(&self.rows.borrow());
     }
 
-    /// Takes the headings for `rows`; whether they changed.
-    fn regroup(&self, rows: &[Row]) -> bool {
+    /// Shows the headings for `rows`. A list without any has no header
+    /// function: GTK calls it for each row that comes or goes.
+    fn regroup(&self, rows: &[Row]) {
         let (unlisted, files) = self.counts.get();
         let sections = self.headings.get().sections(rows, unlisted, files);
-        self.sections.replace(sections.clone()) != sections
+        if *self.sections.borrow() == sections {
+            return;
+        }
+        let (had, has) = (!self.sections.borrow().is_empty(), !sections.is_empty());
+        self.sections.replace(sections);
+        match (had, has) {
+            (true, true) => self.list.invalidate_headers(),
+            (_, false) => self.list.unset_header_func(),
+            (false, true) => {
+                let sections = self.sections.clone();
+                self.list
+                    .set_header_func(move |row, _| set_heading(row, &sections.borrow()));
+            }
+        }
     }
 
     /// The headings shown.
@@ -607,14 +596,11 @@ impl RowList {
         }
         .min(rows.len());
         // Before the rows: showing one asks for its heading.
-        let regrouped = self.regroup(&rows);
+        self.regroup(&rows);
         self.fill(&rows, 0, end);
         let filled_before = self.filled.replace(end);
         for slot in self.slots.borrow().iter().take(filled_before).skip(end) {
             slot.row.set_visible(false);
-        }
-        if regrouped {
-            self.list.invalidate_headers();
         }
         let count = rows.len();
         *self.rows.borrow_mut() = rows;
@@ -1025,6 +1011,30 @@ fn operators_markup(text: &str) -> String {
         }
     }
     markup
+}
+
+/// Gives `row` its heading of `sections`, or none.
+fn set_heading(row: &gtk::ListBoxRow, sections: &[(usize, String)]) {
+    let index = row.index().max(0) as usize;
+    let header = row.header();
+    let Some((_, text)) = sections.iter().find(|(start, _)| *start == index) else {
+        // Setting none over none still lays the row out again.
+        if header.is_some() {
+            row.set_header(gtk::Widget::NONE);
+        }
+        return;
+    };
+    if let Some(label) = header.and_downcast::<gtk::Label>() {
+        set_text(&label, text);
+        return;
+    }
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.0);
+    label.add_css_class("section");
+    if index > 0 {
+        label.add_css_class("later");
+    }
+    row.set_header(Some(&label));
 }
 
 fn set_text(label: &gtk::Label, text: &str) {
