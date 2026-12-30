@@ -28,7 +28,7 @@ impl Launcher {
             return None;
         }
         let format = self.footer.date_format();
-        if !calendar::is_time(&text) {
+        if self.editing.get().is_none() && !calendar::is_time(&text) {
             match calendar::evaluate(&text, now, &format) {
                 Some(ResultView::Rows(answers)) => return Some(Typed::Answers(answers)),
                 Some(ResultView::Date(day)) => return Some(Typed::Day(day)),
@@ -55,11 +55,24 @@ impl Launcher {
         }
     }
 
+    /// The day to show for `draft`: a repeat stays on the one it is edited on.
+    fn draft_day(&self, draft: &Draft) -> NaiveDate {
+        let day = self.calendar_day.get();
+        let stays = |repeat: rn::planner::Repeat| repeat.falls_on(draft.day, day);
+        if self.editing.get().is_some() && draft.repeat.is_some_and(stays) {
+            day
+        } else {
+            draft.day
+        }
+    }
+
     /// Follows the field: shows its day, or its answers in place of the month.
     pub(super) fn update_calendar(&self) {
         let typed = self.typed();
         if typed.is_some() {
             self.in_day.set(false);
+        } else {
+            self.editing.set(None);
         }
         let day = match typed {
             Some(Typed::Answers(answers)) => {
@@ -71,7 +84,7 @@ impl Launcher {
             }
             None => self.calendar_day.get(),
             Some(Typed::Day(day)) => day,
-            Some(Typed::Item(ref draft)) => draft.day,
+            Some(Typed::Item(ref draft)) => self.draft_day(draft),
             Some(Typed::InvalidTime | Typed::Unknown) => self.calendar().date(),
         };
         self.show_day(day);
@@ -119,7 +132,8 @@ impl Launcher {
                 row.icon = Icon::Name(item_icon(false, draft.time.is_some()).into());
                 if draft.is_complete() {
                     (row.title, row.subtitle) = (draft.title.clone(), describe(draft));
-                    row.accessory = "Add".into();
+                    let editing = self.editing.get().is_some();
+                    row.accessory = if editing { "Save" } else { "Add" }.into();
                 } else {
                     (row.title, row.subtitle) = (when(draft), "Type what it is".into());
                 }
@@ -143,19 +157,41 @@ impl Launcher {
         }
     }
 
+    /// Adds `draft`, or saves it as the item being edited.
     fn save_item(&self, draft: Draft) {
         let Some(reminders) = self.reminders.get() else {
             return;
         };
-        let (day, added) = (draft.day, describe(&draft));
-        let saved = reminders.change(|planner| planner.add(draft, clipboard::now()));
+        let (editing, now) = (self.editing.get(), clipboard::now());
+        let (day, added) = (self.draft_day(&draft), describe(&draft));
+        let saved = reminders.change(|planner| match editing {
+            Some((id, _)) => planner.edit(id, draft, now),
+            None => drop(planner.add(draft, now)),
+        });
         if let Err(error) = saved {
             self.footer.set_status(&format!("Not saved: {error}"));
+        } else if let Some((id, _)) = editing {
+            self.enter_day(day, Some(id));
         } else {
             self.set_query("");
             self.calendar_day.set(day);
             self.update_calendar();
             self.footer.set_status(&format!("Added: {added}"));
+            self.show_hints();
+        }
+    }
+
+    /// Puts item `id` in the field, to change it there.
+    pub(super) fn edit_item(&self, id: i64) {
+        let line = |planner: &rn::planner::Planner| planner.get(id).map(|i| i.draft().line());
+        let found = self.reminders.get().map(|reminders| reminders.read(line));
+        if let Some(Ok(Some(line))) = found {
+            let day = self.calendar().date();
+            self.editing.set(Some((id, day)));
+            self.calendar_day.set(day);
+            self.set_query(&line);
+            self.entry.set_position(-1);
+            self.update_calendar();
             self.show_hints();
         }
     }
@@ -179,10 +215,12 @@ impl Launcher {
     pub(super) fn show_day(&self, day: NaiveDate) {
         let calendar = self.calendar();
         let first = calendar::grid(day)[0];
-        let typed = self.typed();
+        let (typed, editing) = (self.typed(), self.editing.get().map(|(id, _)| id));
         let planned = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
-                let rows: Vec<Row> = planner.on(day).iter().map(|i| item_row(i, day)).collect();
+                let items = planner.on(day).into_iter();
+                let items = items.filter(|item| Some(item.id) != editing);
+                let rows: Vec<Row> = items.map(|item| item_row(item, day)).collect();
                 (rows, planner.marks(first))
             })
         });
@@ -222,6 +260,7 @@ impl Launcher {
     /// Moves into the list of `day`'s items, to item `id` or the first.
     pub(super) fn enter_day(&self, day: NaiveDate, id: Option<i64>) {
         self.set_query("");
+        self.editing.set(None);
         self.calendar_day.set(day);
         self.in_day.set(true);
         self.show_day(day);
@@ -325,12 +364,25 @@ impl Launcher {
     pub(super) fn calendar_hints(&self) -> Vec<Hint> {
         let mut hints = Vec::new();
         match self.typed() {
-            _ if self.in_day.get() => hints.push(hint("Month", &["⌫"])),
+            _ if self.in_day.get() => {
+                if self.rows.len() > 0 {
+                    hints.push(hint("Edit", &["↵"]));
+                }
+                hints.push(hint("Month", &["⌫"]));
+                return hints;
+            }
             Some(Typed::Item(draft)) => {
+                let editing = self.editing.get().is_some();
                 if draft.is_complete() {
-                    let timed = draft.time.is_some();
-                    let label = if timed { "Add reminder" } else { "Add note" };
+                    let label = match draft.time {
+                        _ if editing => "Save",
+                        Some(_) => "Add reminder",
+                        None => "Add note",
+                    };
                     hints.push(hint(label, &["↵"]));
+                }
+                if editing {
+                    hints.push(hint("Cancel", &["Esc"]));
                 }
                 return hints;
             }

@@ -418,6 +418,62 @@ fn the_calendar_keys_move_what_is_typed() {
 }
 
 #[test]
+fn an_item_is_edited_in_the_field() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    add_text(&mut prepared, "every weekday from 2030-01-01 9:30 standup");
+    let ana = add_text(&mut prepared, "2030-01-07 14:00 call to CET");
+    prepared.set_details(ana, "About the invoice");
+    drop(prepared);
+    let press = |key: &str| {
+        session.rn(&["press", key]);
+        shown(&session)
+    };
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    press("Return");
+    // The other items stay in sight, and the title is not a conversion.
+    let standup = "standup|every weekday|09:30";
+    press("Down");
+    let edited = "call to CET|Mon 7 Jan 2030 14:00|*Save";
+    assert_eq!(press("Return"), ["2030-01-07", edited, standup]);
+    session.rn(&["type", "2030-01-08 15:00 call Ana"]);
+    let edited = "call Ana|Tue 8 Jan 2030 15:00|*Save";
+    assert_eq!(shown(&session), ["2030-01-08", edited, standup]);
+    // Cancelled, then saved.
+    let before = "call to CET|About the invoice|*14:00";
+    assert_eq!(press("Escape"), ["2030-01-07", standup, before]);
+    press("Return");
+    session.rn(&["type", "2030-01-08 15:00 call Ana"]);
+    let after = "call Ana|About the invoice|*15:00";
+    assert_eq!(press("Return"), ["2030-01-08", standup, after]);
+
+    // A repeat is edited on the day it was opened on.
+    press("Up");
+    let edited = "standup|Tue 1 Jan 2030 09:30, every weekday|*Save";
+    assert_eq!(press("Return")[..2], ["2030-01-08", edited]);
+    session.rn(&["type", "every weekday from 2030-01-01 9:45 standup"]);
+    let saved = "standup|every weekday|*09:45";
+    assert_eq!(press("Return")[..2], ["2030-01-08", saved]);
+    // An emptied field ends it without a change.
+    press("Return");
+    session.rn(&["type", ""]);
+    session.rn(&["type", "9:30 new"]);
+    assert!(shown(&session)[1].ends_with("|*Add"));
+
+    quit(&session);
+    let items = planner(&session);
+    let lines: Vec<String> = items.items().iter().map(|i| i.draft().line()).collect();
+    let expected = [
+        "every weekday from 2030-01-01 09:45 standup",
+        "2030-01-08 15:00 call Ana",
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
 fn adding_works_in_a_narrow_window_and_is_refused_without_a_store() {
     let Some(mut session) = Session::try_start() else {
         return;

@@ -120,8 +120,8 @@ pub enum Action {
     Quick(usize),
     /// A quick action whose app or script is missing.
     Unavailable,
-    /// What is typed in the calendar: Return adds it, or opens the day it
-    /// names.
+    /// What is typed in the calendar: Return adds or saves it, or opens the
+    /// day it names.
     Typed,
     /// An item of the planner; a `done` one is dimmed.
     Item {

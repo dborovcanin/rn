@@ -189,6 +189,9 @@ pub struct Launcher {
     calendar_day: Cell<chrono::NaiveDate>,
     /// The keys are for the list of that day's items, not for the month.
     in_day: Cell<bool>,
+    /// The planner's item being edited in the field, and the day it was
+    /// opened on.
+    editing: Cell<Option<(i64, chrono::NaiveDate)>>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -498,6 +501,7 @@ impl Launcher {
             calendar: OnceCell::new(),
             calendar_day: Cell::new(calendar::today()),
             in_day: Cell::new(false),
+            editing: Cell::new(None),
             output,
             footer,
             dialog: {
@@ -3026,6 +3030,7 @@ impl Launcher {
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         self.rows.set_empty_text("");
         self.in_day.set(false);
+        self.editing.set(None);
         if kind == Kind::Calendar {
             self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
@@ -4376,6 +4381,10 @@ impl Launcher {
             }
         } else if key == gdk::Key::Escape && self.recalling.replace(false) {
             self.refresh();
+        } else if key == gdk::Key::Escape
+            && let Some((id, day)) = self.editing.get()
+        {
+            self.enter_day(day, Some(id));
         } else if ctrl
             && !shift
             && matches!(key, gdk::Key::r | gdk::Key::R)
@@ -4687,8 +4696,9 @@ impl Launcher {
             }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
+            Action::Item { id, .. } => self.edit_item(id),
             Action::Typed => self.calendar_return(),
-            Action::Unavailable | Action::Item { .. } | Action::Nothing => {}
+            Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
     }
