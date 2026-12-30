@@ -54,8 +54,11 @@ Usable day to day:
   anything.
   Color inputs such as `#ff5733`, `#f00`, `rgb(255, 87, 51)` and
   `hsl(11, 100%, 60%)` show a swatch and three copyable formats.
-- **Shell commands** from root with `! command`, in your login shell. Return runs the command and displays
-  its output. Ctrl+Return runs silently and Shift+Return opens a terminal.
+- **Shell commands** from root with `! command`, in your login shell or the
+  one you set, with its aliases and functions. Return runs the command and
+  displays its output, Ctrl+Return runs silently and Shift+Return opens a
+  terminal. Your shell's history completes what you type, and Ctrl+R
+  searches it.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
   name or coordinates: the first, home, by the clock and as a Weather row
   in root, ranked with the apps by match and use. Open
