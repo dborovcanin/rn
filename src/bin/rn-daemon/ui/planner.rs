@@ -183,9 +183,7 @@ impl Launcher {
 
     /// Puts item `id` in the field, to change it there.
     pub(super) fn edit_item(&self, id: i64) {
-        let line = |planner: &rn::planner::Planner| planner.get(id).map(|i| i.draft().line());
-        let found = self.reminders.get().map(|reminders| reminders.read(line));
-        if let Some(Ok(Some(line))) = found {
+        if let Some(line) = self.with_item(id, |item| item.draft().line()) {
             let day = self.calendar().date();
             self.editing.set(Some((id, day)));
             self.calendar_day.set(day);
@@ -193,6 +191,96 @@ impl Launcher {
             self.entry.set_position(-1);
             self.update_calendar();
             self.show_hints();
+        }
+    }
+
+    /// A click on item `id` in row `i`: its actions.
+    pub(super) fn open_item(&self, i: usize, id: i64, day: NaiveDate) {
+        // What is typed stays.
+        if self.typed().is_none() {
+            self.enter_day(day, Some(id));
+        } else {
+            self.rows.select(Some(i));
+        }
+        self.open_actions();
+    }
+
+    pub(super) fn item_choices(&self, id: i64, day: NaiveDate, done: bool) -> Vec<Row> {
+        let now = clipboard::now();
+        let found = self.with_item(id, |i| (i.repeat.is_some(), i.can_snooze(day, now)));
+        let Some((repeats, due)) = found else {
+            return Vec::new();
+        };
+        let change = |title: &str, icon: &str, keys: &str, change| {
+            let action = Action::ChangeItem { id, day, change };
+            choice(title, named_icon(icon), keys, action)
+        };
+        let edit = Action::Item { id, day, done };
+        let mut rows = vec![choice(
+            "Edit",
+            named_icon("document-edit-symbolic"),
+            "↵",
+            edit,
+        )];
+        rows.push(if done {
+            let icon = "edit-undo-symbolic";
+            change("Not done", icon, "Space", ItemChange::Done(false))
+        } else {
+            let icon = "object-select-symbolic";
+            change("Done", icon, "Space", ItemChange::Done(true))
+        });
+        if due {
+            for (title, minutes) in [("Snooze 10 minutes", 10), ("Snooze 1 hour", 60)] {
+                let snooze = ItemChange::Snooze(minutes);
+                rows.push(change(title, "alarm-symbolic", "", snooze));
+            }
+        }
+        const TRASH: &str = "user-trash-symbolic";
+        if repeats {
+            rows.push(change("Delete this day", TRASH, "Del", ItemChange::Skip));
+            let all = ItemChange::Delete;
+            rows.push(change("Delete every repeat", TRASH, "Ctrl+Del", all));
+        } else {
+            rows.push(change("Delete", TRASH, "Del", ItemChange::Delete));
+        }
+        rows
+    }
+
+    fn with_item<T>(&self, id: i64, read: impl FnOnce(&Item) -> T) -> Option<T> {
+        let reminders = self.reminders.get()?;
+        reminders.read(|p| p.get(id).map(read)).ok().flatten()
+    }
+
+    /// Asks before item `id` goes: on `day` only, for `Skip` and a repeat.
+    pub(super) fn ask_item(&self, id: i64, day: NaiveDate, change: ItemChange) {
+        let Some((title, repeat)) = self.with_item(id, |i| (i.title.clone(), i.repeat)) else {
+            return;
+        };
+        let (change, text) = match repeat {
+            Some(_) if change == ItemChange::Skip => (
+                change,
+                format!("{title}, only on {}", day.format("%a %-d %b")),
+            ),
+            Some(repeat) => (ItemChange::Delete, format!("{title}, {repeat}")),
+            None => (ItemChange::Delete, title),
+        };
+        self.asked_item.set(Some((id, day, change)));
+        self.dialog
+            .ask("Delete", &text, &named_icon("user-trash-symbolic"));
+    }
+
+    pub(super) fn change_item(&self, id: i64, day: NaiveDate, change: ItemChange) {
+        let Some(reminders) = self.reminders.get() else {
+            return;
+        };
+        let changed = reminders.change(|planner| match change {
+            ItemChange::Done(done) => planner.set_done(id, day, done),
+            ItemChange::Snooze(minutes) => planner.snooze(id, clipboard::now() + 60 * minutes),
+            ItemChange::Skip => planner.skip(id, day),
+            ItemChange::Delete => planner.delete(id),
+        });
+        if let Err(error) = changed {
+            self.footer.set_status(&format!("Not saved: {error}"));
         }
     }
 
@@ -242,8 +330,12 @@ impl Launcher {
         if let Some(typed) = &typed {
             rows.insert(0, self.typed_row(typed));
         }
+        let last = rows.len().checked_sub(1);
+        let selected = self.rows.selected().zip(last).map(|(i, last)| i.min(last));
         self.rows.set(rows, in_day);
-        if !in_day && typed.is_none() {
+        if in_day {
+            self.rows.select(selected.or(last.and(Some(0))));
+        } else if typed.is_none() {
             self.rows.select(None);
         }
     }
@@ -331,6 +423,9 @@ impl Launcher {
             if up || down {
                 self.in_day.set(false);
             }
+            if self.item_key(key, ctrl) {
+                return true;
+            }
         }
         let month_step = if shift { 12 } else { 1 };
         let empty = self.entry.text().is_empty();
@@ -361,14 +456,37 @@ impl Launcher {
         true
     }
 
+    /// The keys for the item selected in the list, but for Return.
+    fn item_key(&self, key: gdk::Key, ctrl: bool) -> bool {
+        let Some(Action::Item { id, day, done }) = self.current_action() else {
+            return false;
+        };
+        match key {
+            gdk::Key::space => self.change_item(id, day, ItemChange::Done(!done)),
+            gdk::Key::Delete | gdk::Key::KP_Delete => {
+                let all = ctrl.then_some(ItemChange::Delete);
+                self.ask_item(id, day, all.unwrap_or(ItemChange::Skip));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     pub(super) fn calendar_hints(&self) -> Vec<Hint> {
         let mut hints = Vec::new();
         match self.typed() {
             _ if self.in_day.get() => {
+                // More would widen a narrow window; the actions have the rest.
+                let room = self.list_beside_month();
                 if self.rows.len() > 0 {
                     hints.push(hint("Edit", &["↵"]));
+                    if room {
+                        hints.push(hint("Done", &["Space"]));
+                    }
                 }
-                hints.push(hint("Month", &["⌫"]));
+                if room || self.rows.len() == 0 {
+                    hints.push(hint("Month", &["⌫"]));
+                }
                 return hints;
             }
             Some(Typed::Item(draft)) => {
@@ -429,8 +547,12 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
 fn item_row(item: &Item, day: NaiveDate) -> Row {
     let done = item.is_done(day);
     let repeat = item.repeat.map(|repeat| repeat.to_string());
+    let snoozed = item
+        .snoozed(day, clipboard::now())
+        .map(|until| until.format("snoozed until %H:%M").to_string());
     let details = item.details.lines().map(str::trim).find(|l| !l.is_empty());
-    let about: Vec<&str> = repeat.as_deref().into_iter().chain(details).collect();
+    let about = [snoozed.as_deref(), repeat.as_deref(), details];
+    let about: Vec<&str> = about.into_iter().flatten().collect();
     Row {
         title: item.title.clone(),
         subtitle: about.join(" · "),
@@ -439,7 +561,11 @@ fn item_row(item: &Item, day: NaiveDate) -> Row {
             .time
             .map(|time| time.format("%H:%M").to_string())
             .unwrap_or_default(),
-        action: Action::Item { id: item.id, done },
+        action: Action::Item {
+            id: item.id,
+            day,
+            done,
+        },
         card: None,
     }
 }

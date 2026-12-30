@@ -42,6 +42,20 @@ impl Item {
         moment(day.and_time(self.time?), zone)
     }
 
+    /// Whether it was due on `day` and can still be put off: of a repeat
+    /// only the last one can.
+    pub fn can_snooze(&self, day: NaiveDate, now: i64) -> bool {
+        let last = self.repeat.is_none() || self.shown_day() == day;
+        last && !self.is_done(day) && self.at(day).is_some_and(|at| at <= now)
+    }
+
+    /// Until when it is put off, if it is on `day`.
+    pub fn snoozed(&self, day: NaiveDate, now: i64) -> Option<DateTime<Local>> {
+        let until = self.snoozed_until.filter(|until| *until > now)?;
+        let until = DateTime::from_timestamp(until, 0)?.with_timezone(&Local);
+        self.can_snooze(day, now).then_some(until)
+    }
+
     /// When it is due next, after `now`.
     fn next_due(&self, now: i64) -> Option<i64> {
         let snoozed = self.snoozed_until.filter(|at| *at > now);
@@ -208,6 +222,10 @@ mod tests {
         planner.shown(planner.due(at)[0]);
         planner.snooze(1, at + 600);
         assert_eq!(planner.next_due(at + 5), Some(at + 600));
+        let item = planner.get(1).unwrap();
+        let until = |now| item.snoozed(item.day, now).map(|until| until.timestamp());
+        assert_eq!((until(at + 5), until(at + 600)), (Some(at + 600), None));
+        assert!(item.can_snooze(item.day, at) && !item.can_snooze(item.day, at - 1));
         assert_eq!(planner.due(at + 599), []);
         let due = planner.due(at + 600)[0];
         assert_eq!((due.day, due.at), (day("2026-12-30"), at + 600));
@@ -237,6 +255,9 @@ mod tests {
         planner.snooze(1, last[0].at + 600);
         let snoozed = planner.due(last[0].at + 700)[0];
         assert_eq!((snoozed.day, snoozed.at), (last[0].day, last[0].at + 600));
+        let item = planner.get(1).unwrap();
+        let can = |text| item.can_snooze(day(text), last[0].at + 700);
+        assert!(can("2027-01-05") && !can("2027-01-04") && !can("2027-01-06"));
         // And with the next one there is nothing left of it.
         let next = planner.due(at("2027-01-06"))[0];
         assert_eq!(next.day, day("2027-01-06"));

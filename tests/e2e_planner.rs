@@ -512,3 +512,93 @@ fn adding_works_in_a_narrow_window_and_is_refused_without_a_store() {
     // Still typed.
     assert!(session.rn(&["footer"]).0.contains("Add note"));
 }
+
+#[test]
+fn items_are_ticked_off_and_deleted_in_the_list() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    add_text(&mut prepared, "every weekday from 2030-01-01 9:30 standup");
+    add_text(&mut prepared, "2030-01-07 14:00 call Ana");
+    add_text(&mut prepared, "2030-01-07 buy milk");
+    drop(prepared);
+    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let press = |key: &str| {
+        session.rn(&["press", key]);
+        rows()
+    };
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    press("Return");
+    // Alt+Return lists what can be done, with the keys for it.
+    let actions = [
+        "Edit||↵",
+        "Done||Space",
+        "Delete this day||Del",
+        "Delete every repeat||Ctrl+Del",
+    ];
+    assert_eq!(press("alt+Return"), actions);
+    assert_eq!(press("space")[1], "standup|every weekday|*09:30");
+    assert_eq!(press("alt+Return")[1], "Not done||Space");
+    press("Escape");
+
+    // Deleting asks, and Return alone does not do it.
+    press("Down");
+    let asked = press("Delete");
+    assert_eq!(asked, ["Are you sure?|call Ana|", "Cancel||*", "Delete||"]);
+    assert_eq!(press("Return")[2], "call Ana||*14:00");
+    press("Delete");
+    press("Right");
+    let left = press("Return");
+    assert_eq!(left[1..], ["standup|every weekday|09:30", "buy milk||*"]);
+    press("space");
+
+    // Of a repeat one day goes, or with Ctrl every one.
+    press("Up");
+    let asked = press("Delete");
+    assert_eq!(asked[0], "Are you sure?|standup, only on Mon 7 Jan|");
+    press("Right");
+    assert_eq!(press("Return")[1..], ["buy milk||*"]);
+    assert_eq!(press("Right")[1..], ["standup|every weekday|*09:30"]);
+    let asked = press("ctrl+Delete");
+    assert_eq!(asked[0], "Are you sure?|standup, every weekday|");
+    press("Right");
+    assert_eq!(press("Return").len(), 1);
+    // The list, now empty, still has the keys.
+    assert_eq!(press("Left")[1..], ["buy milk||*"]);
+
+    quit(&session);
+    let left = planner(&session);
+    let [milk] = left.items() else {
+        panic!("{:?}", left.items());
+    };
+    assert!(milk.title == "buy milk" && milk.is_done(milk.day));
+}
+
+#[test]
+fn a_reminder_is_snoozed_from_its_actions() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    // Shown when it was due.
+    let (id, at) = add(&mut prepared, "call", -120);
+    prepared.shown(prepared.due(rn::clipboard::now())[0]);
+    drop(prepared);
+    let day = at.date().to_string();
+    session.rn(&["open", "calendar", &day]);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "alt+Return"]);
+    let actions = session.wait_titles("the actions", |rows| rows.len() == 5);
+    assert_eq!(actions[2..4], ["Snooze 10 minutes", "Snooze 1 hour"]);
+    for key in ["Down", "Down", "Down", "Return"] {
+        session.rn(&["press", key]);
+    }
+    let rows = wait_rows(&session, |rows| rows.len() == 2);
+    assert!(rows[1].starts_with("call|snoozed until "), "{rows:?}");
+    quit(&session);
+    let planner = planner(&session);
+    let left = planner.get(id).unwrap().snoozed_until.unwrap() - rn::clipboard::now();
+    assert!((3580..=3600).contains(&left), "{left}");
+}

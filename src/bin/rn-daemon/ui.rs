@@ -18,7 +18,7 @@ use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
 use crate::reminders::Reminders;
-use crate::rows::{Action, Card, Headings, Icon, PINNED_STAR, Row, RowList};
+use crate::rows::{Action, Card, Headings, Icon, ItemChange, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -192,6 +192,8 @@ pub struct Launcher {
     /// The planner's item being edited in the field, and the day it was
     /// opened on.
     editing: Cell<Option<(i64, chrono::NaiveDate)>>,
+    /// The item the dialog asks about, its day, and the change.
+    asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -502,6 +504,7 @@ impl Launcher {
             calendar_day: Cell::new(calendar::today()),
             in_day: Cell::new(false),
             editing: Cell::new(None),
+            asked_item: Cell::new(None),
             output,
             footer,
             dialog: {
@@ -651,8 +654,8 @@ impl Launcher {
         self.rows.connect_activate(move |i| {
             if this.actions.is_open() {
                 this.leave_actions();
-            } else if let Some(Action::Item { id, .. }) = this.rows.action(i) {
-                this.enter_day(this.calendar().date(), Some(id));
+            } else if let Some(Action::Item { id, day, .. }) = this.rows.action(i) {
+                this.open_item(i, id, day);
             } else {
                 this.activate(i, false);
             }
@@ -1147,6 +1150,14 @@ impl Launcher {
     /// Closes the warning: its action runs, or the menu is back.
     fn answer_warning(self: &Rc<Self>, run: bool) {
         self.dialog.close();
+        if let Some((id, day, change)) = self.asked_item.take() {
+            if run {
+                self.change_item(id, day, change);
+            } else {
+                self.planner_changed();
+            }
+            return;
+        }
         let asked = self
             .quick
             .borrow_mut()
@@ -2991,6 +3002,7 @@ impl Launcher {
         self.recalling.set(false);
         self.script_rows.take();
         self.dialog.close();
+        self.asked_item.set(None);
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
             self.output.root.set_visible(false);
@@ -4136,6 +4148,7 @@ impl Launcher {
         if self.refresh_waiting.get() {
             self.refresh_inner(true);
         }
+        self.planner_changed();
         self.show_hints();
     }
 
@@ -4277,6 +4290,9 @@ impl Launcher {
                 add(title, "view-pin-symbolic", "Ctrl+P", pin);
                 let delete = Action::EditClip(*id, ClipEdit::Delete);
                 add("Delete", "user-trash-symbolic", "Del", delete);
+            }
+            Some(Action::Item { id, day, done }) => {
+                return self.item_choices(*id, *day, *done);
             }
             _ => {}
         }
@@ -4697,6 +4713,10 @@ impl Launcher {
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
             Action::Item { id, .. } => self.edit_item(id),
+            Action::ChangeItem { id, day, change } => match change {
+                ItemChange::Skip | ItemChange::Delete => self.ask_item(id, day, change),
+                _ => self.change_item(id, day, change),
+            },
             Action::Typed => self.calendar_return(),
             Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),

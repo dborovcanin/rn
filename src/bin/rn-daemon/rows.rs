@@ -123,13 +123,30 @@ pub enum Action {
     /// What is typed in the calendar: Return adds or saves it, or opens the
     /// day it names.
     Typed,
-    /// An item of the planner; a `done` one is dimmed.
+    /// An item of the planner on this day; a `done` one is dimmed.
     Item {
         id: i64,
+        day: chrono::NaiveDate,
         done: bool,
+    },
+    ChangeItem {
+        id: i64,
+        day: chrono::NaiveDate,
+        change: ItemChange,
     },
     /// Shown only, as a calculator error.
     Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ItemChange {
+    Done(bool),
+    /// Shows a reminder again in this many minutes.
+    Snooze(i64),
+    /// Leaves its day out of a repeat; asks first.
+    Skip,
+    /// Asks first.
+    Delete,
 }
 
 impl Action {
@@ -656,7 +673,14 @@ impl RowList {
             } else {
                 slot.row.remove_css_class("countdown");
             }
-            if matches!(row.action, Action::EditClip(_, ClipEdit::Delete)) {
+            if matches!(
+                row.action,
+                Action::EditClip(_, ClipEdit::Delete)
+                    | Action::ChangeItem {
+                        change: ItemChange::Skip | ItemChange::Delete,
+                        ..
+                    }
+            ) {
                 slot.row.add_css_class("danger");
             } else {
                 slot.row.remove_css_class("danger");
