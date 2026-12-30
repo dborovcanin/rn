@@ -145,6 +145,23 @@ fn a_reminder_is_shown_once_and_at_its_time() {
     notified(&session, 1);
 }
 
+/// No program can be given an argument as long as these.
+#[test]
+fn a_reminder_with_a_long_title_and_details_is_shown() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_notify_send(&mut session);
+    let mut prepared = planner(&session);
+    let (id, _) = add(&mut prepared, &"čaj ".repeat(50_000), 1);
+    prepared.set_details(id, &"a < b & c ".repeat(20_000));
+    drop(prepared);
+    start_daemon(&session);
+    let shown = &notified(&session, 1)[0];
+    assert!(shown.contains("|čaj čaj ") && shown.contains("~a &lt; b &amp; c a "));
+    assert!(shown.ends_with("…|") && shown.len() < 10_000, "{shown}");
+}
+
 #[test]
 fn missed_reminders_come_together_and_open_the_calendar() {
     let Some(mut session) = Session::try_start() else {

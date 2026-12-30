@@ -8,6 +8,7 @@ use gtk4::{gio, glib};
 use rn::clipboard::now;
 use rn::markdown::source::plain;
 use rn::planner::{Due, Item, Planner};
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::ffi::OsStr;
@@ -20,8 +21,12 @@ const LATE: i64 = 90;
 /// What could not be shown is tried again after 2, 4, 8, 16 and 32 seconds,
 /// then every minute with the launcher's tick.
 const RETRIES: u32 = 5;
-/// Reminders listed in the one notification for several missed.
+/// Reminders listed in the one notification for several missed, and lines of
+/// the details of one.
 const LISTED: usize = 6;
+/// Characters of a title or a line that a notification has. A program takes
+/// no argument of more than 128 KB.
+const LONGEST: usize = 500;
 
 pub struct Reminders {
     /// Else why there is none.
@@ -258,14 +263,21 @@ fn missed(due: &Due, item: &Item) -> String {
     }
 }
 
+fn short(text: &str) -> Cow<'_, str> {
+    match text.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &text[..end]).into(),
+        None => text.into(),
+    }
+}
+
 fn one(item: &Item, when: &str) -> Notice {
     let mut body = when.to_string();
     for line in item.details.lines().take(LISTED) {
         body.push('\n');
-        body.push_str(&glib::markup_escape_text(&plain(line)));
+        body.push_str(&glib::markup_escape_text(&plain(&short(line))));
     }
     Notice {
-        summary: item.title.clone(),
+        summary: short(&item.title).into(),
         body,
         actions: ONE,
     }
@@ -277,7 +289,7 @@ fn several(late: &[(Due, &Item)]) -> Notice {
         .take(LISTED)
         .map(|(due, item)| {
             let time = item.time.unwrap_or_default().format("%H:%M");
-            let title = glib::markup_escape_text(&item.title);
+            let title = glib::markup_escape_text(&short(&item.title));
             format!("{} {time}  {title}", due.day.format("%a %-d %b"))
         })
         .collect();
