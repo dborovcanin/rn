@@ -3149,9 +3149,8 @@ impl Launcher {
         if self.kind() == Kind::Root
             && let Some((view, rest)) = self.prefixes.borrow().split(&text)
         {
-            // Not from inside the field's own signal.
             let (this, rest) = (self.clone(), rest.to_string());
-            glib::idle_add_local_once(move || {
+            before_next_key(move || {
                 this.record_view_use(view);
                 this.set_view(view);
                 this.set_query(&rest);
@@ -3168,7 +3167,7 @@ impl Launcher {
         };
         if let Some((i, rest)) = engine {
             let this = self.clone();
-            glib::idle_add_local_once(move || this.open_engine_view(i, &rest));
+            before_next_key(move || this.open_engine_view(i, &rest));
             return;
         }
         let script = match self.kind() {
@@ -3181,7 +3180,7 @@ impl Launcher {
         };
         if let Some((script, rest)) = script {
             let this = self.clone();
-            glib::idle_add_local_once(move || {
+            before_next_key(move || {
                 this.open_script_view(script, &rest, None);
                 this.entry.set_position(-1);
             });
@@ -5117,6 +5116,13 @@ fn delete_word_back(field: &gtk::Editable) {
         start -= 1;
     }
     field.delete_text(start as i32, end as i32);
+}
+
+/// Runs `switch` once the field's own signal is over, yet before another key:
+/// a Return typed right after a prefix is for the view it opens.
+fn before_next_key(switch: impl FnOnce() + 'static) {
+    glib::MainContext::default()
+        .spawn_local_with_priority(glib::Priority::HIGH, async move { switch() });
 }
 
 /// The daemon's own variables that what it starts must not inherit: the
