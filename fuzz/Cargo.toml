@@ -78,3 +78,10 @@ path = "fuzz_targets/planner.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
+test = false
+doc = false
+bench = false
