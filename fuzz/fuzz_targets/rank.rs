@@ -62,6 +62,7 @@ fuzz_target!(|data: &[u8]| {
             hit: Hit { path: it.0.clone(), is_dir: false, name_match: i % 2 == 0, closeness: 0, score: i as u32 },
             modified: Some(at(i)),
             created: None,
+            executable: None,
         })
         .collect();
     let ranked = files::rank(candidates, |_| signals, at(4), limit);
