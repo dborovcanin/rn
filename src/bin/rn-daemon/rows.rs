@@ -227,9 +227,13 @@ impl Headings {
             Self::All(name) => vec![(0, name.into())],
             Self::Agenda(first, overdue) => {
                 let to_come = first + overdue;
-                let mut sections = vec![(first, "Overdue".into()), (to_come, "To come".into())];
-                sections.retain(|(start, _)| *start < rows.len());
-                sections.dedup_by_key(|(start, _)| *start);
+                let mut sections = Vec::new();
+                if overdue > 0 {
+                    sections.push((first, "Overdue".into()));
+                }
+                if to_come < rows.len() {
+                    sections.push((to_come, "To come".into()));
+                }
                 sections
             }
             Self::Results => {
@@ -1145,6 +1149,18 @@ mod tests {
             card: None,
         };
         actions.iter().map(row).collect()
+    }
+
+    #[test]
+    fn only_what_is_overdue_is_under_that_heading() {
+        let rows = rows(&[Action::Typed, Action::Unavailable, Action::Unavailable]);
+        let sections = |first, overdue| Headings::Agenda(first, overdue).sections(&rows, 0, 0);
+        let (late, next) = (|i| (i, "Overdue".to_string()), |i| (i, "To come".into()));
+        assert_eq!(sections(0, 0), [next(0)]);
+        assert_eq!(sections(1, 0), [next(1)]);
+        assert_eq!(sections(1, 1), [late(1), next(2)]);
+        assert_eq!(sections(0, 3), [late(0)]);
+        assert_eq!(sections(3, 0), []);
     }
 
     #[test]
