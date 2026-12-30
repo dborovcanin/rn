@@ -79,8 +79,9 @@ Usable day to day:
   clock highlights the calculated time in the accent color. At 17:54, `in 5h` shows 22:54
   while the clock at the left of the footer still shows 17:54. Click a date to
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
-  month, Shift changes the year, and Enter copies the selected ISO date.
-  Click Today or press Ctrl+Home to return to today.
+  month, Shift changes the year, Ctrl+C copies the selected ISO date, and
+  Enter opens the day (see Planner). Click Today or press Ctrl+Home to return
+  to today.
   Date arithmetic such as `today + 30 days` or `2024-03-31 - 1 month` selects
   the resulting date. `week 42` selects Monday of that ISO week in the current
   ISO week-year. Other queries show results instead of the grid. Use Up and
@@ -122,6 +123,36 @@ Usable day to day:
   skipped times at daylight-saving transitions are rejected. Bare timestamps
   use 10 digits for seconds or 13 for milliseconds. For other lengths use
   `to date` or `ms to date`.
+- **Planner**: reminders and notes on the calendar's days, kept by rn. Beside
+  the month, `cal:` lists what is on the selected day, and days with items
+  have a dot. In a narrow window the list takes the month's place once you open
+  the day. Type what to add, with the day and the time first or last:
+
+  | After `cal:` | Adds |
+  | --- | --- |
+  | `buy milk` | a note on the selected day |
+  | `14:00 call Ana`, `call Ana at 2pm` | a reminder on the selected day; once that time of today has passed, tomorrow |
+  | `friday 9am send invoice`, `31 dec party` | the same on another day |
+  | `in 20m check the oven` | a reminder in 20 minutes |
+  | `every weekday 9:30 standup` | a reminder that repeats |
+  | `every month from 2027-01-31 rent` | a repeat with its first day; in shorter months it is on the last one |
+
+  A repeat is `every` with `day`, `weekday`, `week`, `month`, `year` or
+  weekdays (`every mon, wed and friday`); others, as `every 2 weeks`, are not
+  understood and stay in the title. What the calendar answers itself, such as
+  `9am Paris to London`, is no item.
+
+  Each item can have details, a longer text for an agenda or notes. `rem:`
+  lists what is overdue, for a week, and what is to come. Type there to
+  search, or a text with a time to add it. For a status bar there is
+  `rn query --json reminders`.
+
+  A reminder is a notification with buttons to open its day, snooze it or tick
+  it off, shown with `notify-send`. `rn-daemon` has to run for it: what was due
+  while it did not run, or while the computer slept, is shown when it is back.
+  Of a repeat that is only the last one. rn does not wake a sleeping computer.
+  How the buttons show is up to the notification service: dunst has them in its
+  context menu.
 - **Emoji**: `e:` lists every emoji in Unicode 18, by name, with its
   GitHub shortcode. A name, a shortcode (`joy`), a group (`animals`) or the
   emoji itself finds it; Return copies it. The ones you pick come first.
@@ -220,7 +251,7 @@ Used when present, each for one feature:
 |---|---|
 | `curl` | weather, translation |
 | `bash`, `fish` or `zsh` | `!` commands, in the one you use |
-| `notify-send` | a script's failure |
+| `notify-send` | reminders, a script's failure |
 | `foot`, or `[files] terminal` | Open terminal on a file or folder |
 | `codex`, `claude` | the AI chat, signed in with your own account |
 
@@ -243,7 +274,7 @@ for the current release without publishing; `make aur` also pushes it.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, emoji, ai
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, reminders, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
 rn quick power        # a menu of your own shortcuts, one key each (Quick actions below)
@@ -297,16 +328,17 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `width` and `height`. Pass `next_before` back as `before`, unread; it is
   `null` on the last page. `get` gives a file copy as paths, one a line.
 - **Search items:** `view`, `provider`, `title`, `subtitle`, `icon`,
-  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web`,
-  `clipboard`) and
+  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `reminder`, `note`,
+  `emoji`, `web`, `clipboard`) and
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
   only; nothing is ever fetched. Calendar returns the selected ISO date or the copyable values for a
-  conversion or day count. An empty query returns today's date. `root` gives
-  calculations, apps and files only: the window's rows for quick action
-  menus, scripts, Weather, Calendar and Emoji are not in it. Weather,
-  Calendar and Emoji are views to search by name; menus, scripts and Translate
-  are not.
+  conversion or day count. An empty query returns today's date. Reminders
+  come by time, overdue ones first, with the local day and time as `value`.
+  `root` gives calculations, apps and files only: the window's rows for quick
+  action menus, scripts, Weather, Calendar, Reminders and Emoji are not in it.
+  Weather, Calendar, Reminders and Emoji are views to search by name; menus,
+  scripts and Translate are not.
 - **Errors:** `{"result":"error","message":"…"}`, so a client always gets
   a line to show.
 
@@ -328,7 +360,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Emoji and Translate whose name matches, in one ranking, a name with a word that starts with the query first; the same matched by a word of their description or keywords; files (from 2 characters) |
+| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Reminders, Emoji and Translate whose name matches, in one ranking, a name with a word that starts with the query first; the same matched by a word of their description or keywords; files (from 2 characters) |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |
@@ -338,7 +370,8 @@ bindsym $mod+c exec rn toggle clipboard
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
 | `l:` | Translate | the text typed in each of `[translate] languages`; `l: thanks to French` for another |
 | `e:` | Emoji | every emoji, by name, shortcode or group; the ones you pick first |
-| `cal:` | Calendar | a month grid, date arithmetic, timezones and Unix timestamps |
+| `cal:` | Calendar | a month grid with each day's reminders and notes, date arithmetic, timezones and Unix timestamps |
+| `rem:` | Reminders | reminders and notes overdue and to come |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
@@ -376,6 +409,10 @@ conflicts.
 | Tab | ask AI about the root query, except for `!` commands |
 | Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
 | Return | in the chat: send; with the input empty, stop the reply |
+| Return, Backspace | in the calendar: open the selected day's list, or edit the item selected there; go back to the month |
+| Left, Right | in the calendar: the previous or next day, also in a day's list |
+| Space, Delete, Tab | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one); edit its details |
+| Escape, Ctrl+Return | in an item's details: save them and go back; hiding rn saves them too |
 | Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 
 ### Shell commands
@@ -422,6 +459,7 @@ also work without the panel. Escape closes it.
 | Calculation with an alternate copy format | Copy result, copy with expression |
 | Clipboard entry | Copy, pin or unpin, delete, pause or resume recording |
 | `!` command | Run, run silently, run in a terminal |
+| Reminder or note | Edit (in `rem:`, open its day), edit details, tick off, snooze a reminder that is due, delete |
 
 **Search text** requires the [live script named `text`](#scripts) with a
 directory argument. For temperatures, **Copy with expression** copies the
@@ -672,7 +710,7 @@ icon_theme = "Papirus-Dark"
 |---|---|
 | `~/.cache/rn/files.idx` | the file index |
 | `~/.cache/rn/weather*.json`, `rates` | the forecasts, the currency rates |
-| `~/.local/share/rn/` | the clipboard history and the use counts behind the ranking |
+| `~/.local/share/rn/` | the clipboard history, the planner (`planner.db`) and the use counts behind the ranking |
 | `~/.local/state/rn/` | the values last typed into script fields |
 
 Each follows its XDG variable when set.
@@ -710,6 +748,8 @@ set:
 | A key typed into a calculation, worst | 0.3 ms | 1 ms |
 | A runaway calculation (`2^100000000`) given up | 100 ms | 150 ms |
 | Recording a copy | 0.6 ms | 2 ms |
+| A key typed for the planner, worst | 3.5 µs | 20 µs |
+| A key searching 1,000 planner items | 0.3 ms | 1 ms |
 | Cold start to shown | 70 ms | 300 ms |
 | Memory with apps shown | 58 MB | 120 MB |
 | Memory growth over 40 show and hide cycles | 0 MB | 4 MB |
