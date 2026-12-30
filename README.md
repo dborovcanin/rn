@@ -283,6 +283,7 @@ rn                    # show or hide the window on root search
 rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, reminders, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
+rn open --size 1200x800 calendar   # this time as large; also for toggle and run
 rn quick power        # a menu of your own shortcuts, one key each (Quick actions below)
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
 rn clip pause         # stop recording the clipboard; resume, toggle, status
@@ -673,6 +674,15 @@ height = 800
 The window is centred for the size of each view, so the search field moves
 when you go to a view of another height. Scripts, web engines, quick action
 menus and `rn dmenu` have the size in `[window]`.
+
+`--size` sets it for one call of `rn toggle`, `rn open` or `rn run`, before
+the name of the view or script, and goes before `[views]`. It lasts until you
+go to another view or open this one again without it:
+
+```
+bindsym $mod+Shift+c exec rn toggle --size 1400x900 calendar
+bindsym $mod+n exec rn run --size 1000x700 notes
+```
 
 With `[window] compact = false`, root opens full with Suggestions: what you
 use most, then your other apps. Typing replaces them in place with Results and

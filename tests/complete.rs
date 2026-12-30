@@ -57,7 +57,10 @@ fn file(name: &str) -> String {
 fn scripts_and_menus_come_from_the_config() {
     let home = home("rn");
     let complete = |words: &[&str]| run(&home, RN, &[&["complete"], words].concat()).unwrap();
-    assert_eq!(complete(&["run"]), "greet\tSay: hello\ntwo words\tTwo\n");
+    let scripts = "greet\tSay: hello\ntwo words\tTwo\n";
+    let size = "--size\tthe window's size this time, such as 1200x800\n";
+    assert_eq!(complete(&["run"]), format!("{scripts}{size}"));
+    assert_eq!(complete(&["run", "--size", "900x600"]), scripts);
     assert_eq!(complete(&["quick"]), "power\tLock\n");
     assert!(complete(&["query"]).contains("\nweb\t"));
     std::fs::remove_dir_all(home).unwrap();
@@ -93,7 +96,10 @@ fn bash_completes() {
     };
     if let Some(found) = complete("rn to") {
         assert_eq!(found, "toggle\n");
-        assert_eq!(complete("rn run ''").unwrap(), "greet\ntwo\\ words\n");
+        assert_eq!(
+            complete("rn run ''").unwrap(),
+            "greet\ntwo\\ words\n--size\n"
+        );
         assert_eq!(complete("rn query --j").unwrap(), "--json\n");
     }
     std::fs::remove_dir_all(home).unwrap();
@@ -115,7 +121,8 @@ fn zsh_completes() {
         assert!(found.starts_with("toggle:show or hide it on a view\n"));
         assert_eq!(
             complete("rn run ''").unwrap(),
-            "greet:Say: hello\ntwo words:Two\n"
+            "greet:Say: hello\ntwo words:Two\n\
+             --size:the window's size this time, such as 1200x800\n"
         );
         assert_eq!(complete("rn run greet ''").unwrap(), "files\n");
     }

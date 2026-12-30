@@ -7,11 +7,20 @@ use rn::{ipc, views};
 
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: rn [toggle [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open <view> [query] | run <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] [--preview] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store | version | help]";
+const USAGE: &str = "usage: rn [toggle [--size WxH] [view] | api [data-dir] | query [--json] [--limit N] <view> [text] | open [--size WxH] <view> [query] | run [--size WxH] <script> [args] | quick <menu> | dmenu [-p placeholder] [-n title] [--preview] | clip [status | pause | resume | toggle] | press <key> | type <text> | reload | check | quit | daemon | index | clip-store | version | help]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let mut size = None;
+    if let ["toggle" | "open" | "run", "--size", rest @ ..] = args.as_slice() {
+        size = rest.first().and_then(|text| ipc::window_size(text));
+        if size.is_none() {
+            eprintln!("rn: --size takes a width and a height, such as 1200x800");
+            return ExitCode::from(2);
+        }
+        args.drain(1..3);
+    }
     let request = match args.as_slice() {
         ["help" | "--help" | "-h"] => {
             let (prefixes, _) = rn::config::load().prefixes();
@@ -42,17 +51,21 @@ fn main() -> ExitCode {
         }
         [] | ["toggle"] => ipc::Request::Toggle {
             view: views::ROOT.into(),
+            size,
         },
         ["toggle", view] => ipc::Request::Toggle {
             view: (*view).into(),
+            size,
         },
         ["open", view, query @ ..] => ipc::Request::Open {
             view: (*view).into(),
             query: query.join(" "),
+            size,
         },
         ["run", script, args @ ..] => ipc::Request::Run {
             script: (*script).into(),
             args: args.iter().map(|a| a.to_string()).collect(),
+            size,
         },
         ["quick", menu] => ipc::Request::Quick {
             menu: (*menu).into(),

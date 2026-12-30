@@ -208,9 +208,11 @@ async fn serve(launcher: &Rc<ui::Launcher>, connection: &gio::SocketConnection) 
         prefault::run(idle);
     }
     let reply = match request {
-        Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
-        Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
-        Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
+        Ok(Request::Toggle { view, size }) => with_view(&view, |v| launcher.toggle(v, size)),
+        Ok(Request::Open { view, query, size }) => {
+            with_view(&view, |v| launcher.open(v, &query, size))
+        }
+        Ok(Request::Run { script, args, size }) => launcher.run_script(&script, args, size),
         Ok(Request::Quick { menu }) => launcher.toggle_quick(&menu),
         // Answered when the menu closes.
         Ok(Request::Dmenu {

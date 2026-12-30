@@ -224,6 +224,9 @@ pub struct Launcher {
     /// Those of each of `VIEWS`, and of what is not in it.
     view_sizes: Cell<[(i32, i32); VIEWS.len()]>,
     general_size: Cell<(i32, i32)>,
+    /// `--size` for what is shown, and for the view about to be.
+    call_size: Cell<Option<(i32, i32)>>,
+    next_size: Cell<Option<(i32, i32)>>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
@@ -530,6 +533,8 @@ impl Launcher {
             window_size: Cell::new(view_sizes[0]),
             view_sizes: Cell::new(view_sizes),
             general_size: Cell::new((config.window.width, config.window.height)),
+            call_size: Cell::new(None),
+            next_size: Cell::new(None),
             quiet: Cell::new(false),
             generation: Cell::new(0),
             calculating: Cell::new(false),
@@ -738,9 +743,12 @@ impl Launcher {
         }
     }
 
-    /// The width and full height for what is shown: the view's own, or the
-    /// general one for what is not in `VIEWS`.
+    /// The width and full height for what is shown: as it was called with,
+    /// else the view's own, or the general one for what is not in `VIEWS`.
     fn wanted_size(&self) -> (i32, i32) {
+        if let Some(size) = self.call_size.get() {
+            return size;
+        }
         match self.kind() {
             Kind::Script | Kind::Web | Kind::Quick => self.general_size.get(),
             _ => self.view_sizes.get()[self.view.get()],
@@ -757,6 +765,15 @@ impl Launcher {
             self.apply_list_width(self.previewed());
         }
         resized
+    }
+
+    /// Gives what is shown the size wanted now, its rows staying.
+    fn resize_shown(&self) {
+        if self.take_wanted_size() {
+            self.apply_window_size();
+            // The planner's rows are laid out for the width.
+            self.planner_changed();
+        }
     }
 
     fn apply_window_size(&self) {
@@ -811,7 +828,8 @@ impl Launcher {
 
     /// Shows the calendar on `day`, and there item `id` or the first.
     pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate, id: Option<i64>) {
-        self.open(views::index("calendar").expect("a calendar view"), "");
+        let view = views::index("calendar").expect("a calendar view");
+        self.open(view, "", None);
         self.enter_day(day, id);
     }
 
@@ -938,11 +956,7 @@ impl Launcher {
         self.general_size
             .set((config.window.width, config.window.height));
         self.view_sizes.set(sizes);
-        if self.take_wanted_size() {
-            self.apply_window_size();
-            // The planner's rows are laid out for the width.
-            self.planner_changed();
-        }
+        self.resize_shown();
         // Root may list a menu, a script, an engine or the weather as it was.
         let view = self.view.get();
         let changed = self.compact.replace(compact)[view] != compact[view];
@@ -1976,7 +1990,12 @@ impl Launcher {
 
     /// `rn run <script> [args]`: a silent script runs without showing the
     /// window; one with a view shows it, or hides it when shown already.
-    pub fn run_script(self: &Rc<Self>, name: &str, args: Vec<String>) -> String {
+    pub fn run_script(
+        self: &Rc<Self>,
+        name: &str,
+        args: Vec<String>,
+        size: Option<(i32, i32)>,
+    ) -> String {
         self.reload_scripts_if_changed();
         let shown = self.script.borrow().as_ref().map(|s| s.name == name);
         if self.window.is_visible() && shown == Some(true) {
@@ -1997,7 +2016,10 @@ impl Launcher {
                 }
             );
         };
+        self.next_size.set(size);
         self.start_script(&script, args, "");
+        // One without a view leaves it.
+        self.next_size.set(None);
         String::new()
     }
 
@@ -2051,6 +2073,11 @@ impl Launcher {
         query: &str,
         folder_scope: Option<(usize, String)>,
     ) {
+        // Run again from its own view.
+        let shown = self.script.borrow().as_ref().map(|s| s.path == script.path);
+        if self.window.is_visible() && shown == Some(true) {
+            self.next_size.set(self.call_size.get());
+        }
         self.set_view(0);
         self.ask.set_visible(false);
         self.set_query(query);
@@ -2906,17 +2933,17 @@ impl Launcher {
     }
 
     /// Shows `view`, or hides the window when it shows that view already.
-    pub fn toggle(self: &Rc<Self>, view: usize) {
+    pub fn toggle(self: &Rc<Self>, view: usize, size: Option<(i32, i32)>) {
         let on_view = self.view.get() == view && self.kind() == VIEWS[view].kind;
         if self.window.is_visible() && on_view {
             self.hide();
         } else {
-            self.open(view, "");
+            self.open(view, "", size);
         }
     }
 
-    /// Shows `view` with `query` typed.
-    pub fn open(self: &Rc<Self>, view: usize, query: &str) {
+    /// Shows `view` with `query` typed, `size` large or as set for it.
+    pub fn open(self: &Rc<Self>, view: usize, query: &str, size: Option<(i32, i32)>) {
         self.record_view_use(view);
         let shown = self.window.is_visible();
         if !shown {
@@ -2937,9 +2964,13 @@ impl Launcher {
         let unsettled = !shown && !self.settled.get();
         let overlay = self.kind() != VIEWS[self.view.get()].kind;
         if stale || unsettled || overlay || view != self.view.get() || self.entry.text() != query {
+            self.next_size.set(size);
             self.set_view(view);
             self.set_query(query);
             self.refresh();
+        } else {
+            self.call_size.set(size);
+            self.resize_shown();
         }
         self.present();
     }
@@ -3025,6 +3056,7 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        self.call_size.set(self.next_size.take());
         self.close_details();
         self.close_actions();
         let kind = VIEWS[view].kind;

@@ -9,9 +9,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const COMMANDS: &[(&str, &str)] = &[
     ("rn", "show or hide the window on root search"),
-    ("rn toggle [view]", "show or hide it on a view"),
-    ("rn open <view> [query]", "show a view with a query typed"),
-    ("rn run <script> [args]", "open or run one of your scripts"),
+    ("rn toggle [--size WxH] [view]", "show or hide it on a view"),
+    (
+        "rn open [--size WxH] <view> [query]",
+        "show a view with a query typed",
+    ),
+    (
+        "rn run [--size WxH] <script> [args]",
+        "open or run one of your scripts",
+    ),
     ("rn quick <menu>", "show or hide a quick action menu"),
     (
         "<command> | rn dmenu [-p text] [-n title] [--preview]",

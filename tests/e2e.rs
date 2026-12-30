@@ -1600,6 +1600,64 @@ fn views_open_at_their_own_size() {
     is(760, 500);
 }
 
+#[test]
+fn a_size_given_to_a_command_is_for_that_call() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let script = |name, mode| {
+        let text = format!("#!/bin/sh\n# @title {name}\n# @mode {mode}\necho one\n");
+        common::add_script(&session, name, &text);
+    };
+    script("names", "list");
+    script("words", "output");
+    script("quiet", "silent");
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        "[window]\nwidth = 760\nheight = 440\ncompact = false\n\
+         [views.calendar]\nwidth = 1000\nheight = 640\n",
+    )
+    .unwrap();
+    let is = |width, height| wait_size(&session, &|w, h| (w, h) == (width, height));
+
+    session.rn(&["toggle", "--size", "900x600", "calendar"]);
+    is(900, 600);
+    // Another view has its own again, and so has this one opened without.
+    session.rn(&["press", "BackSpace"]);
+    is(760, 440);
+    session.rn(&["type", "cal: "]);
+    is(1000, 640);
+    // The view shown already is resized where it is.
+    session.rn(&["open", "--size", "900x600", "calendar"]);
+    is(900, 600);
+    session.rn(&["open", "calendar"]);
+    is(1000, 640);
+    session.rn(&["toggle", "--size", "900x600", "calendar"]);
+    session.rn(&["toggle", "--size", "880x580", "apps"]);
+    is(880, 580);
+    session.rn(&["toggle", "apps"]);
+    session.rn(&["toggle", "apps"]);
+    is(760, 440);
+
+    for name in ["names", "words"] {
+        session.rn(&["run", "--size", "820x560", name]);
+        is(820, 560);
+        session.rn(&["run", name]);
+        session.rn(&["run", name]);
+        is(760, 440);
+    }
+    // One without a view keeps no size for the next.
+    session.rn(&["run", "--size", "820x560", "quiet"]);
+    session.rn(&["open", "apps"]);
+    is(760, 440);
+
+    let (text, _) = session.rn(&["open", "--size", "big", "apps"]);
+    assert!(text.contains("--size takes a width and a height"), "{text}");
+    // After the name it is part of the query.
+    session.rn(&["open", "apps", "--size", "900x600"]);
+    is(760, 440);
+}
+
 fn glib_year() -> String {
     let out = std::process::Command::new("date")
         .arg("+%Y")

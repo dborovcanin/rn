@@ -7,6 +7,8 @@ use crate::{config, help, query, quick, scripts, views};
 
 type Candidate = (String, String);
 
+const SIZE: (&str, &str) = ("--size", "the window's size this time, such as 1200x800");
+
 /// A `word<TAB>about` line for each word that can come after `words`. What
 /// is typed of it so far is for the shell to match.
 pub fn text(words: &[&str]) -> String {
@@ -20,14 +22,27 @@ pub fn text(words: &[&str]) -> String {
 fn candidates(words: &[&str]) -> Vec<Candidate> {
     match words {
         [] => help::commands().map(own).collect(),
+        [
+            command @ ("toggle" | "open" | "run"),
+            "--size",
+            _,
+            rest @ ..,
+        ] => {
+            let mut found = candidates(&[&[*command], rest].concat());
+            found.retain(|(word, _)| word != SIZE.0);
+            found
+        }
         ["toggle" | "open"] => views::VIEWS
             .iter()
-            .map(|v| own((v.name, v.about)))
+            .map(|v| (v.name, v.about))
+            .chain([SIZE])
+            .map(own)
             .collect(),
         ["run"] => scripts::Scripts::scan(&scripts::dir(), &Default::default())
             .list
             .into_iter()
             .map(|s| (s.name, s.title))
+            .chain([own(SIZE)])
             .collect(),
         ["quick"] => quick::menus(&config::load().quick)
             .0
@@ -118,10 +133,14 @@ mod tests {
             &["query", "--limit"],
             &["dmenu", "-p"],
             &["quit"],
+            &["open", "--size"],
+            &["open", "--size", "1200x800", "files"],
             &["nonsense"],
         ] {
             assert!(words(free).is_empty(), "{free:?}");
         }
+        let sized = words(&["toggle", "--size", "1200x800"]);
+        assert!(sized.contains(&"files".into()) && !sized.contains(&"--size".into()));
         assert!(words(&["query", "--limit", "5", "--json"]).contains(&"files".into()));
         assert_eq!(words(&["dmenu", "-p", "Pick"]), ["-p", "-n", "--preview"]);
     }
