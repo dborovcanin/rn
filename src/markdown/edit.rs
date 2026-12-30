@@ -81,10 +81,12 @@ fn change_lines(
         .map(|line| change(line).unwrap_or_else(|| line.into()))
         .collect();
     let insert = changed.join("\n");
-    // As far from the ends of their lines as before.
+    // As far from the ends of their lines as before, if these are that long.
     let first = lines(text, &(selected.start..selected.start)).end - selected.start;
     let start = range.start + changed[0].len().saturating_sub(first);
-    let end = range.start + insert.len().saturating_sub(range.end - selected.end);
+    let last = changed.last().map_or(0, String::len);
+    let end = last.saturating_sub(range.end - selected.end);
+    let end = range.start + insert.len() - last + end;
     Edit {
         range,
         insert,

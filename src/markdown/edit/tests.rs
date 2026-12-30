@@ -126,6 +126,42 @@ fn return_and_tab_follow_a_list() {
     assert_eq!(tabbed("te|xt", false), None);
 }
 
+/// Anything selected in every text of up to three of these parts: what an edit
+/// selects is in the text, and in the same lines as before.
+#[test]
+fn what_is_selected_stays_in_its_lines() {
+    let mut texts = vec![String::new()];
+    let parts = ["\n", "- é", "  - x", "1. ", "[ ] ", "ž", " "];
+    for _ in 0..3 {
+        let longer = texts
+            .iter()
+            .flat_map(|text| parts.map(|p| format!("{text}{p}")));
+        texts = longer.collect();
+        for text in &texts {
+            let at: Vec<usize> = (0..=text.len())
+                .filter(|at| text.is_char_boundary(*at))
+                .collect();
+            let all = at.iter().flat_map(|a| at.iter().map(move |b| *a..*b));
+            for selected in all.filter(|s| s.start <= s.end) {
+                let edits = [
+                    Some(toggle_task(text, selected.clone())),
+                    indent(text, selected.clone(), false),
+                    indent(text, selected.clone(), true),
+                ];
+                for edit in edits.into_iter().flatten() {
+                    let mut made = text.clone();
+                    made.replace_range(edit.range, &edit.insert);
+                    let line = |text: &str, at| text[..at].matches('\n').count();
+                    let of =
+                        |text: &str, s: &Range<usize>| (line(text, s.start), line(text, s.end));
+                    let (before, after) = (of(text, &selected), of(&made, &edit.select));
+                    assert_eq!(after, before, "{text:?}, {selected:?}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn an_edit_is_shortened_to_what_it_changes() {
     let short = |text: &str| {
