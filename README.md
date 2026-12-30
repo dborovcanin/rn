@@ -142,8 +142,13 @@ Usable day to day:
   understood and stay in the title. What the calendar answers itself, such as
   `9am Paris to London`, is no item.
 
-  Each item can have details, a longer text for an agenda or notes. `rem:`
-  lists what is overdue, for a week, and what is to come. Type there to
+  Each item can have details, a longer text for an agenda or notes. They are
+  Markdown, which looks like what it says while you type: headings, bold,
+  italic, strikethrough, code, quotes, lists and tasks (`- [ ]`). The markup
+  stays in sight, only fainter. Return continues a list, Tab nests its item, and
+  Ctrl+click on a checkbox ticks it off. A text over 16 KB stays plain.
+
+  `rem:` lists what is overdue, for a week, and what is to come. Type there to
   search, or a text with a time to add it. For a status bar there is
   `rn query --json reminders`.
 
@@ -412,6 +417,8 @@ conflicts.
 | Return, Backspace | in the calendar: open the selected day's list, or edit the item selected there; go back to the month |
 | Left, Right | in the calendar: the previous or next day, also in a day's list |
 | Space, Delete, Tab | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one); edit its details |
+| Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's details: bold, italic, strikethrough, code, on and off |
+| Ctrl+T | in an item's details: make the line a task, then tick it off and not again |
 | Escape, Ctrl+Return | in an item's details: save them and go back; hiding rn saves them too |
 | Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 

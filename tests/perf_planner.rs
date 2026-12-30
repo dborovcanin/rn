@@ -20,6 +20,9 @@ const BUDGET_DUE_MS: f64 = 1.5;
 /// Listing what `rem:` does, for one key. Measured 0.3 ms.
 const BUDGET_AGENDA_MS: f64 = 1.0;
 
+/// Finding how each part of 10,000 characters of details looks, for one key.
+const BUDGET_LOOKS_MS: f64 = 1.0;
+
 const TYPING: &[&str] = &[
     "tomorrow 9am call Ana about the contract",
     "every mon, wed and friday 10am team standup in the small room",
@@ -96,4 +99,16 @@ fn a_full_planner_is_listed_at_once() {
     check("due", BUDGET_DUE_MS, false, due);
     check("agenda", BUDGET_AGENDA_MS, false, all);
     check("agenda search", BUDGET_AGENDA_MS, false, found);
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn long_details_are_styled_within_a_keystroke() {
+    let part = "## Agenda\n- [x] send the **draft** to *Ana*\n- [ ] agree on `dates`\n\n> yes\n\n";
+    let text = part.repeat(10_000 / part.len());
+    let mut times = Vec::new();
+    for _ in 0..100 {
+        time(&mut times, || rn::markdown::source::looks(&text));
+    }
+    check("looks", BUDGET_LOOKS_MS, false, times);
 }

@@ -744,3 +744,50 @@ fn reminders_to_come_are_listed_found_and_added() {
     assert!(planner.get(ana).unwrap().is_done(at.date()) && planner.due(now).is_empty());
     assert_eq!(planner.items().len(), 4);
 }
+
+#[test]
+fn details_are_edited_as_markdown() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    let id = add_text(&mut prepared, "2030-01-07 trip");
+    drop(prepared);
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Tab"]);
+    // The text, its lines joined by ` / `.
+    let run = |command: &str, text: &str| {
+        session.rn(&[command, text]);
+        session.rows()[0][2].clone()
+    };
+    for (key, text) in [
+        ("ctrl+b", "a****"),
+        ("ctrl+b", "a"),
+        ("ctrl+i", "a**"),
+        ("ctrl+e", "a*``*"),
+    ] {
+        if key == "ctrl+b" && text == "a****" {
+            run("type", "a");
+        }
+        assert_eq!(run("press", key), text, "{key}");
+    }
+    run("type", "x");
+    assert_eq!(run("press", "ctrl+shift+x"), "x~~~~");
+    run("type", "Bring:\npassport");
+    assert_eq!(run("press", "ctrl+t"), "Bring: / - [ ] passport");
+    assert_eq!(run("press", "Return"), "Bring: / - [ ] passport / - [ ]");
+    assert_eq!(run("press", "Tab"), "Bring: / - [ ] passport /   - [ ]");
+    session.rn(&["press", "shift+ISO_Left_Tab"]);
+    // An empty one ends the list.
+    assert_eq!(run("press", "Return"), "Bring: / - [ ] passport");
+    run("type", "- [ ] **passport**, žuti\n- [ ] keys");
+    let ticked = "- [ ] **passport**, žuti / - [x] keys";
+    assert_eq!(run("press", "ctrl+t"), ticked);
+    // Without its markup beside the day.
+    session.rn(&["press", "Escape"]);
+    assert_eq!(shown(&session)[1], "trip|☐ passport, žuti|*");
+    quit(&session);
+    let details = planner(&session).get(id).unwrap().details.clone();
+    assert_eq!(details, ticked.replace(" / ", "\n"));
+}

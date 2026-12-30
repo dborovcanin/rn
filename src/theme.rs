@@ -281,6 +281,11 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .item-details separator {{ background: {line}; min-height: 1px; }}
 .item-title {{ font-size: {entry}; font-weight: 600; }}
 .item-when {{ opacity: 0.6; font-size: {small}; }}
+.item-details button {{
+  min-width: 1.9em; min-height: 1.6em; padding: 0; opacity: 0.7;
+  background: none; border: none; box-shadow: none; color: inherit; font-size: {small};
+}}
+.item-details button:hover {{ background: {hover}; opacity: 1; }}
 .item-details textview {{ caret-color: {accent_hex}; }}
 .rows-empty {{ opacity: 0.6; padding: 24px 12px; }}
 .footer {{

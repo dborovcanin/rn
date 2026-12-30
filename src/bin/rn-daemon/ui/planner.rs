@@ -417,7 +417,10 @@ impl Launcher {
         let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
         let focused = details.has_keys();
         if focused && key != gdk::Key::Escape && !(ctrl && enter) {
-            return Some(glib::Propagation::Proceed);
+            return Some(match details.key(key, state) {
+                true => glib::Propagation::Stop,
+                false => glib::Propagation::Proceed,
+            });
         }
         self.close_details();
         focused.then_some(glib::Propagation::Stop)
