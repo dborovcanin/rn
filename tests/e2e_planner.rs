@@ -928,6 +928,57 @@ fn reminders_to_come_are_listed_found_and_added() {
 }
 
 #[test]
+fn a_slash_searches_every_item() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    let old = add_text(&mut prepared, "2020-03-02 old invoice");
+    prepared.set_done(old, "2020-03-02".parse().unwrap(), true);
+    let ana = add_text(&mut prepared, "2030-01-07 14:00 call Ana");
+    prepared.set_details(ana, "Bring:\n- the **invoice**");
+    add_text(&mut prepared, "2030-01-08 buy milk");
+    drop(prepared);
+    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let run = |command: &str, text: &str| {
+        session.rn(&[command, text]);
+        rows()
+    };
+    session.rn(&["open", "calendar", ""]);
+    // Alone it lists all, the latest first.
+    let all = [
+        "buy milk||*Tue 8 Jan 2030",
+        "call Ana|Bring:|Mon 7 Jan 2030 14:00",
+        "old invoice||Mon 2 Mar 2020",
+    ];
+    assert_eq!(run("type", "/"), all);
+    let found = [
+        "call Ana|• the invoice|*Mon 7 Jan 2030 14:00",
+        "old invoice||Mon 2 Mar 2020",
+    ];
+    assert_eq!(run("type", "/invoice"), found);
+    assert!(session.rn(&["footer"]).0.contains("Open ↵"));
+    // Back from an item, the search is as it was.
+    let open = run("press", "Return");
+    let text = "call Ana / Bring: / - the **invoice**";
+    assert_eq!(open, [format!("2030-01-07|2030-01-07 14:00|{text}")]);
+    run("type", "call Ana\nThe invoice, twice");
+    let edited = "call Ana|The invoice, twice|*Mon 7 Jan 2030 14:00";
+    assert_eq!(run("press", "Escape")[0], edited);
+    // Its actions are at hand, and the list follows them.
+    run("press", "alt+Return");
+    run("press", "Delete");
+    run("press", "Right");
+    assert_eq!(run("press", "Return"), ["old invoice||*Mon 2 Mar 2020"]);
+    assert_eq!(run("type", "/zebra"), [""; 0]);
+    // Without the text the month is back.
+    assert_eq!(run("type", "").len(), 2);
+    quit(&session);
+    assert_eq!(planner(&session).items().len(), 2);
+}
+
+#[test]
 fn details_are_edited_as_markdown() {
     let Some(session) = Session::try_start() else {
         return;

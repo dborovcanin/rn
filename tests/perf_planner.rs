@@ -154,6 +154,11 @@ fn long_details_are_edited_and_searched_within_a_keystroke() {
     for query in ["zurka", "zurka1", "call", "nothing"].repeat(5) {
         search.push(session.rn(&["type", query]).1);
     }
+    session.rn(&["open", "calendar", ""]);
+    for query in ["/zurka", "/zurka1", "/call", "/nothing"].repeat(5) {
+        search.push(session.rn(&["type", query]).1);
+    }
+    session.rn(&["open", "reminders", ""]);
     session.rn(&["type", "call"]);
     session.rn(&["press", "Tab"]);
     session.rn(&["type", &long_details()]);

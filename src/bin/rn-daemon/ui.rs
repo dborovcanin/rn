@@ -3198,7 +3198,7 @@ impl Launcher {
             date.to_string()
         };
         self.entry
-            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, or 14:30 + 2h")));
+            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, 14:30 + 2h, /find")));
     }
 
     fn update_calendar_clock(&self) {
@@ -5291,7 +5291,7 @@ fn first_hint(action: &Action) -> Option<Hint> {
         Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => "Open view",
         Action::OpenUrl(_) => "Open in browser",
         Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
-        Action::Launch(_) | Action::OpenPath { .. } => "Open",
+        Action::Launch(_) | Action::OpenPath { .. } | Action::Item { .. } => "Open",
         Action::Copy { .. } | Action::Emoji(_) | Action::Translation(_) | Action::Clip(_) => "Copy",
         Action::Command | Action::Quick(_) => "Run",
         Action::Recall(_) => "Use",

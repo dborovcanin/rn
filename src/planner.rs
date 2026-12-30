@@ -8,7 +8,7 @@ mod parse;
 mod repeat;
 mod store;
 
-pub use agenda::{Listed, agenda, when};
+pub use agenda::{Listed, agenda, search, when};
 pub use due::Due;
 pub use parse::{Draft, parse, parse_when};
 pub use repeat::Repeat;

@@ -5,7 +5,7 @@ use super::*;
 use crate::details::Edited;
 use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
-use rn::planner::{Draft, Item, Listed, Planner, agenda, when};
+use rn::planner::{Draft, Item, Listed, Planner, agenda, search, when};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
@@ -17,6 +17,8 @@ const AROUND_ROWS: f32 = 110.0;
 /// What the calendar's field says.
 enum Typed {
     Answers(Vec<calendar::Answer>),
+    /// `/text`, to look up in every item.
+    Search(String),
     Day(NaiveDate),
     /// An item, which may still be without its title.
     Item(Draft),
@@ -31,6 +33,9 @@ impl Launcher {
         let (text, now) = (self.entry.text(), Local::now());
         if text.trim().is_empty() {
             return None;
+        }
+        if let Some(query) = text.trim_start().strip_prefix('/') {
+            return Some(Typed::Search(query.trim().into()));
         }
         let format = self.footer.date_format();
         if !calendar::is_time(&text) {
@@ -80,10 +85,12 @@ impl Launcher {
             Some(Typed::Answers(answers)) => {
                 self.calendar().root.set_visible(false);
                 self.rows.scroller.set_visible(true);
+                self.rows.set_headings(Headings::None);
                 self.footer.set_status("");
                 let rows = answers.into_iter().map(calendar_row).collect();
                 return self.rows.set(rows, false);
             }
+            Some(Typed::Search(query)) => return self.list_found(&query, None),
             None => self.calendar_day.get(),
             Some(Typed::Day(day)) => day,
             Some(Typed::Item(ref draft)) => draft.day,
@@ -96,6 +103,37 @@ impl Launcher {
                 .set_status("Ambiguous or nonexistent time in source zone");
         }
         self.update_calendar_clock();
+    }
+
+    /// Lists every item that `query` finds in place of the month, with item
+    /// `id` selected, or the first.
+    fn list_found(&self, query: &str, id: Option<i64>) {
+        self.calendar().root.set_visible(false);
+        self.rows.scroller.set_visible(true);
+        self.rows.set_headings(Headings::None);
+        self.footer.set_status("");
+        let now = clipboard::now();
+        let found = self.reminders.get().map(|reminders| {
+            reminders.read(|planner| {
+                let ranker = &mut self.ranker.borrow_mut();
+                let found = search(planner.items(), query, now, ranker);
+                let at = found.iter().position(|l| Some(l.item.id) == id);
+                let rows = found.iter().map(|l| agenda_row(l, now));
+                (rows.collect::<Vec<_>>(), at)
+            })
+        });
+        let (rows, at) = match found {
+            Some(Err(error)) => {
+                self.rows.set_empty_text(&format!("No planner: {error}"));
+                return self.rows.set(Vec::new(), false);
+            }
+            found => found.and_then(Result::ok).unwrap_or_default(),
+        };
+        self.rows.set_empty_text("Nothing found");
+        self.rows.set(rows, id.is_some());
+        if let Some(at) = at {
+            self.rows.select(Some(at));
+        }
     }
 
     /// Selects another day; an item being typed moves there.
@@ -145,7 +183,7 @@ impl Launcher {
                 row.subtitle = "Type on to add an item".into();
             }
             Typed::InvalidTime => row.subtitle = "Ambiguous or nonexistent time".into(),
-            Typed::Answers(_) | Typed::Unknown => {}
+            Typed::Answers(_) | Typed::Search(_) | Typed::Unknown => {}
         }
         row
     }
@@ -498,7 +536,12 @@ impl Launcher {
         // The day's list says something else.
         let told = self.footer.status();
         match stored {
-            _ if self.typed().is_some() => self.update_calendar(),
+            _ if self.typed().is_some() => {
+                self.update_calendar();
+                if let (Some(Typed::Search(query)), Some((id, _))) = (self.typed(), stored) {
+                    self.list_found(&query, Some(id));
+                }
+            }
             Some((id, day)) => self.enter_day(day, Some(id)),
             None => {}
         }
@@ -622,6 +665,14 @@ impl Launcher {
         match self.kind() {
             Kind::Reminders => self.show_agenda(true),
             Kind::Calendar if !self.calendar_answers() => self.show_day(self.calendar().date()),
+            Kind::Calendar => {
+                let (Some(Typed::Search(query)), Some(Action::Item { id, .. })) =
+                    (self.typed(), self.current_action())
+                else {
+                    return;
+                };
+                self.list_found(&query, Some(id));
+            }
             _ => return,
         }
         self.show_hints();
@@ -690,7 +741,8 @@ impl Launcher {
                 self.move_calendar(CalendarMove::Today);
                 return true;
             }
-            return false;
+            // An item that was searched.
+            return key == gdk::Key::Tab && self.item_key(key, ctrl);
         }
         let up = key == gdk::Key::Up || ctrl && matches!(key, gdk::Key::k | gdk::Key::p);
         let down = key == gdk::Key::Down || ctrl && matches!(key, gdk::Key::j | gdk::Key::n);

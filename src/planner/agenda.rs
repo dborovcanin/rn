@@ -55,6 +55,32 @@ pub fn agenda<'a>(
         .collect()
 }
 
+/// Those of all `items` that `query` finds, past and done too, the latest
+/// first; every one for a blank query. A repeat is on its next day, or on its
+/// first if it has none.
+pub fn search<'a>(
+    items: &'a [Item],
+    query: &str,
+    now: i64,
+    ranker: &mut Ranker,
+) -> Vec<Listed<'a>> {
+    let listed = items.iter().map(|item| Listed {
+        item,
+        day: item.open_day(now).unwrap_or(item.day),
+        overdue: false,
+        found: None,
+    });
+    let mut listed: Vec<Listed> = listed.collect();
+    listed.sort_by_key(|l| std::cmp::Reverse((l.day, l.item.time)));
+    if query.trim().is_empty() {
+        return listed;
+    }
+    let found = ranker.find(&listed, query).into_iter();
+    found
+        .map(|(i, found)| Listed { found, ..listed[i] })
+        .collect()
+}
+
 impl Listed<'_> {
     /// `Today 14:00`, `Mon 4 Jan`.
     pub fn when(&self) -> String {
