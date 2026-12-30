@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, NaiveDate};
 use gtk4::prelude::*;
-use gtk4::{self as gtk, accessible, pango};
+use gtk4::{self as gtk, accessible, glib, pango};
 use rn::calendar::{self, GRID_DAYS};
 use std::cell::Cell;
 use std::rc::Rc;
@@ -195,6 +195,10 @@ impl Calendar {
             Move::Pick(i) => Some(calendar::grid(date)[i]),
         }
         .filter(|date| calendar::supported(*date))
+    }
+
+    pub fn date_label(&self) -> glib::GString {
+        self.selected_date.text()
     }
 
     pub fn set_date_label(&self, label: &str) {

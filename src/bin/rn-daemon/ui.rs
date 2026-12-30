@@ -187,6 +187,8 @@ pub struct Launcher {
     calendar: OnceCell<Calendar>,
     /// The day last selected in it, shown again once the field is empty.
     calendar_day: Cell<chrono::NaiveDate>,
+    /// The keys are for the list of that day's items, not for the month.
+    in_day: Cell<bool>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -495,6 +497,7 @@ impl Launcher {
             preview,
             calendar: OnceCell::new(),
             calendar_day: Cell::new(calendar::today()),
+            in_day: Cell::new(false),
             output,
             footer,
             dialog: {
@@ -644,6 +647,8 @@ impl Launcher {
         self.rows.connect_activate(move |i| {
             if this.actions.is_open() {
                 this.leave_actions();
+            } else if matches!(this.rows.action(i), Some(Action::Item { .. })) {
+                this.enter_day(i);
             } else {
                 this.activate(i, false);
             }
@@ -758,8 +763,11 @@ impl Launcher {
 
     /// Shows the calendar on `day`.
     pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate) {
-        let view = views::index("calendar").expect("a calendar view");
-        self.open(view, &day.to_string());
+        self.open(views::index("calendar").expect("a calendar view"), "");
+        self.in_day.set(false);
+        self.calendar_day.set(day);
+        self.update_calendar("");
+        self.enter_day(0);
     }
 
     fn clip_state(&self) -> ClipState {
@@ -3020,6 +3028,7 @@ impl Launcher {
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         self.rows.set_empty_text("");
+        self.in_day.set(false);
         if kind == Kind::Calendar {
             self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
@@ -3048,7 +3057,7 @@ impl Launcher {
             let me = self.me.clone();
             let calendar = Calendar::new(move |direction| {
                 if let Some(this) = me.upgrade() {
-                    this.move_calendar(direction);
+                    this.click_calendar(direction);
                 }
             });
             let me = self.me.clone();
@@ -3071,6 +3080,12 @@ impl Launcher {
     }
 
     fn update_calendar_placeholder(&self) {
+        if self.in_day.get() {
+            // The month can be away.
+            let day = self.calendar().date_label();
+            self.entry.set_placeholder_text(Some(&day));
+            return;
+        }
         let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid example date");
         let sample = self.footer.format_date(date);
         let sample = if self.parse_calendar_date(&sample) == Some(date) && !sample.is_empty() {
@@ -3122,6 +3137,7 @@ impl Launcher {
         } else {
             "Enter a date, time or relative offset"
         });
+        self.update_calendar_placeholder();
     }
 
     fn update_calendar(&self, text: &str) {
@@ -3129,6 +3145,7 @@ impl Launcher {
         let result = if empty {
             Some(calendar::ResultView::Date(self.calendar_day.get()))
         } else {
+            self.in_day.set(false);
             calendar::evaluate(text, chrono::Local::now(), &self.footer.date_format())
         };
         let grid = !matches!(result, Some(calendar::ResultView::Rows(_)));
@@ -3164,6 +3181,7 @@ impl Launcher {
             self.show_day(date);
             self.update_calendar_date_text(true);
             self.update_calendar_clock();
+            self.show_hints();
         }
     }
 
@@ -4561,45 +4579,6 @@ impl Launcher {
         glib::Propagation::Stop
     }
 
-    fn calendar_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
-        if self.calendar_answers() {
-            if ctrl && key == gdk::Key::Home {
-                self.move_calendar(CalendarMove::Today);
-                return true;
-            }
-            return false;
-        }
-        let month_step = if shift { 12 } else { 1 };
-        let up = key == gdk::Key::Up || ctrl && matches!(key, gdk::Key::k | gdk::Key::p);
-        let down = key == gdk::Key::Down || ctrl && matches!(key, gdk::Key::j | gdk::Key::n);
-        let direction = match key {
-            _ if up => CalendarMove::Days(-7),
-            _ if down => CalendarMove::Days(7),
-            gdk::Key::Page_Up => CalendarMove::Months(-month_step),
-            gdk::Key::Page_Down => CalendarMove::Months(month_step),
-            gdk::Key::Home if ctrl => CalendarMove::Today,
-            gdk::Key::Left if self.entry.text().is_empty() && !shift => CalendarMove::Days(-1),
-            gdk::Key::Right if self.entry.text().is_empty() && !shift => CalendarMove::Days(1),
-            gdk::Key::Return | gdk::Key::KP_Enter => {
-                if matches!(
-                    calendar::evaluate(
-                        &self.entry.text(),
-                        chrono::Local::now(),
-                        &self.footer.date_format()
-                    ),
-                    Some(calendar::ResultView::Date(_))
-                ) {
-                    let date = self.calendar().date().to_string();
-                    self.copy_and_hide(CopyRequest::Text(date));
-                }
-                return true;
-            }
-            _ => return false,
-        };
-        self.move_calendar(direction);
-        true
-    }
-
     /// Starts `[files] terminal` in `path`, or in the folder it is in.
     fn open_terminal(self: &Rc<Self>, path: &str) {
         let dir = std::path::Path::new(path);
@@ -4888,7 +4867,7 @@ impl Launcher {
         }
         let action = self.current_action();
         let mut hints = match self.kind() {
-            Kind::Calendar if !self.calendar_answers() => vec![hint("Copy date", &["↵"])],
+            Kind::Calendar if !self.calendar_answers() => self.calendar_hints(),
             Kind::Script if self.output.root.get_visible() && action.is_none() => {
                 vec![hint("Copy output", &["↵"])]
             }

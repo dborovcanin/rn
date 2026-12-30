@@ -76,6 +76,12 @@ fn wait_rows(session: &Session, done: impl Fn(&[String]) -> bool) -> Vec<String>
     }
 }
 
+/// The footer's status.
+fn status(session: &Session) -> String {
+    let (footer, _) = session.rn(&["footer"]);
+    footer.split('\t').nth(1).unwrap_or_default().to_string()
+}
+
 /// The lines of `~/notified`, once there are `count`.
 fn notified(session: &Session, count: usize) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -250,11 +256,29 @@ fn a_day_lists_its_items_beside_the_month() {
     wait_rows(&session, |rows| rows.len() == 4);
     assert_eq!(shown(&session), day);
 
-    // The keys are the month's.
-    session.rn(&["press", "Down"]);
-    assert_eq!(shown(&session)[0], "2027-01-11");
-    session.rn(&["press", "ctrl+p"]);
-    assert_eq!(shown(&session), day);
+    let press = |key: &str| {
+        session.rn(&["press", key]);
+        shown(&session)
+    };
+    // Into the list, and through it.
+    assert_eq!(press("Return")[1], "standup|every weekday|*09:30");
+    assert_eq!(press("Down")[2], "call Ana|Ask about the invoice|*14:00");
+    assert_eq!(press("ctrl+n")[3], "buy milk||*");
+    let tuesday = ["2027-01-05", "standup|every weekday|*09:30"];
+    assert_eq!(press("Right"), tuesday);
+    assert_eq!(press("Left")[0], "2027-01-04");
+    // Back in the month, where the same keys change the day.
+    assert_eq!(press("BackSpace"), day);
+    assert_eq!(press("Down")[0], "2027-01-11");
+    assert_eq!(press("ctrl+p"), day);
+    assert_eq!(press("Left"), ["2027-01-03"]);
+    assert_eq!(press("Return"), ["2027-01-03"]);
+    assert_eq!(status(&session), "Nothing planned on this day");
+    // Through a day without items the list stays the one with the keys.
+    press("Right");
+    press("Return");
+    assert_eq!(press("Left"), ["2027-01-03"]);
+    assert_eq!(press("Right")[1], "standup|every weekday|*09:30");
     // An emptied field shows the day selected, not today.
     session.rn(&["type", "2024-02-29"]);
     assert_eq!(shown(&session), ["2024-02-29"]);
@@ -264,10 +288,15 @@ fn a_day_lists_its_items_beside_the_month() {
     wait_rows(&session, |rows| rows[0].ends_with("*Copy"));
     session.rn(&["type", ""]);
     assert_eq!(shown(&session), day);
+
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "ctrl+c"]);
+    let copied = session.command("wl-paste").arg("-n").output().unwrap();
+    assert_eq!(copied.stdout, b"2027-01-04");
 }
 
 #[test]
-fn a_narrow_window_shows_the_month_only() {
+fn a_narrow_window_shows_the_month_or_the_list() {
     let Some(session) = Session::try_start() else {
         return;
     };
@@ -279,7 +308,15 @@ fn a_narrow_window_shows_the_month_only() {
     drop(prepared);
     session.rn(&["open", "calendar", "2027-01-04"]);
     assert_eq!(shown(&session), ["2027-01-04"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(shown(&session), ["2027-01-04", "buy milk||*"]);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
+    session.rn(&["press", "Right"]);
+    assert_eq!(shown(&session), ["2027-01-05"]);
+    session.rn(&["press", "BackSpace"]);
+    assert_eq!(shown(&session), ["2027-01-05"]);
+    session.rn(&["press", "Left"]);
+    assert_eq!(shown(&session), ["2027-01-04"]);
     configure(&session, config);
     session.rn(&["reload"]);
     wait_rows(&session, |rows| rows.len() == 2);

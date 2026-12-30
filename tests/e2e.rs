@@ -1482,7 +1482,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     let (_, expected_date) = result.trim_end().rsplit_once('\t').unwrap();
     assert!(chrono::NaiveDate::parse_from_str(expected_date, "%F").is_ok());
     session.rn(&["type", "3 days ago"]);
-    session.rn(&["press", "Return"]);
+    session.rn(&["press", "ctrl+c"]);
     let clipboard = session
         .command("wl-paste")
         .arg("--no-newline")
