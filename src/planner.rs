@@ -2,10 +2,12 @@
 //! time is a reminder, one without a note. All of them are held in memory by
 //! the daemon and kept in `$XDG_DATA_HOME/rn/planner.db`.
 
+mod due;
 mod parse;
 mod repeat;
 mod store;
 
+pub use due::Due;
 pub use parse::{Draft, parse};
 pub use repeat::Repeat;
 
@@ -72,6 +74,13 @@ impl Item {
         self.done || self.days.get(&day) == Some(&DayState::Done)
     }
 
+    /// Of a repeat only when `day` is the snoozed one.
+    fn end_snooze(&mut self, day: NaiveDate) {
+        if self.repeat.is_none() || self.shown_day() == day {
+            self.snoozed_until = None;
+        }
+    }
+
     /// As it would be typed, to edit it (see `Draft::line`).
     pub fn draft(&self) -> Draft {
         Draft {
@@ -105,6 +114,17 @@ impl Planner {
             last_id,
             writer: Writer::start(conn, failed)?,
         })
+    }
+
+    /// One of its own, not in a file.
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        let conn = store::in_memory().unwrap();
+        Self {
+            items: Vec::new(),
+            last_id: 0,
+            writer: Writer::start(conn, async_channel::unbounded().0).unwrap(),
+        }
     }
 
     pub fn items(&self) -> &[Item] {
@@ -192,7 +212,7 @@ impl Planner {
     /// Ticks item `id` off, or not; of a repeat only its `day`.
     pub fn set_done(&mut self, id: i64, day: NaiveDate, done: bool) {
         self.change(id, |item| {
-            item.snoozed_until = None;
+            item.end_snooze(day);
             match item.repeat {
                 None => item.done = done,
                 Some(_) if done => drop(item.days.insert(day, DayState::Done)),
@@ -204,7 +224,7 @@ impl Planner {
     /// Leaves out one `day` of repeat `id`.
     pub fn skip(&mut self, id: i64, day: NaiveDate) {
         self.change(id, |item| {
-            item.snoozed_until = None;
+            item.end_snooze(day);
             item.days.insert(day, DayState::Skipped);
         });
     }

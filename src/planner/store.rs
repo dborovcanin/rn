@@ -63,6 +63,13 @@ pub(super) fn open(dir: &Path) -> Result<Connection, String> {
     Ok(conn)
 }
 
+#[cfg(test)]
+pub(super) fn in_memory() -> rusqlite::Result<Connection> {
+    let mut conn = Connection::open_in_memory()?;
+    prepare(&mut conn)?;
+    Ok(conn)
+}
+
 /// The version of the store, once it has its tables. A later one is left as
 /// it is.
 fn prepare(conn: &mut Connection) -> rusqlite::Result<i64> {
