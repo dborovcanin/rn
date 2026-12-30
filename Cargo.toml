@@ -35,5 +35,7 @@ unicode-segmentation = "1"
 
 [profile.release]
 lto = "thin"
-codegen-units = 4
+# One: with more, a table in a dependency may be stored several times over,
+# and each start of `rn` pays for it.
+codegen-units = 1
 strip = true

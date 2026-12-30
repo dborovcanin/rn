@@ -219,7 +219,11 @@ pub struct Launcher {
     recalling: Cell<bool>,
     /// The prefixes that open `VIEWS`.
     prefixes: RefCell<Prefixes>,
+    /// The width and full height now.
     window_size: Cell<(i32, i32)>,
+    /// Those of each of `VIEWS`, and of what is not in it.
+    view_sizes: Cell<[(i32, i32); VIEWS.len()]>,
+    general_size: Cell<(i32, i32)>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
@@ -449,10 +453,9 @@ impl Launcher {
         let compact = config.compact();
         let prefixes = view_prefixes(&config);
         let shell = configured_shell(&config.shell);
-        window.set_default_size(
-            config.window.width,
-            if compact[0] { 1 } else { config.window.height },
-        );
+        let view_sizes = config.sizes();
+        let (width, height) = view_sizes[0];
+        window.set_default_size(width, if compact[0] { 1 } else { height });
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         let overlay = gtk::Overlay::new();
@@ -524,7 +527,9 @@ impl Launcher {
             loader,
             view: Cell::new(0),
             compact: Cell::new(compact),
-            window_size: Cell::new((config.window.width, config.window.height)),
+            window_size: Cell::new(view_sizes[0]),
+            view_sizes: Cell::new(view_sizes),
+            general_size: Cell::new((config.window.width, config.window.height)),
             quiet: Cell::new(false),
             generation: Cell::new(0),
             calculating: Cell::new(false),
@@ -723,11 +728,41 @@ impl Launcher {
         self.window.set_margin(Edge::Top, top);
     }
 
+    /// Centres the window where it shows; a hidden one is centred once shown.
+    fn recenter(&self) {
+        if let Some(surface) = self.window.surface()
+            && let Some(monitor) =
+                gdk::prelude::SurfaceExt::display(&surface).monitor_at_surface(&surface)
+        {
+            self.center_on(&monitor);
+        }
+    }
+
+    /// The width and full height for what is shown: the view's own, or the
+    /// general one for what is not in `VIEWS`.
+    fn wanted_size(&self) -> (i32, i32) {
+        match self.kind() {
+            Kind::Script | Kind::Web | Kind::Quick => self.general_size.get(),
+            _ => self.view_sizes.get()[self.view.get()],
+        }
+    }
+
+    /// Takes the size wanted now, for the caller to apply with
+    /// `apply_window_size`. True when it is another one.
+    fn take_wanted_size(&self) -> bool {
+        let size = self.wanted_size();
+        let resized = self.window_size.replace(size) != size;
+        if resized {
+            self.recenter();
+            self.apply_list_width(self.previewed());
+        }
+        resized
+    }
+
     fn apply_window_size(&self) {
         let (width, height) = self.window_size.get();
         if let Some(calendar) = self.calendar.get() {
             self.fit_calendar(calendar);
-            self.planner_changed();
         }
         let height = if self.body.get_visible() { height } else { 1 };
         self.window.set_default_size(width, height);
@@ -852,7 +887,7 @@ impl Launcher {
             }
         }
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
-        let compact = config.compact();
+        let (compact, sizes) = (config.compact(), config.sizes());
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
             self.update_calendar();
@@ -900,18 +935,13 @@ impl Launcher {
         }
         let translated = self.set_languages(&config.translate) && self.kind() == Kind::Translate;
         self.reload_scripts_if_changed();
-        let size = (config.window.width, config.window.height);
-        let resized = self.window_size.replace(size) != size;
-        if resized {
+        self.general_size
+            .set((config.window.width, config.window.height));
+        self.view_sizes.set(sizes);
+        if self.take_wanted_size() {
             self.apply_window_size();
-            self.apply_list_width(self.previewed());
-        }
-        if resized
-            && let Some(surface) = self.window.surface()
-            && let Some(monitor) =
-                gdk::prelude::SurfaceExt::display(&surface).monitor_at_surface(&surface)
-        {
-            self.center_on(&monitor);
+            // The planner's rows are laid out for the width.
+            self.planner_changed();
         }
         // Root may list a menu, a script, an engine or the weather as it was.
         let view = self.view.get();
@@ -3269,10 +3299,14 @@ impl Launcher {
         let full = !text.is_empty()
             || matches!(kind, Kind::Script | Kind::Web | Kind::Quick)
             || !self.compact.get()[self.view.get()];
-        if self.body.get_visible() != full {
+        let resized = self.take_wanted_size();
+        let unfolded = self.body.get_visible() != full;
+        if unfolded {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
             self.loader.root.set_visible(full);
+        }
+        if resized || unfolded {
             self.apply_window_size();
         }
         self.ask

@@ -24,6 +24,9 @@ const BUDGET_TOGGLE_MS: u64 = 10;
 /// One `rn open root <query>`: client, ranking and list update. Measured
 /// 1.2 ms (files arrive later, from the search thread).
 const BUDGET_QUERY_MS: u64 = 10;
+/// `rn open <view>` from another view, of the same size or another.
+/// Measured 3.6 ms and 4.1 ms; the window is drawn after the reply.
+const BUDGET_SWITCH_MS: u64 = 10;
 /// `rn open clipboard <query>` with 2000 entries recorded: client, ranking
 /// and the list updated. Measured 1.3 ms.
 const BUDGET_CLIPBOARD_MS: u64 = 10;
@@ -64,6 +67,35 @@ fn typing_a_query_is_fast() {
     let (median, max) = median_max(times);
     eprintln!("perf query: median {median:?}, max {max:?} (budget {BUDGET_QUERY_MS} ms)");
     assert!(median <= Duration::from_millis(BUDGET_QUERY_MS));
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn going_to_a_view_of_another_size_is_fast() {
+    let session = Session::start();
+    let config = session.path("config/rn");
+    std::fs::create_dir_all(&config).unwrap();
+    for (sizes, calendar) in [
+        ("equal", ""),
+        ("two", "[views.calendar]\nwidth = 1200\nheight = 700\n"),
+    ] {
+        std::fs::write(config.join("config.toml"), calendar).unwrap();
+        session.rn(&["open", "apps"]);
+        session.rn(&["reload"]);
+        let mut times = Vec::new();
+        for _ in 0..12 {
+            for view in ["calendar", "apps"] {
+                times.push(session.rn(&["open", view]).1);
+                // Each drawn before the next.
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        let (median, max) = median_max(times);
+        eprintln!(
+            "perf switch, {sizes} sizes: median {median:?}, max {max:?} (budget {BUDGET_SWITCH_MS} ms)"
+        );
+        assert!(median <= Duration::from_millis(BUDGET_SWITCH_MS));
+    }
 }
 
 #[test]

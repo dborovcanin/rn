@@ -1493,6 +1493,25 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     assert!(session.rn(&["footer"]).0.trim().is_empty());
 }
 
+/// Waits until the window's surface has a size that `matches`.
+fn wait_size(session: &Session, matches: &dyn Fn(u32, u32) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (mem, _) = session.rn(&["mem"]);
+        if let Some((width, height)) = mem
+            .split_once("surface ")
+            .and_then(|(_, rest)| rest.split_once(','))
+            .and_then(|(size, _)| size.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            && matches(width, height)
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{mem}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 #[test]
 fn window_dimensions_apply_to_full_and_compact_views() {
     let Some(session) = Session::try_start() else {
@@ -1503,23 +1522,7 @@ fn window_dimensions_apply_to_full_and_compact_views() {
     let config = dir.join("config.toml");
     std::fs::write(&config, "[window]\nwidth = 760\nheight = 440\n").unwrap();
 
-    let wait_size = |matches: &dyn Fn(u32, u32) -> bool| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let (mem, _) = session.rn(&["mem"]);
-            if let Some((width, height)) = mem
-                .split_once("surface ")
-                .and_then(|(_, rest)| rest.split_once(','))
-                .and_then(|(size, _)| size.split_once('x'))
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                && matches(width, height)
-            {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "{mem}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
+    let wait_size = |matches: &dyn Fn(u32, u32) -> bool| wait_size(&session, matches);
     session.rn(&["open", "root", ""]);
     wait_size(&|w, h| w == 760 && h < 150);
     session.rn(&["type", "report"]);
@@ -1541,6 +1544,60 @@ fn window_dimensions_apply_to_full_and_compact_views() {
     session.rn(&["reload"]);
     session.rn(&["open", "root", ""]);
     wait_size(&|w, h| (w, h) == (960, 620));
+}
+
+#[test]
+fn views_open_at_their_own_size() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    common::add_script(
+        &session,
+        "names",
+        "#!/bin/sh\n# @title Names\n# @mode list\necho one\n",
+    );
+    let config = session.path("config/rn/config.toml");
+    let general = "[window]\nwidth = 760\nheight = 440\ncompact = false\n";
+    let views = "[views.root]\nwidth = 700\n[views.files]\nheight = 500\n\
+                 [views.calc]\nwidth = 640\nheight = 420\n";
+    let calendar = "[views.calendar]\nwidth = 1000\nheight = 640\n";
+    std::fs::write(&config, format!("{general}{views}{calendar}")).unwrap();
+    let is = |width, height| wait_size(&session, &|w, h| (w, h) == (width, height));
+
+    session.rn(&["open", "root", ""]);
+    is(700, 440);
+    session.rn(&["open", "files", ""]);
+    is(760, 500);
+    session.rn(&["open", "calendar", ""]);
+    is(1000, 640);
+    // Back to root, and to the calendar by its prefix.
+    session.rn(&["press", "BackSpace"]);
+    is(700, 440);
+    session.rn(&["type", "cal: "]);
+    is(1000, 640);
+
+    // Compact: its own width, and its height once something is typed.
+    session.rn(&["open", "calc", ""]);
+    wait_size(&session, &|w, h| w == 640 && h < 150);
+    session.rn(&["type", "2+2"]);
+    is(640, 420);
+
+    // A script's view is no part of root's settings.
+    session.rn(&["run", "names"]);
+    is(760, 440);
+    session.rn(&["open", "root", ""]);
+    is(700, 440);
+
+    // A new size applies to the view shown, and to no other.
+    session.rn(&["open", "calendar", ""]);
+    is(1000, 640);
+    let calendar = "[views.calendar]\nwidth = 900\nheight = 600\n";
+    std::fs::write(&config, format!("{general}{views}{calendar}")).unwrap();
+    session.rn(&["reload"]);
+    is(900, 600);
+    session.rn(&["toggle", "calendar"]);
+    session.rn(&["open", "files", ""]);
+    is(760, 500);
 }
 
 fn glib_year() -> String {

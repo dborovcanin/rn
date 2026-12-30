@@ -648,7 +648,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[clipboard]` | recording, retention, and link favicons |
 | `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the footer's date and the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. `show_date = false` leaves the date out of the footer. |
 | `[window]` | width, full height, compact mode, animations |
-| `[views.<name>]` | `compact` and `prefix` for a single view |
+| `[views.<name>]` | `width`, `height`, `compact` and `prefix` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[translate]` | the languages a text is translated into |
 | `[web]` | the default engine and each engine's URL and prefix |
@@ -660,6 +660,19 @@ Set `[window]` `width` and `height` in logical pixels. The defaults are
 960 × 620. Compact search uses the configured width and shows only the
 search field until results appear. GTK may grow the window to fit its
 contents if a dimension is too small.
+
+A view can have a size of its own. A dimension left out is the one in
+`[window]`:
+
+```toml
+[views.calendar]
+width = 1200
+height = 800
+```
+
+The window is centred for the size of each view, so the search field moves
+when you go to a view of another height. Scripts, web engines, quick action
+menus and `rn dmenu` have the size in `[window]`.
 
 With `[window] compact = false`, root opens full with Suggestions: what you
 use most, then your other apps. Typing replaces them in place with Results and

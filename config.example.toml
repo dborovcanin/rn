@@ -72,9 +72,16 @@ animations = true
 # typed without the colon, and "!" stays the shell command's. A script's
 # prefix is its own "# @prefix" line, a web engine's is below. "rn check"
 # lists them all, and any taken twice.
+#
+# width, height: the view's own size in logical pixels, each as in [window]
+# without. Scripts, web engines and menus have the size in [window]. A list
+# over some 780 pixels high takes longer to draw at each key typed.
 #   [views.apps]
 #   compact = true
 #   prefix = "app"
+#   [views.calendar]
+#   width = 1200
+#   height = 800
 [views]
 
 [weather]
