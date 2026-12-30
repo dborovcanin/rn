@@ -1,0 +1,221 @@
+//! What is still to do: for the `rem:` view and `rn query reminders`.
+
+use super::Item;
+use super::due::local_day;
+use crate::calendar;
+use crate::rank::{self, Ranker};
+use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta};
+
+/// For how many days a reminder that was not ticked off is still listed.
+const OVERDUE_DAYS: i64 = 7;
+
+/// An item on the day it is to be done; a repeat only on the next one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listed<'a> {
+    pub item: &'a Item,
+    pub day: NaiveDate,
+    pub overdue: bool,
+}
+
+/// What of `items` is overdue at `now`, then what is to come, each by time.
+/// Only those that `query` finds, unless it is blank.
+pub fn agenda<'a>(
+    items: &'a [Item],
+    query: &str,
+    now: i64,
+    ranker: &mut Ranker,
+) -> Vec<Listed<'a>> {
+    let mut listed: Vec<Listed> = items
+        .iter()
+        .filter_map(|item| {
+            let day = item.open_day(now)?;
+            let overdue = item.at(day).is_some_and(|at| at <= now);
+            Some(Listed { item, day, overdue })
+        })
+        .collect();
+    listed.sort_by_key(|l| (!l.overdue, l.day, l.item.time.is_none(), l.item.time));
+    if query.trim().is_empty() {
+        return listed;
+    }
+    let found = ranker.rank(&listed, query, usize::MAX);
+    let (mut found, _) = ranker.names_first(&listed, query, found);
+    // By time all the same.
+    found.sort_unstable();
+    found.into_iter().map(|i| listed[i]).collect()
+}
+
+impl Listed<'_> {
+    /// `Today 14:00`, `Mon 4 Jan`.
+    pub fn when(&self) -> String {
+        let text = when(self.day, self.item.time);
+        let near = match (self.day - calendar::today()).num_days() {
+            0 => "Today",
+            1 => "Tomorrow",
+            _ => return text,
+        };
+        match self.item.time {
+            Some(time) => format!("{near} {}", time.format("%H:%M")),
+            None => near.into(),
+        }
+    }
+}
+
+impl rank::Item for Listed<'_> {
+    fn name(&self) -> &str {
+        &self.item.title
+    }
+
+    fn haystack(&self) -> &str {
+        &self.item.details
+    }
+}
+
+/// `Thu 31 Dec 09:00`: short, to fit beside the month.
+pub fn when(day: NaiveDate, time: Option<NaiveTime>) -> String {
+    let mut text = day.format("%a %-d %b").to_string();
+    if day.year() != calendar::today().year() {
+        text += &format!(" {}", day.year());
+    }
+    if let Some(time) = time {
+        text += &time.format(" %H:%M").to_string();
+    }
+    text
+}
+
+impl Item {
+    /// The day it is still to be done on: one not ticked off, from today on or
+    /// put off, or that of a reminder overdue for a few days at most.
+    fn open_day(&self, now: i64) -> Option<NaiveDate> {
+        let shown = self.shown_day();
+        if self.snoozed(shown, now).is_some() {
+            return Some(shown);
+        }
+        let today = local_day(now)?;
+        let Some(repeat) = self.repeat else {
+            let overdue = self.time.map_or(0, |_| OVERDUE_DAYS);
+            let from = today.checked_sub_signed(TimeDelta::days(overdue))?;
+            return (!self.done && self.day >= from).then_some(self.day);
+        };
+        let mut from = today;
+        loop {
+            let day = repeat.next(self.day, from)?;
+            let past = self.at(day).is_some_and(|at| at <= now);
+            if !past && !self.days.contains_key(&day) {
+                return Some(day);
+            }
+            from = day.succ_opt()?;
+        }
+    }
+
+    /// More about it on `day`, in a line: until when it is put off, how it
+    /// repeats, and how its details start.
+    pub fn about(&self, day: NaiveDate, now: i64) -> String {
+        let snoozed = self
+            .snoozed(day, now)
+            .map(|until| until.format("snoozed until %H:%M").to_string());
+        let repeat = self.repeat.map(|repeat| repeat.to_string());
+        let details = self.details.lines().map(str::trim).find(|l| !l.is_empty());
+        let about = [snoozed.as_deref(), repeat.as_deref(), details];
+        let about: Vec<&str> = about.into_iter().flatten().collect();
+        about.join(" · ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::planner::{Planner, parse};
+    use chrono::{DateTime, Local, TimeZone};
+
+    /// On Wednesday, December 30, 2026.
+    fn at(hour: u32, minute: u32) -> DateTime<Local> {
+        let at = Local.with_ymd_and_hms(2026, 12, 30, hour, minute, 0);
+        at.unwrap()
+    }
+
+    /// Item ids count from 1.
+    fn planner(texts: &[&str]) -> Planner {
+        let (mut planner, now) = (Planner::in_memory(), at(10, 0));
+        for text in texts {
+            let draft = parse(text, now.date_naive(), now, "").unwrap();
+            planner.add(draft, now.timestamp());
+        }
+        planner
+    }
+
+    /// `28 call!`: the day and the title, `!` when it is overdue.
+    fn listed(planner: &Planner, query: &str, now: DateTime<Local>) -> Vec<String> {
+        let mut ranker = Ranker::default();
+        let listed = agenda(planner.items(), query, now.timestamp(), &mut ranker);
+        let text = |l: &Listed| {
+            let overdue = if l.overdue { "!" } else { "" };
+            format!("{} {}{overdue}", l.day.format("%-d"), l.item.title)
+        };
+        listed.iter().map(text).collect()
+    }
+
+    #[test]
+    fn what_is_overdue_comes_before_what_is_to_come() {
+        let mut planner = planner(&[
+            "2027-01-04 rent",
+            "today buy milk",
+            "today 14:00 call",
+            "yesterday note past",
+            "2026-12-23 9:00 week old",
+            "2026-12-22 9:00 older",
+            "today 9:00 report",
+            "every day 9:30 standup",
+            "every wednesday water plants",
+            "every friday 8:00 bins",
+        ]);
+        let all = [
+            "23 week old!",
+            "30 report!",
+            "30 call",
+            "30 buy milk",
+            "30 water plants",
+            "31 standup",
+            "1 bins",
+            "4 rent",
+        ];
+        assert_eq!(listed(&planner, " ", at(10, 0)), all);
+        // Ticked off or left out, a repeat is listed on the next day it has.
+        let day = |text: &str| text.parse().unwrap();
+        planner.set_done(7, day("2026-12-30"), true);
+        planner.set_done(5, day("2026-12-23"), true);
+        planner.set_done(9, day("2026-12-30"), true);
+        planner.skip(8, day("2026-12-31"));
+        let left = [
+            "30 call!",
+            "30 buy milk",
+            "1 bins",
+            "1 standup",
+            "4 rent",
+            "6 water plants",
+        ];
+        assert_eq!(listed(&planner, "", at(14, 0)), left);
+    }
+
+    #[test]
+    fn a_repeat_put_off_stays_on_its_day() {
+        let mut planner = planner(&["every day 14:00 stretch"]);
+        planner.shown(planner.due(at(14, 0).timestamp())[0]);
+        assert_eq!(listed(&planner, "", at(14, 1)), ["31 stretch"]);
+        planner.snooze(1, at(15, 0).timestamp());
+        assert_eq!(listed(&planner, "", at(14, 1)), ["30 stretch!"]);
+        assert_eq!(listed(&planner, "", at(15, 0)), ["31 stretch"]);
+    }
+
+    #[test]
+    fn a_query_finds_titles_and_details_by_time() {
+        let mut planner = planner(&["friday call Marko", "14:00 invoice", "today buy milk"]);
+        planner.set_details(2, "Ask Ana first\nand call the bank");
+        let found = |query| listed(&planner, query, at(10, 0));
+        assert_eq!(found("call"), ["30 invoice", "1 call Marko"]);
+        assert_eq!(found("milk"), ["30 buy milk"]);
+        assert!(found("dentist").is_empty());
+        let item = planner.get(2).unwrap();
+        let now = at(10, 0).timestamp();
+        assert_eq!(item.about(item.day, now), "Ask Ana first");
+    }
+}

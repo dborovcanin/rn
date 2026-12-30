@@ -52,6 +52,7 @@ fn titles(items: Vec<&Item>) -> Vec<&str> {
 #[test]
 fn items_are_kept_between_runs() {
     let dir = Dir::new();
+    assert_eq!(Planner::read(&dir.0), Ok(Vec::new()));
     let mut planner = dir.open().unwrap();
     let call = planner.add(draft("friday 14:00 call"), 5);
     let milk = planner.add(draft("buy milk"), 6);
@@ -65,6 +66,7 @@ fn items_are_kept_between_runs() {
     planner.delete(gone);
     let items = planner.items().to_vec();
     drop(planner);
+    assert_eq!(Planner::read(&dir.0).as_ref(), Ok(&items));
 
     let planner = dir.open().unwrap();
     assert_eq!(planner.items(), items);
@@ -150,6 +152,7 @@ fn a_store_that_cannot_be_used_is_an_error_and_left_alone() {
     dir.sql("PRAGMA user_version = 2");
     let newer = "planner.db is from a newer version of rn";
     assert_eq!(dir.open().err().unwrap(), newer);
+    assert_eq!(Planner::read(&dir.0).unwrap_err(), newer);
     dir.sql("PRAGMA user_version = 1");
     assert_eq!(dir.open().unwrap().items().len(), 1);
 

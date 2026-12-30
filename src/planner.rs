@@ -2,11 +2,13 @@
 //! time is a reminder, one without a note. All of them are held in memory by
 //! the daemon and kept in `$XDG_DATA_HOME/rn/planner.db`.
 
+mod agenda;
 mod due;
 mod parse;
 mod repeat;
 mod store;
 
+pub use agenda::{Listed, agenda, when};
 pub use due::Due;
 pub use parse::{Draft, parse};
 pub use repeat::Repeat;
@@ -114,6 +116,11 @@ impl Planner {
             last_id,
             writer: Writer::start(conn, failed)?,
         })
+    }
+
+    /// The items in `dir`, for reading only.
+    pub fn read(dir: &Path) -> Result<Vec<Item>, String> {
+        store::read_only(dir)
     }
 
     /// One of its own, not in a file.

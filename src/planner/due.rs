@@ -27,7 +27,7 @@ fn moment(
         .find_map(|local| zone(local).earliest())
 }
 
-fn local_day(at: i64) -> Option<NaiveDate> {
+pub(super) fn local_day(at: i64) -> Option<NaiveDate> {
     Some(
         DateTime::from_timestamp(at, 0)?
             .with_timezone(&Local)

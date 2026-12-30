@@ -4,7 +4,7 @@
 
 use super::{DayState, Item, Repeat};
 use chrono::{NaiveDate, NaiveTime};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::sync::mpsc;
@@ -61,6 +61,23 @@ pub(super) fn open(dir: &Path) -> Result<Connection, String> {
     let version = prepare(&mut conn).map_err(|e| e.to_string())?;
     supported(version)?;
     Ok(conn)
+}
+
+/// The items in `dir`, read without changing anything; none without a store.
+pub(super) fn read_only(dir: &Path) -> Result<Vec<Item>, String> {
+    let path = dir.join("planner.db");
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let read = || {
+        let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(Duration::from_secs(2))?;
+        let version = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        Ok((version, conn))
+    };
+    let (version, conn) = read().map_err(|e: rusqlite::Error| e.to_string())?;
+    supported(version)?;
+    load(&conn).map(|(items, _)| items)
 }
 
 #[cfg(test)]
