@@ -1718,6 +1718,15 @@ fn output_scripts_stream_into_their_view_and_stop_on_hide() {
     assert!(!session.path("home").join("late").exists());
 }
 
+/// Waits for the command whose output is shown to end well.
+fn wait_done(session: &Session) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !session.rn(&["footer"]).0.contains("Done") {
+        assert!(std::time::Instant::now() < deadline, "still running");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Waits for `file` under the session's home, and reads it.
 fn wait_file(session: &Session, file: &str) -> String {
     let path = session.path("home").join(file);
@@ -3528,6 +3537,8 @@ fn commands_run_in_the_shell_set_with_its_config() {
         assert_eq!(session.rows()[0][1], format!("{name} · Home directory"));
         session.rn(&["press", "Return"]);
         session.wait_titles(shell, |t| t == ["hello", "ok"]);
+        // The next one waits for its end, which comes after its output.
+        wait_done(&session);
         // What is typed over the output runs in it too.
         session.rn(&["type", "greet"]);
         session.rn(&["press", "Return"]);

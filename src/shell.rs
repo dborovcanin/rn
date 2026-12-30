@@ -129,7 +129,8 @@ impl Shell {
             Self::Fish => fish(&String::from_utf8_lossy(text)),
             Self::Zsh => zsh(&String::from_utf8_lossy(&unmetafy(text))),
         };
-        if cut && !commands.is_empty() {
+        // `bash` leaves it out itself.
+        if cut && self != Self::Bash && !commands.is_empty() {
             commands.remove(0);
         }
         commands.reverse();
@@ -181,7 +182,7 @@ pub fn own_words(program: &Path, stderr: &str) -> String {
 /// One a line. With `HISTTIMEFORMAT` each has a line `#<time>` before it,
 /// and all the lines up to the next are its own; without, Bash itself
 /// cannot tell the lines of one command from several. A `cut` text starts
-/// inside a command, which goes on up to the first time, if there is one.
+/// inside a command, left out: up to the first time, else that line.
 fn bash(text: &str, cut: bool) -> Vec<String> {
     let time = |line: &str| {
         line.strip_prefix('#')
@@ -190,11 +191,11 @@ fn bash(text: &str, cut: bool) -> Vec<String> {
     let mut commands: Vec<String> = Vec::new();
     let mut timed = false;
     let first = if cut {
-        text.lines().position(time)
+        text.lines().position(time).unwrap_or(1)
     } else {
-        None
+        0
     };
-    for line in text.lines().skip(first.unwrap_or(0)) {
+    for line in text.lines().skip(first) {
         match commands.last_mut() {
             _ if time(line) => {
                 timed = true;
@@ -355,7 +356,7 @@ mod tests {
         let all =
             format!("#1700000000\nif x; then\n{lines}fi\n#1700000001\npwd\n#1700000002\nls\n");
         std::fs::write(&path, all).unwrap();
-        assert_eq!(Shell::Bash.read_from(&path), ["ls"]);
+        assert_eq!(Shell::Bash.read_from(&path), ["ls", "pwd"]);
 
         let many: String = (0..MOST + 10).map(|i| format!("echo {i}\n")).collect();
         std::fs::write(&path, many).unwrap();
