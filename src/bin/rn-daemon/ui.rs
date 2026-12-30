@@ -750,6 +750,12 @@ impl Launcher {
         let _ = self.reminders.set(reminders);
     }
 
+    /// Shows the calendar on `day`.
+    pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate) {
+        let view = views::index("calendar").expect("a calendar view");
+        self.open(view, &day.to_string());
+    }
+
     fn clip_state(&self) -> ClipState {
         self.background
             .borrow()

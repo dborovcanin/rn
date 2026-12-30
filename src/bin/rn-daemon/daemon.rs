@@ -89,7 +89,12 @@ pub fn run() -> ExitCode {
         }
     });
     launcher.set_background(background.clone());
-    let reminders = Reminders::start();
+    let open = Rc::downgrade(&launcher);
+    let reminders = Reminders::start(move |day| {
+        if let Some(launcher) = open.upgrade() {
+            launcher.open_day(day);
+        }
+    });
     launcher.set_reminders(reminders.clone());
     let exiting = launcher.clone();
     let main_loop = glib::MainLoop::new(None, false);

@@ -3,6 +3,7 @@
 //! shown once the notification service has it: at login the daemon can be up
 //! before that service, and what fails is tried again.
 
+use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use rn::clipboard::now;
 use rn::planner::{Due, Item, Planner};
@@ -13,9 +14,13 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
+/// Seconds after its time from which a reminder was missed.
+const LATE: i64 = 90;
 /// What could not be shown is tried again after 2, 4, 8, 16 and 32 seconds,
 /// then every minute with the launcher's tick.
 const RETRIES: u32 = 5;
+/// Reminders listed in the one notification for several missed.
+const LISTED: usize = 6;
 
 pub struct Reminders {
     /// Else why there is none.
@@ -26,6 +31,8 @@ pub struct Reminders {
     /// An error to tell the user of.
     untold: RefCell<Option<String>>,
     retries: Cell<u32>,
+    /// Shows a day's items.
+    open: Box<dyn Fn(chrono::NaiveDate)>,
     me: Weak<Self>,
 }
 
@@ -33,11 +40,20 @@ struct Notice {
     summary: String,
     /// Markup.
     body: String,
+    actions: &'static [&'static str],
 }
+
+const ONE: &[&str] = &[
+    "--action=default=Open",
+    "--action=snooze-10=Snooze 10 minutes",
+    "--action=snooze-60=Snooze 1 hour",
+    "--action=done=Done",
+];
+const SEVERAL: &[&str] = &["--action=default=Open"];
 
 impl Reminders {
     /// Reads the planner in the background, then shows what is due.
-    pub fn start() -> Rc<Self> {
+    pub fn start(open: impl Fn(chrono::NaiveDate) + 'static) -> Rc<Self> {
         let timer = Timer::new()
             .inspect_err(|error| eprintln!("rn: reminders come up to a minute late: {error}"))
             .ok();
@@ -47,6 +63,7 @@ impl Reminders {
             pending: RefCell::default(),
             untold: RefCell::default(),
             retries: Cell::new(0),
+            open: Box::new(open),
             me: me.clone(),
         });
         if let Some(timer) = &this.timer {
@@ -114,6 +131,7 @@ impl Reminders {
             let notice = Notice {
                 summary: "Planner".into(),
                 body: glib::markup_escape_text(&error).into(),
+                actions: &[],
             };
             self.show(notice, Vec::new(), Some(error));
         }
@@ -122,10 +140,19 @@ impl Reminders {
             let now = now();
             let mut due = planner.due(now);
             due.retain(|due| !self.pending.borrow().contains(&due.id));
-            for due in due {
-                if let Some(item) = planner.get(due.id) {
-                    notices.push((one(item), vec![due]));
-                }
+            let found = |due: &Due| planner.get(due.id).map(|item| (*due, item));
+            let (late, on_time): (Vec<Due>, Vec<Due>) =
+                due.into_iter().partition(|due| now - due.at >= LATE);
+            let late: Vec<(Due, &Item)> = late.iter().filter_map(found).collect();
+            if let [(due, item)] = late[..] {
+                notices.push((one(item, &missed(&due, item)), vec![due]));
+            } else if !late.is_empty() {
+                let about = late.iter().map(|(due, _)| *due).collect();
+                notices.push((several(&late), about));
+            }
+            for (due, item) in on_time.iter().filter_map(found) {
+                let time = item.time.map(|time| time.format("%H:%M").to_string());
+                notices.push((one(item, &time.unwrap_or_default()), vec![due]));
             }
             if let Some(timer) = &self.timer {
                 timer.set(planner.next_due(now));
@@ -136,13 +163,15 @@ impl Reminders {
         }
     }
 
-    /// Shows `notice`. `error` is told again when that fails.
+    /// Shows `notice`, then waits for its answer. `error` is told again when
+    /// that fails.
     fn show(&self, notice: Notice, about: Vec<Due>, error: Option<String>) {
         let ids: Vec<i64> = about.iter().map(|due| due.id).collect();
         self.pending.borrow_mut().extend(&ids);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
-            let shown = notice.send().await;
+            let answer = notice.send().await;
+            let shown = answer.is_some() || notice.send_plain().await;
             let Some(this) = me.upgrade() else { return };
             this.pending.borrow_mut().retain(|id| !ids.contains(id));
             if !shown {
@@ -154,6 +183,14 @@ impl Reminders {
             this.retries.set(0);
             let shown = |planner: &mut Planner| about.iter().for_each(|due| planner.shown(*due));
             let _ = this.change(shown);
+            // It can be up for days.
+            drop(this);
+            let Some(answer) = answer else { return };
+            let answer = answer.read_line_utf8_future(glib::Priority::DEFAULT).await;
+            if let (Ok(Some(answer)), Some(this), Some(due)) = (answer, me.upgrade(), about.first())
+            {
+                this.answered(&answer, due, about.len() > 1);
+            }
         });
     }
 
@@ -170,37 +207,95 @@ impl Reminders {
             }
         });
     }
+
+    fn answered(&self, answer: &str, due: &Due, several: bool) {
+        if answer == "default" {
+            (self.open)(if several {
+                rn::calendar::today()
+            } else {
+                due.day
+            });
+        } else if answer == "done" {
+            let _ = self.change(|planner| planner.set_done(due.id, due.day, true));
+        } else if let Some(minutes) = answer.strip_prefix("snooze-").and_then(|m| m.parse().ok()) {
+            let minutes: i64 = minutes;
+            let _ = self.change(|planner| planner.snooze(due.id, now() + 60 * minutes));
+        }
+    }
 }
 
-fn one(item: &Item) -> Notice {
+/// `Missed at 14:30`, with the day unless it is today.
+fn missed(due: &Due, item: &Item) -> String {
     let time = item.time.unwrap_or_default().format("%H:%M");
-    let details = glib::markup_escape_text(&item.details);
+    if due.day == rn::calendar::today() {
+        format!("Missed at {time}")
+    } else {
+        format!("Missed on {} at {time}", due.day.format("%a %-d %b"))
+    }
+}
+
+fn one(item: &Item, when: &str) -> Notice {
+    let mut body = when.to_string();
+    for line in item.details.lines().take(LISTED) {
+        body.push('\n');
+        body.push_str(&glib::markup_escape_text(line));
+    }
     Notice {
         summary: item.title.clone(),
-        body: format!("{time}\n{details}").trim_end().into(),
+        body,
+        actions: ONE,
+    }
+}
+
+fn several(late: &[(Due, &Item)]) -> Notice {
+    let mut lines: Vec<String> = late
+        .iter()
+        .take(LISTED)
+        .map(|(due, item)| {
+            let time = item.time.unwrap_or_default().format("%H:%M");
+            let title = glib::markup_escape_text(&item.title);
+            format!("{} {time}  {title}", due.day.format("%a %-d %b"))
+        })
+        .collect();
+    if late.len() > LISTED {
+        lines.push(format!("and {} more", late.len() - LISTED));
+    }
+    Notice {
+        summary: format!("{} missed reminders", late.len()),
+        body: lines.join("\n"),
+        actions: SEVERAL,
     }
 }
 
 impl Notice {
-    /// Has `notify-send` show it; whether it did.
-    async fn send(&self) -> bool {
-        let argv = [
-            "notify-send",
-            "--app-name=rn",
-            "--icon=rn",
-            "--urgency=critical",
-            "--",
-            &self.summary,
-            &self.body,
-        ];
-        let flags = gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE;
-        match gio::Subprocess::newv(&argv.map(OsStr::new), flags) {
-            Ok(process) => process.wait_check_future().await.is_ok(),
-            Err(error) => {
-                eprintln!("rn: cannot run notify-send: {error}");
-                false
-            }
+    /// Has `notify-send` show it: where the answer will be, once it is up.
+    async fn send(&self) -> Option<gio::DataInputStream> {
+        let mut args = vec!["--print-id"];
+        args.extend(self.actions);
+        let output = self.run(&args)?.stdout_pipe()?;
+        let output = gio::DataInputStream::new(&output);
+        let id = output.read_line_utf8_future(glib::Priority::DEFAULT).await;
+        id.ok().flatten().map(|_| output)
+    }
+
+    /// Without actions, for a `notify-send` that has none; whether it is up.
+    async fn send_plain(&self) -> bool {
+        match self.run(&[]) {
+            Some(process) => process.wait_check_future().await.is_ok(),
+            None => false,
         }
+    }
+
+    fn run(&self, options: &[&str]) -> Option<gio::Subprocess> {
+        let mut argv = vec!["notify-send", "--app-name=rn", "--icon=rn"];
+        argv.push("--urgency=critical");
+        argv.extend(options);
+        argv.extend(["--", &self.summary, &self.body]);
+        let argv: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
+        let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
+        gio::Subprocess::newv(&argv, flags)
+            .inspect_err(|error| eprintln!("rn: cannot run notify-send: {error}"))
+            .ok()
     }
 }
 
