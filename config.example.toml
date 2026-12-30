@@ -69,8 +69,9 @@ animations = true
 #
 # prefix = "app": "app:" typed in root opens the view, in place of its default
 # prefix, which a script or a web engine can then have; "" for none. "=" is
-# typed without the colon, and "!" stays the shell command's. A script's prefix is its own "# @prefix" line, a web
-# engine's is below. "rn check" lists them all, and any taken twice.
+# typed without the colon, and "!" stays the shell command's. A script's
+# prefix is its own "# @prefix" line, a web engine's is below. "rn check"
+# lists them all, and any taken twice.
 #   [views.apps]
 #   compact = true
 #   prefix = "app"
@@ -127,6 +128,17 @@ id = "rs"
 name = "docs.rs"
 url = "https://docs.rs/releases/search?query={query}"
 prefix = "rs"
+
+[shell]
+# What runs the commands typed after "!" in root: "bash", "fish", "zsh", or
+# "auto" for your login shell ($SHELL; Bash when it is none of these).
+program = "auto"
+# Run them with that shell's own config, so your aliases and functions work.
+# A config slow to load delays each command; false skips what only an
+# interactive shell reads.
+config = true
+# Ctrl+R searches that shell's history, and what you type is completed from it.
+history = true
 
 [ai]
 # The AI chat: Tab in an empty root search, or "ai: question". It talks to

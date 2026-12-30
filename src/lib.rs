@@ -29,6 +29,7 @@ pub mod query;
 pub mod quick;
 pub mod rank;
 pub mod scripts;
+pub mod shell;
 #[cfg(test)]
 mod testing;
 pub mod theme;

@@ -290,6 +290,7 @@ fn check() -> ExitCode {
         println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
     }
     warnings.append(&mut config.view_warnings());
+    warnings.extend(rn::shell::Shell::configured(&config.shell.program).1);
     warnings.append(&mut rn::translate::configured(&config.translate.languages).1);
     let rn::config::Config { web, quick, .. } = config;
     let (prefixes, mut wrong) = rn::web::prefixes(&web, &view_prefixes);

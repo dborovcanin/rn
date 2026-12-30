@@ -19,6 +19,7 @@ pub struct Config {
     pub weather: Weather,
     pub translate: Translate,
     pub ai: Ai,
+    pub shell: Shell,
     /// The quick action menus by name, read by `quick::menus`, which
     /// reports a mistake in one action and keeps the rest.
     pub quick: toml::Table,
@@ -58,6 +59,28 @@ impl Config {
                     .then(|| format!("views.{name}: always opens full; compact is ignored"))
             })
             .collect()
+    }
+}
+
+/// `!` commands in root.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Shell {
+    /// What runs them: "auto" for the login shell, "bash", "fish" or "zsh".
+    pub program: String,
+    /// Run with that shell's own config: aliases, functions, variables.
+    pub config: bool,
+    /// Search its history with Ctrl+R, and suggest commands from it.
+    pub history: bool,
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Self {
+            program: "auto".into(),
+            config: true,
+            history: true,
+        }
     }
 }
 
