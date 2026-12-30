@@ -363,6 +363,8 @@ conflicts.
 | Ctrl+Return | run a `!` command silently, search text in a folder, open a file's folder, or copy a calculation with its expression (just the number for temperatures) |
 | Shift+Return | run a `!` command in the configured terminal, run a selected program directly, or open a terminal for other files and folders |
 | Ctrl+C | copy selected text, a file or folder path, or finished command output |
+| Ctrl+R | after `!`: search your shell's history |
+| Right, End | after `!`: take the suggested command |
 | Ctrl+W | delete the word before the cursor, in any field |
 | Ctrl+P | pin or unpin a clipboard entry (pinned ones are never evicted) |
 | Delete | remove a clipboard entry (with the cursor at the end of the field) |
@@ -389,6 +391,13 @@ the terminal configured under `[files]`.
 `[shell] program` picks another shell: `bash`, `fish` or `zsh`. Commands run
 with that shell's own config, so aliases and functions work. If yours is slow
 to load, `config = false` leaves out what only an interactive shell reads.
+
+While you type, the newest matching command of your shell's history appears
+in grey after the cursor; Right or End takes it. Ctrl+R searches the history
+for what is typed, and pressed again goes to the next result. Return puts the
+selected command in the field without running it, and Escape goes back. The
+commands you run in rn are not added to the history, and `rn query` and
+`rn api` do not list it. `[shell] history = false` turns both off.
 
 ### Actions on a result
 
@@ -590,7 +599,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[quick]` | the quick action menus |
-| `[shell]` | the shell `!` commands run in, and whether with its config |
+| `[shell]` | the shell `!` commands run in, and whether with its config and history |
 | `[ai]` | the default AI tool, and each one's model and effort |
 
 Set `[window]` `width` and `height` in logical pixels. The defaults are

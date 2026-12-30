@@ -3433,6 +3433,63 @@ fn bash_requires_activation_and_streams_output() {
     panic!("silent command did not run");
 }
 
+/// A session whose login shell is fish, with `commands` in its history.
+fn session_with_history(commands: &[&str]) -> Option<Session> {
+    let mut session = Session::try_start()?;
+    session.set_env("SHELL", "/usr/bin/fish");
+    let dir = session.path("data/fish");
+    std::fs::create_dir_all(&dir).unwrap();
+    let entry = |c: &&str| format!("- cmd: {c}\n  when: 1700000000\n");
+    let text: String = commands.iter().map(entry).collect();
+    std::fs::write(dir.join("fish_history"), text).unwrap();
+    Some(session)
+}
+
+#[test]
+fn ctrl_r_searches_the_shells_history_and_fills_the_field() {
+    let history = [
+        "date > old",
+        "echo one",
+        "date > new",
+        "for i in 1\\n  echo $i\\nend",
+    ];
+    let Some(session) = session_with_history(&history) else {
+        return;
+    };
+    // Only for a command.
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "!"]);
+    assert!(session.rn(&["footer"]).0.contains("History"));
+    session.rn(&["press", "ctrl+r"]);
+    session.wait_titles("history", |t| {
+        t == [
+            "for i in 1 ↵   echo $i ↵ end",
+            "date > new",
+            "echo one",
+            "date > old",
+        ]
+    });
+    // Escape goes back to the command typed.
+    session.rn(&["type", "! date > old"]);
+    session.rn(&["press", "ctrl+r"]);
+    session.wait_titles("search", |t| t == ["date > old"]);
+    session.rn(&["press", "Escape"]);
+    session.wait_titles("back", |t| t == ["date > old"]);
+    assert!(session.rn(&["footer"]).0.contains("History"));
+    // The list follows the field.
+    session.rn(&["press", "ctrl+r"]);
+    session.rn(&["press", "ctrl+w"]);
+    session.wait_titles("again", |t| t == ["date > new", "date > old"]);
+    // Again: the next one. Return only fills the field; the next runs it.
+    session.rn(&["press", "ctrl+r"]);
+    session.rn(&["press", "Return"]);
+    session.wait_titles("filled", |t| t == ["date > old"]);
+    assert!(!session.path("home/old").exists());
+    session.rn(&["press", "Return"]);
+    wait_file(&session, "old");
+    assert!(!session.path("home/new").exists());
+}
+
 #[test]
 fn commands_run_in_the_shell_set_with_its_config() {
     let Some(session) = Session::try_start() else {
@@ -3486,6 +3543,34 @@ fn commands_run_in_the_shell_set_with_its_config() {
                 .any(|l| l.contains("not found") || l.contains("Unknown command"))
         });
     }
+}
+
+#[test]
+fn a_command_typed_is_completed_from_the_history() {
+    let Some(session) = session_with_history(&["echo first", "echo second"]) else {
+        return;
+    };
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "! ech"]);
+    // The history is read in the background.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while session.rn(&["press", "Right"]).0.contains("does nothing") {
+        assert!(std::time::Instant::now() < deadline, "nothing suggested");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.wait_titles("completed", |t| t == ["echo second"]);
+
+    // Not outside `!`, nor with the history off.
+    session.rn(&["type", "ech"]);
+    assert!(session.rn(&["press", "Right"]).0.contains("does nothing"));
+    let config = session.path("config/rn");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config.toml"), "[shell]\nhistory = false\n").unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["type", "! ech"]);
+    session.rn(&["press", "ctrl+r"]);
+    assert!(session.rn(&["footer"]).0.contains("history is off"));
+    assert!(session.rn(&["press", "Right"]).0.contains("does nothing"));
 }
 
 #[test]

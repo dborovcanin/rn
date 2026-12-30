@@ -37,7 +37,7 @@ use rn::process::{self, Event, Input, Limit, Outcome, Phase, Running};
 use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
-use rn::shell::Shell;
+use rn::shell::{self, Command, Shell};
 use rn::theme::Color;
 use rn::translate::{self, Language, Translated};
 use rn::views::{self, Kind, Prefixes, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
@@ -131,6 +131,8 @@ pub struct Launcher {
     clipboard_match: Cell<Color>,
     text_scale: Cell<f32>,
     entry: gtk::Entry,
+    /// The rest of a command from the shell's history, after the text typed.
+    suggestion: gtk::Label,
     chip: gtk::Label,
     bar: gtk::Box,
     /// "Ask AI Tab", right of the field in root.
@@ -189,9 +191,14 @@ pub struct Launcher {
     view: Cell<usize>,
     /// Which of `VIEWS` are the field alone until something is typed.
     compact: Cell<[bool; VIEWS.len()]>,
-    /// `[shell]`: what runs `!` commands.
+    /// `[shell]`: what runs `!` commands, and the commands in its history
+    /// while the window needs them.
     shell: Cell<Shell>,
     shell_config: RefCell<rn::config::Shell>,
+    commands: RefCell<Option<Vec<Command>>>,
+    commands_loading: Cell<bool>,
+    /// Ctrl+R: the rows are commands of the history, not the one typed.
+    recalling: Cell<bool>,
     /// The prefixes that open `VIEWS`.
     prefixes: RefCell<Prefixes>,
     window_size: Cell<(i32, i32)>,
@@ -360,8 +367,19 @@ impl Launcher {
         entry.set_placeholder_text(Some("Search"));
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         bar.add_css_class("bar");
+        let suggestion = gtk::Label::new(None);
+        suggestion.add_css_class("suggestion");
+        suggestion.set_halign(gtk::Align::Start);
+        suggestion.set_valign(gtk::Align::Start);
+        suggestion.set_single_line_mode(true);
+        suggestion.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        suggestion.set_can_target(false);
+        suggestion.set_visible(false);
+        let field = gtk::Overlay::new();
+        field.set_child(Some(&entry));
+        field.add_overlay(&suggestion);
         bar.append(&chip);
-        bar.append(&entry);
+        bar.append(&field);
         // Right of the field in root: Tab opens the chat, as in vicinae.
         let ask = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         ask.add_css_class("ask-ai");
@@ -435,6 +453,7 @@ impl Launcher {
             clipboard_match: Cell::new(clipboard_match),
             text_scale: Cell::new(text_scale),
             entry,
+            suggestion,
             chip,
             bar,
             ask,
@@ -496,6 +515,9 @@ impl Launcher {
             script: RefCell::default(),
             shell: Cell::new(shell),
             shell_config: RefCell::new(config.shell),
+            commands: RefCell::default(),
+            commands_loading: Cell::new(false),
+            recalling: Cell::new(false),
             prefixes: RefCell::new(prefixes),
             engines: RefCell::default(),
             engine_prefixes: RefCell::default(),
@@ -596,6 +618,14 @@ impl Launcher {
         }
         let this = self.clone();
         self.entry.connect_changed(move |_| this.changed());
+        if let Some(text) = self.field_text() {
+            let this = Rc::downgrade(self);
+            text.connect_scroll_offset_notify(move |_| {
+                if let Some(this) = this.upgrade() {
+                    this.place_suggestion();
+                }
+            });
+        }
         let this = self.clone();
         self.rows.connect_activate(move |i| {
             if this.actions.is_open() {
@@ -795,6 +825,7 @@ impl Launcher {
         }
         self.shell.set(configured_shell(&config.shell));
         *self.shell_config.borrow_mut() = config.shell;
+        self.commands.take();
         self.set_engines(config.web);
         self.set_quick_menus(&config.quick);
         *self.terminal.borrow_mut() = config.files.terminal;
@@ -2486,6 +2517,134 @@ impl Launcher {
         self.hide();
     }
 
+    /// The `!` command typed, in root or over the last one's output.
+    fn command_line(&self) -> Option<String> {
+        let text = self.entry.text();
+        match self.kind() {
+            Kind::Root => Some(text.strip_prefix('!')?.trim_start().into()),
+            _ => self
+                .command_output_shown()
+                .then(|| text.trim_start().into()),
+        }
+    }
+
+    /// Reads the shell's history, unless it was since the window was shown.
+    fn load_commands(&self) {
+        if !self.shell_config.borrow().history {
+            return;
+        }
+        let shell = self.shell.get();
+        if self.commands.borrow().is_some() || self.commands_loading.replace(true) {
+            return;
+        }
+        self.in_background(
+            move || shell.read(),
+            move |this, commands| {
+                this.commands_loading.set(false);
+                if !this.window.is_visible() || this.shell.get() != shell {
+                    return;
+                }
+                *this.commands.borrow_mut() = Some(commands);
+                if this.recalling.get() {
+                    this.refresh_inner(true);
+                } else {
+                    this.show_suggestion();
+                }
+            },
+        );
+    }
+
+    /// Suggests the rest of the `!` command typed, from the shell's history.
+    fn show_suggestion(&self) {
+        let line = self.command_line().filter(|_| !self.recalling.get());
+        if line.is_some() {
+            self.load_commands();
+        }
+        let commands = self.commands.borrow();
+        let rest = line
+            .zip(commands.as_ref())
+            .and_then(|(line, commands)| shell::suggest(commands, &line));
+        self.suggestion.set_text(rest.unwrap_or_default());
+        self.place_suggestion();
+    }
+
+    /// Puts the suggestion where the typed text ends. A text scrolled in its
+    /// field leaves no room for one.
+    fn place_suggestion(&self) {
+        let end = self
+            .field_text()
+            .filter(|text| !self.suggestion.text().is_empty() && text.scroll_offset() == 0)
+            .and_then(|text| {
+                let (cursor, _) = text.compute_cursor_extents(self.entry.text_length().into());
+                let end = gtk::graphene::Point::new(cursor.x(), cursor.y());
+                text.compute_point(&self.suggestion.parent()?, &end)
+            });
+        if let Some(end) = end {
+            self.suggestion.set_margin_start(end.x().round() as i32);
+            self.suggestion.set_margin_top(end.y().round() as i32);
+        }
+        self.suggestion.set_visible(end.is_some());
+    }
+
+    /// The text inside the search field.
+    fn field_text(&self) -> Option<gtk::Text> {
+        self.entry.delegate()?.downcast().ok()
+    }
+
+    /// Ctrl+R after `!`: lists the history; again, the next one in it.
+    fn recall(self: &Rc<Self>) {
+        if self.recalling.get() {
+            self.rows.step(1);
+            return;
+        }
+        let Some(line) = self.command_line() else {
+            return;
+        };
+        if !self.shell_config.borrow().history {
+            self.footer.set_status("[shell] history is off");
+            return;
+        }
+        if self.command_output_shown() {
+            // Leaving its output would stop it, unasked.
+            if self.running.borrow().is_some() {
+                self.footer.set_status("Still running · Esc stops it");
+                return;
+            }
+            self.set_view(0);
+            self.set_query(&format!("! {line}"));
+            self.entry.set_position(-1);
+        }
+        self.recalling.set(true);
+        self.load_commands();
+        self.refresh();
+    }
+
+    /// The shell's commands found for `line`; none while they are read.
+    fn command_rows(&self, line: &str) -> Vec<Row> {
+        let commands = self.commands.borrow();
+        let Some(commands) = commands.as_ref() else {
+            return Vec::new();
+        };
+        let row = |title: String, action: Action| Row {
+            title,
+            subtitle: String::new(),
+            icon: Icon::Name("utilities-terminal".into()),
+            accessory: String::new(),
+            action,
+            card: None,
+        };
+        let mut ranker = self.ranker.borrow_mut();
+        let found = shell::search(&mut ranker, commands, line, ROOT_APP_CANDIDATES);
+        if found.is_empty() {
+            let title = format!("Nothing found in the {} history", self.shell.get().name());
+            return vec![row(title, Action::Nothing)];
+        }
+        found
+            .into_iter()
+            .map(|c| row(c.0.replace('\n', " ↵ "), Action::Recall(c.0.clone())))
+            .collect()
+    }
+
     fn run_command_line(self: &Rc<Self>, silent: bool, terminal: bool) {
         let text = self.entry.text();
         let line = match text.strip_prefix('!') {
@@ -2749,6 +2908,11 @@ impl Launcher {
         self.preview.clear();
         self.cancel_favicons();
         self.clip.borrow_mut().take();
+        self.recalling.set(false);
+        if self.commands.take().is_some() {
+            // Read and listed again when shown.
+            self.settled.set(false);
+        }
         // glibc keeps what was freed unless asked to hand it back.
         let me = self.me.clone();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
@@ -2774,6 +2938,7 @@ impl Launcher {
         self.cancel_lookup();
         self.engine.set(None);
         self.quick.take();
+        self.recalling.set(false);
         self.script_rows.take();
         self.dialog.close();
         if self.script.borrow_mut().take().is_some() {
@@ -3065,9 +3230,14 @@ impl Launcher {
         }
         self.ask
             .set_visible(kind == Kind::Root && !text.starts_with('!'));
+        if !(kind == Kind::Root && text.starts_with('!')) {
+            self.recalling.set(false);
+        }
+        self.show_suggestion();
         // Always one on top in root, so typing leaves the rows in place.
         self.rows.set_headings(match kind {
             Kind::Root if text.is_empty() => Headings::All("Suggestions"),
+            Kind::Root if self.recalling.get() => Headings::All("History"),
             Kind::Root if text.starts_with('!') => Headings::All("Command"),
             Kind::Root if text == ":" => Headings::All("Prefixes"),
             Kind::Root => Headings::Results,
@@ -3086,6 +3256,11 @@ impl Launcher {
             Kind::Ai => {
                 self.files.cancel(generation);
                 self.rows.set(Vec::new(), false);
+            }
+            Kind::Root if self.recalling.get() => {
+                self.files.cancel(generation);
+                let rows = self.command_rows(text[1..].trim_start());
+                self.rows.set(rows, keep_selection);
             }
             Kind::Root if text.starts_with('!') => {
                 self.files.cancel(generation);
@@ -4182,6 +4357,24 @@ impl Launcher {
             } else {
                 self.open_actions();
             }
+        } else if key == gdk::Key::Escape && self.recalling.replace(false) {
+            self.refresh();
+        } else if ctrl
+            && !shift
+            && matches!(key, gdk::Key::r | gdk::Key::R)
+            && self.command_line().is_some()
+        {
+            self.recall();
+        } else if matches!(key, gdk::Key::Right | gdk::Key::End | gdk::Key::KP_End)
+            && !ctrl
+            && !shift
+            && at_end
+            && self.suggestion.get_visible()
+            && self.entry.selection_bounds().is_none()
+        {
+            let text = format!("{}{}", self.entry.text(), self.suggestion.text());
+            self.entry.set_text(&text);
+            self.entry.set_position(-1);
         } else if key == gdk::Key::Escape {
             self.hide_on_escape_release.set(true);
         } else if ctrl
@@ -4240,6 +4433,7 @@ impl Launcher {
         {
             self.rows.step(-1);
         } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && !self.recalling.get()
             && (self.kind() == Kind::Root && self.entry.text().starts_with('!')
                 || self.command_output_shown() && !self.entry.text().trim().is_empty())
         {
@@ -4505,6 +4699,12 @@ impl Launcher {
             Action::MoreFiles => self.more_files(),
             Action::Command => self.run_command_line(second, false),
             Action::CommandTerminal => self.run_command_line(false, true),
+            Action::Recall(command) => {
+                self.recalling.set(false);
+                self.set_query(&format!("! {command}"));
+                self.refresh();
+                self.present();
+            }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
             Action::Unavailable | Action::Nothing => {}
@@ -4662,6 +4862,11 @@ impl Launcher {
         };
         if self.has_actions(action.as_ref()) {
             hints.push(hint("Actions", &["Alt", "↵"]));
+        }
+        if self.recalling.get() {
+            hints.push(hint("Back", &["Esc"]));
+        } else if self.shell_config.borrow().history && self.command_line().is_some() {
+            hints.push(hint("History", &["Ctrl", "R"]));
         }
         if !self.fields.borrow().is_empty() {
             hints.push(hint("Next field", &["Tab"]));
@@ -4934,6 +5139,7 @@ fn first_hint(action: &Action) -> Option<Hint> {
         Action::Launch(_) | Action::OpenPath { .. } => "Open",
         Action::Copy { .. } | Action::Emoji(_) | Action::Translation(_) | Action::Clip(_) => "Copy",
         Action::Command | Action::Quick(_) => "Run",
+        Action::Recall(_) => "Use",
         Action::Script(_) => "Run script",
         Action::Select(_) => "Select",
         Action::Countdown(_) => return Some(hint("Cancel timer", &["Ctrl", "C"])),

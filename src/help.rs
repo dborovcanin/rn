@@ -73,6 +73,8 @@ const KEYS: &[(&str, &str)] = &[
     ),
     ("Ctrl+C", "copy the selected text, path or output"),
     ("Ctrl+P, Delete", "pin or remove a clipboard entry"),
+    ("Ctrl+R", "after !: search your shell's history"),
+    ("Right, End", "after !: take the suggested command"),
     ("Tab", "ask AI what is typed in root"),
     ("Backspace", "in an empty field: back to root"),
     ("Escape", "close"),

@@ -56,6 +56,8 @@ pub enum Icon {
 pub enum Action {
     /// Runs the `!` command typed.
     Command,
+    /// Puts this command of the shell's history after `!`, to edit or run.
+    Recall(String),
     /// The `!` command typed, in a terminal.
     CommandTerminal,
     Terminal(String),

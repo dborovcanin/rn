@@ -182,6 +182,7 @@ window.rn {{ background: transparent; }}
 }}
 .bar entry {{ font-size: {entry}; min-height: 36px; padding: 4px 8px; }}
 .bar entry > text > placeholder {{ color: {placeholder}; }}
+.bar .suggestion {{ font-size: {entry}; color: {placeholder}; }}
 .bar entry selection {{ background: {entry_selection}; color: inherit; }}
 .bar entry.arg {{
   background: {pill}; border-radius: {item}px;
