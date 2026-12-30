@@ -6,6 +6,7 @@
 //! at most double a score, so a clearly better match still comes first,
 //! while among similar matches the one you use, or just edited, wins.
 
+use nucleo_matcher::chars::{normalize, to_lower_case};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::ops::Range;
@@ -126,23 +127,47 @@ impl Ranker {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let (mut order, mut inside, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for i in found {
-            let mut fit_in = |text: &str| {
-                let text = Utf32Str::new(text, &mut self.buf);
-                fit(&pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
-            };
-            let name = items[i].name();
-            match fit_in(name) {
+            match self.name_fit(&pattern, items[i].name()) {
                 Some(Fit::Words) => order.push(i),
-                Some(Fit::Inside) => inside.push(i),
-                Some(Fit::Scattered) if !name.contains(char::is_whitespace) => inside.push(i),
-                _ if fit_in(items[i].haystack()) == Some(Fit::Words) => rest.push(i),
-                _ => {}
+                Some(_) => inside.push(i),
+                None if self.fit_in(&pattern, items[i].haystack()) == Some(Fit::Words) => {
+                    rest.push(i)
+                }
+                None => {}
             }
         }
         order.append(&mut inside);
         let names = order.len();
         order.append(&mut rest);
         (order, names)
+    }
+
+    /// Indices into `items` of what `query` finds, in their order: in names
+    /// as `names_first` does, else where every word of it starts one of the
+    /// haystack. That can be a long text, in which letters picked from here
+    /// and there would find anything, and slowly.
+    pub fn find<T: Item>(&mut self, items: &[T], query: &str) -> Vec<usize> {
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let words: Vec<Vec<char>> = query
+            .split_whitespace()
+            .map(|word| word.chars().map(to_lower_case).collect())
+            .collect();
+        let mut found = |item: &T| {
+            self.name_fit(&pattern, item.name()).is_some()
+                || words.iter().all(|word| starts_word(item.haystack(), word))
+        };
+        (0..items.len()).filter(|i| found(&items[*i])).collect()
+    }
+
+    fn fit_in(&mut self, pattern: &Pattern, text: &str) -> Option<Fit> {
+        let text = Utf32Str::new(text, &mut self.buf);
+        fit(pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
+    }
+
+    /// `None` too for letters picked across the words of a name.
+    fn name_fit(&mut self, pattern: &Pattern, name: &str) -> Option<Fit> {
+        self.fit_in(pattern, name)
+            .filter(|fit| *fit != Fit::Scattered || !name.contains(char::is_whitespace))
     }
 
     /// The match score of every item `query` finds, with its index.
@@ -171,6 +196,31 @@ impl Ranker {
             })
             .collect()
     }
+}
+
+/// Whether a word of `text` starts with `word`, which is in lower case. As
+/// with the matcher, a letter without an accent finds those with one too.
+fn starts_word(text: &str, word: &[char]) -> bool {
+    let same = |c: char, wanted: char| match c.is_ascii() {
+        true => c.to_ascii_lowercase() == wanted,
+        false => {
+            // `normalize` does not know every capital letter.
+            let c = to_lower_case(c);
+            c == wanted || normalize(c) == wanted
+        }
+    };
+    let Some((first, rest)) = word.split_first() else {
+        return true;
+    };
+    let mut before = ' ';
+    text.char_indices().any(|(at, c)| {
+        let last = std::mem::replace(&mut before, c);
+        same(c, *first) && (!last.is_alphanumeric() || last.is_lowercase() && c.is_uppercase()) && {
+            let mut after = text[at..].chars().skip(1);
+            rest.iter()
+                .all(|w| after.next().is_some_and(|c| same(c, *w)))
+        }
+    })
 }
 
 /// A word of the query this long may match inside a word of the text.
@@ -341,6 +391,36 @@ mod tests {
         It("Foot", "Terminal"),
         It("Settings", "Firewall and more"),
     ];
+
+    #[test]
+    fn what_is_found_in_order_starts_words_of_the_rest() {
+        let mut ranker = Ranker::default();
+        for query in ["fi", "fire", "fo", "sett", "wall", "ngs"] {
+            let ranked = ranker.rank(ITEMS, query, usize::MAX);
+            let (mut expected, _) = ranker.names_first(ITEMS, query, ranked);
+            expected.sort_unstable();
+            assert_eq!(ranker.find(ITEMS, query), expected, "{query}");
+        }
+        let text = "Žurka: pozovi Anu i Čedu.\nKafić-bar, MacBook (hitno)";
+        for (query, found) in [
+            ("žurka", true),
+            ("zurka", true),
+            ("ŽURKA an", true),
+            ("cedu kaf", true),
+            ("čedu", true),
+            ("ćedu", false),
+            ("bar", true),
+            ("book", true),
+            ("(hit", true),
+            ("ozovi", false),
+            ("zurka sutra", false),
+            // Only the first letters of words.
+            ("zpa", false),
+        ] {
+            let found = if found { vec![0] } else { Vec::new() };
+            assert_eq!(ranker.find(&[It("x", text)], query), found, "{query}");
+        }
+    }
 
     #[test]
     fn highlight_ranges_follow_fuzzy_matches_and_utf8_boundaries() {

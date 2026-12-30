@@ -9,6 +9,8 @@ use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta};
 
 /// For how many days a reminder that was not ticked off is still listed.
 const OVERDUE_DAYS: i64 = 7;
+/// So many characters of a line of details are more than fit in a row.
+const MOST_SHOWN: usize = 160;
 
 /// An item on the day it is to be done; a repeat only on the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,10 +40,7 @@ pub fn agenda<'a>(
     if query.trim().is_empty() {
         return listed;
     }
-    let found = ranker.rank(&listed, query, usize::MAX);
-    let (mut found, _) = ranker.names_first(&listed, query, found);
-    // By time all the same.
-    found.sort_unstable();
+    let found = ranker.find(&listed, query);
     found.into_iter().map(|i| listed[i]).collect()
 }
 
@@ -115,7 +114,12 @@ impl Item {
             .snoozed(day, now)
             .map(|until| until.format("snoozed until %H:%M").to_string());
         let repeat = self.repeat.map(|repeat| repeat.to_string());
-        let details = self.details.lines().map(plain).find(|l| !l.is_empty());
+        // Of a long line no more is read than a row can show.
+        let start = |line: &str| {
+            let end = line.char_indices().nth(MOST_SHOWN);
+            plain(&line[..end.map_or(line.len(), |(end, _)| end)])
+        };
+        let details = self.details.lines().map(start).find(|l| !l.is_empty());
         let about: Vec<String> = [snoozed, repeat, details].into_iter().flatten().collect();
         about.join(" · ")
     }
@@ -217,5 +221,8 @@ mod tests {
         let item = planner.get(2).unwrap();
         let now = at(10, 0).timestamp();
         assert_eq!(item.about(item.day, now), "Ask Ana first");
+        planner.set_details(2, &"č".repeat(1000));
+        let about = planner.get(2).unwrap().about(at(10, 0).date_naive(), now);
+        assert_eq!(about, "č".repeat(MOST_SHOWN));
     }
 }

@@ -2,7 +2,10 @@
 //! Release build only: `make perf`. Budgets are about three times what was
 //! measured when set; raise one only with a reason in the commit.
 
+mod common;
+
 use chrono::{Days, Local, TimeZone};
+use common::Session;
 use rn::calendar::GRID_DAYS;
 use rn::planner::{Planner, agenda, parse};
 use rn::rank::Ranker;
@@ -20,8 +23,16 @@ const BUDGET_DUE_MS: f64 = 1.5;
 /// Listing what `rem:` does, for one key. Measured 0.3 ms.
 const BUDGET_AGENDA_MS: f64 = 1.0;
 
+/// Finding text in what `rem:` lists, with a thousand characters of details
+/// in each. Measured 1.4 ms.
+const BUDGET_DETAILS_MS: f64 = 5.0;
 /// Finding how each part of 10,000 characters of details looks, for one key.
 const BUDGET_LOOKS_MS: f64 = 1.0;
+/// A key in the window, which draws it later: one that edits the same
+/// details, and one in `rem:` with a thousand items like that. Measured 3 ms
+/// and 5 ms.
+const BUDGET_EDIT_MS: f64 = 10.0;
+const BUDGET_SEARCH_MS: f64 = 15.0;
 
 const TYPING: &[&str] = &[
     "tomorrow 9am call Ana about the contract",
@@ -82,7 +93,7 @@ fn a_full_planner_is_listed_at_once() {
     }
     let first = rn::calendar::grid(today)[0];
     let mut ranker = Ranker::default();
-    let [mut month, mut due, mut all, mut found] = [const { Vec::new() }; 4];
+    let [mut month, mut due, mut all, mut found, mut details] = [const { Vec::new() }; 5];
     for _ in 0..50 {
         time(&mut month, || {
             (planner.marks::<GRID_DAYS>(first), planner.on(today))
@@ -93,19 +104,69 @@ fn a_full_planner_is_listed_at_once() {
             agenda(planner.items(), "call number 7", at, &mut ranker)
         });
     }
+    fill_details(&mut planner);
+    for _ in 0..50 {
+        time(&mut details, || {
+            agenda(planner.items(), "zurka", at, &mut ranker)
+        });
+    }
     drop(planner);
     let _ = std::fs::remove_dir_all(&dir);
+    check("details search", BUDGET_DETAILS_MS, false, details);
     check("month", BUDGET_MONTH_MS, false, month);
     check("due", BUDGET_DUE_MS, false, due);
     check("agenda", BUDGET_AGENDA_MS, false, all);
     check("agenda search", BUDGET_AGENDA_MS, false, found);
 }
 
+/// Gives every item 1,000 characters, one word of them its own.
+fn fill_details(planner: &mut Planner) {
+    let text = "Pozovi Anu i Čedu, pitaj za račun; ".repeat(1_000 / 35);
+    let ids: Vec<i64> = planner.items().iter().map(|item| item.id).collect();
+    for id in ids {
+        planner.set_details(id, &format!("{text}Žurka{id}"));
+    }
+}
+
+/// 10,000 characters of Markdown.
+fn long_details() -> String {
+    let part = "## Agenda\n- [x] send the **draft** to *Ana*\n- [ ] agree on `dates`\n\n> yes\n\n";
+    part.repeat(10_000 / part.len())
+}
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn long_details_are_edited_and_searched_within_a_keystroke() {
+    let session = Session::start();
+    let failed = async_channel::unbounded().0;
+    let mut planner = Planner::open(&session.path("data/rn"), failed).unwrap();
+    let now = Local::now();
+    for i in 0..ITEMS {
+        let text = format!("2030-01-{:02} 14:30 call number {i}", 1 + i % 28);
+        let draft = parse(&text, now.date_naive(), now, "").unwrap();
+        planner.add(draft, i64::MAX);
+    }
+    fill_details(&mut planner);
+    drop(planner);
+    session.rn(&["open", "reminders", ""]);
+    session.wait_titles("the reminders", |rows| rows.len() == ITEMS);
+    let mut search = Vec::new();
+    for query in ["zurka", "zurka1", "call", "nothing"].repeat(5) {
+        search.push(session.rn(&["type", query]).1);
+    }
+    session.rn(&["type", "call"]);
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", &long_details()]);
+    let edit = (0..21).map(|_| session.rn(&["press", "ctrl+t"]).1);
+    let edit = edit.collect();
+    check("edit", BUDGET_EDIT_MS, false, edit);
+    check("search", BUDGET_SEARCH_MS, false, search);
+}
+
 #[test]
 #[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
 fn long_details_are_styled_within_a_keystroke() {
-    let part = "## Agenda\n- [x] send the **draft** to *Ana*\n- [ ] agree on `dates`\n\n> yes\n\n";
-    let text = part.repeat(10_000 / part.len());
+    let text = long_details();
     let mut times = Vec::new();
     for _ in 0..100 {
         time(&mut times, || rn::markdown::source::looks(&text));
