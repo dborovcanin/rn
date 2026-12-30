@@ -129,6 +129,8 @@ pub enum Action {
         day: chrono::NaiveDate,
         done: bool,
     },
+    /// Edits the longer text of this item.
+    ItemDetails(i64),
     ChangeItem {
         id: i64,
         day: chrono::NaiveDate,

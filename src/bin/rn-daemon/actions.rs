@@ -95,6 +95,7 @@ pub fn keys(key: gdk::Key, state: gdk::ModifierType) -> Option<String> {
         gdk::Key::Return | gdk::Key::KP_Enter => "↵",
         gdk::Key::Delete | gdk::Key::KP_Delete => "Del",
         gdk::Key::space => "Space",
+        gdk::Key::Tab => "Tab",
         gdk::Key::c | gdk::Key::C => "C",
         gdk::Key::p | gdk::Key::P => "P",
         _ => return None,

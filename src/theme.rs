@@ -277,6 +277,11 @@ textview, textview text {{ background: transparent; color: inherit; }}
   background-image: radial-gradient(circle, {on_accent} 2px, transparent 2.6px);
 }}
 .calendar-beside {{ border-right: 1px solid {line}; margin-right: 10px; }}
+.item-details {{ padding: 6px 10px; }}
+.item-details separator {{ background: {line}; min-height: 1px; }}
+.item-title {{ font-size: {entry}; font-weight: 600; }}
+.item-when {{ opacity: 0.6; font-size: {small}; }}
+.item-details textview {{ caret-color: {accent_hex}; }}
 .rows-empty {{ opacity: 0.6; padding: 24px 12px; }}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;

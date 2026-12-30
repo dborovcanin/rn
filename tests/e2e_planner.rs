@@ -314,6 +314,12 @@ fn a_narrow_window_shows_the_month_or_the_list() {
     session.rn(&["press", "Return"]);
     assert_eq!(shown(&session), ["2027-01-04", "buy milk||*"]);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "Two bottles"]);
+    assert_eq!(session.rows().len(), 1);
+    assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
+    session.rn(&["press", "Escape"]);
+    assert_eq!(shown(&session)[1], "buy milk|Two bottles|*");
     session.rn(&["press", "Right"]);
     assert_eq!(shown(&session), ["2027-01-05"]);
     session.rn(&["press", "BackSpace"]);
@@ -534,13 +540,14 @@ fn items_are_ticked_off_and_deleted_in_the_list() {
     // Alt+Return lists what can be done, with the keys for it.
     let actions = [
         "Edit||↵",
+        "Edit details||Tab",
         "Done||Space",
         "Delete this day||Del",
         "Delete every repeat||Ctrl+Del",
     ];
     assert_eq!(press("alt+Return"), actions);
     assert_eq!(press("space")[1], "standup|every weekday|*09:30");
-    assert_eq!(press("alt+Return")[1], "Not done||Space");
+    assert_eq!(press("alt+Return")[2], "Not done||Space");
     press("Escape");
 
     // Deleting asks, and Return alone does not do it.
@@ -590,9 +597,9 @@ fn a_reminder_is_snoozed_from_its_actions() {
     session.rn(&["open", "calendar", &day]);
     session.rn(&["press", "Return"]);
     session.rn(&["press", "alt+Return"]);
-    let actions = session.wait_titles("the actions", |rows| rows.len() == 5);
-    assert_eq!(actions[2..4], ["Snooze 10 minutes", "Snooze 1 hour"]);
-    for key in ["Down", "Down", "Down", "Return"] {
+    let actions = session.wait_titles("the actions", |rows| rows.len() == 6);
+    assert_eq!(actions[3..5], ["Snooze 10 minutes", "Snooze 1 hour"]);
+    for key in ["Down", "Down", "Down", "Down", "Return"] {
         session.rn(&["press", key]);
     }
     let rows = wait_rows(&session, |rows| rows.len() == 2);
@@ -601,4 +608,60 @@ fn a_reminder_is_snoozed_from_its_actions() {
     let planner = planner(&session);
     let left = planner.get(id).unwrap().snoozed_until.unwrap() - rn::clipboard::now();
     assert!((3580..=3600).contains(&left), "{left}");
+}
+
+#[test]
+fn details_are_stored_whichever_way_they_close() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    let ana = add_text(&mut prepared, "2030-01-07 14:00 call Ana");
+    add_text(&mut prepared, "2030-01-07 buy milk");
+    prepared.set_details(ana, "Invoice");
+    drop(prepared);
+    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let run = |command: &str, text: &str| {
+        session.rn(&[command, text]);
+        rows()
+    };
+    let open = || {
+        run("open", "calendar");
+        run("type", "2030-01-07");
+        run("press", "Return")
+    };
+    open();
+    let list = ["call Ana|Invoice|*14:00", "buy milk||"];
+    let editing = run("press", "Tab");
+    assert!(editing[0].ends_with("|Invoice"), "{editing:?}");
+    assert_eq!(editing[1..], list);
+    assert!(session.rn(&["footer"]).0.contains("\tSave Esc"));
+    // Keys that do something in the list are only text here.
+    for key in ["space", "Delete", "Down", "BackSpace", "Return"] {
+        assert_eq!(run("press", key)[1..], list, "{key}");
+    }
+    assert!(run("type", "Bring:\n- the invoice\n")[0].ends_with("|Bring: / - the invoice"));
+    let saved = run("press", "Escape");
+    assert_eq!(saved[1..], ["call Ana|Bring:|*14:00", "buy milk||"]);
+    assert!(saved[0].ends_with('|'), "{saved:?}");
+    // Back in the list, whose keys work again; the panel opens them too.
+    run("press", "Down");
+    assert_eq!(run("press", "alt+Return")[1], "Edit details||Tab");
+    run("press", "Tab");
+    run("type", "Two bottles");
+    assert_eq!(run("press", "ctrl+Return")[2], "buy milk|Two bottles|*");
+
+    // Hiding the window stores them, and so does the end of the daemon.
+    run("press", "Tab");
+    run("type", "Three");
+    session.rn(&["toggle"]);
+    assert!(rows().is_empty());
+    assert_eq!(open()[2], "buy milk|Three|");
+    run("press", "Tab");
+    run("type", "Four\n\n");
+    quit(&session);
+    let planner = planner(&session);
+    let details: Vec<&str> = planner.items().iter().map(|i| i.details.as_str()).collect();
+    assert_eq!(details, ["Four", "Three"]);
 }

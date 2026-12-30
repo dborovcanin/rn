@@ -9,6 +9,7 @@ mod calendar;
 mod chat;
 mod copy;
 mod daemon;
+mod details;
 mod dialog;
 mod favicons;
 mod file_preview;

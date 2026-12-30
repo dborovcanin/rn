@@ -70,6 +70,7 @@ impl Launcher {
     pub(super) fn update_calendar(&self) {
         let typed = self.typed();
         if typed.is_some() {
+            self.close_details();
             self.in_day.set(false);
         } else {
             self.editing.set(None);
@@ -215,13 +216,15 @@ impl Launcher {
             let action = Action::ChangeItem { id, day, change };
             choice(title, named_icon(icon), keys, action)
         };
-        let edit = Action::Item { id, day, done };
-        let mut rows = vec![choice(
-            "Edit",
-            named_icon("document-edit-symbolic"),
-            "↵",
-            edit,
-        )];
+        let edit = |title: &str, icon: &str, keys: &str, action| {
+            choice(title, named_icon(icon), keys, action)
+        };
+        let item = Action::Item { id, day, done };
+        let details = Action::ItemDetails(id);
+        let mut rows = vec![
+            edit("Edit", "document-edit-symbolic", "↵", item),
+            edit("Edit details", "text-x-generic-symbolic", "Tab", details),
+        ];
         rows.push(if done {
             let icon = "edit-undo-symbolic";
             change("Not done", icon, "Space", ItemChange::Done(false))
@@ -284,6 +287,74 @@ impl Launcher {
         }
     }
 
+    pub(super) fn details_open(&self) -> bool {
+        self.details.get().is_some_and(Details::is_open)
+    }
+
+    /// Edits the longer text of item `id`, in the month's place.
+    pub(super) fn open_details(&self, id: i64) {
+        let day = self.calendar().date();
+        let read = |item: &Item| {
+            let when = when(&Draft {
+                day,
+                ..item.draft()
+            });
+            (item.title.clone(), when, item.details.clone())
+        };
+        let Some((title, when, text)) = self.with_item(id, read) else {
+            return;
+        };
+        let details = self.details.get_or_init(|| {
+            let details = Details::new();
+            self.body.prepend(&details.root);
+            details
+        });
+        self.fit_calendar(self.calendar());
+        let (month, list) = (&self.calendar().root, &self.rows.scroller);
+        if month.is_mapped()
+            && let Some(month) = month.compute_bounds(&self.body)
+            && let Some(list) = list.compute_bounds(&self.body)
+        {
+            // Exactly as wide, its margin too, or the list would move.
+            let width = list.x() - month.x();
+            details.root.set_width_request(width as i32);
+        }
+        details.open(id, &title, &when, &text);
+        self.show_day(day);
+        self.show_hints();
+    }
+
+    /// Stores the details being edited, and shows the month again.
+    pub(super) fn close_details(&self) {
+        let Some((id, text)) = self.details.get().and_then(Details::close) else {
+            return;
+        };
+        self.entry.grab_focus();
+        if let Some(reminders) = self.reminders.get()
+            && let Err(error) = reminders.change(|planner| planner.set_details(id, &text))
+        {
+            self.footer.set_status(&format!("Not saved: {error}"));
+        }
+    }
+
+    /// Keys while the details are edited are theirs, but for closing them.
+    /// `None` when they are for the rest of the window.
+    pub(super) fn details_key(
+        &self,
+        key: gdk::Key,
+        state: gdk::ModifierType,
+    ) -> Option<glib::Propagation> {
+        let details = self.details.get().filter(|details| details.is_open())?;
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+        let focused = details.has_keys();
+        if focused && key != gdk::Key::Escape && !(ctrl && enter) {
+            return Some(glib::Propagation::Proceed);
+        }
+        self.close_details();
+        focused.then_some(glib::Propagation::Stop)
+    }
+
     fn list_beside_month(&self) -> bool {
         let (width, _) = self.window_size.get();
         width as f32 / self.text_scale.get() >= BESIDE_FROM
@@ -292,6 +363,18 @@ impl Launcher {
     pub(super) fn fit_calendar(&self, calendar: &Calendar) {
         let (size, scale) = (self.window_size.get(), self.text_scale.get());
         calendar.fit_window(size, scale, self.list_beside_month());
+        if let Some(details) = self.details.get() {
+            details
+                .root
+                .set_width_request(calendar.root.width_request());
+            details.root.set_hexpand(calendar.root.hexpands());
+            details
+                .root
+                .set_css_classes(&match self.list_beside_month() {
+                    true => vec!["item-details", "calendar-beside"],
+                    false => vec!["item-details"],
+                });
+        }
     }
 
     /// Whether the calendar view answers a query, with rows of their own.
@@ -325,8 +408,9 @@ impl Launcher {
         };
         calendar.show(day, marks);
         let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
-        calendar.root.set_visible(beside || !in_day);
-        self.rows.scroller.set_visible(beside || in_day);
+        let details = self.details_open();
+        calendar.root.set_visible(!details && (beside || !in_day));
+        self.rows.scroller.set_visible(beside || in_day && !details);
         if let Some(typed) = &typed {
             rows.insert(0, self.typed_row(typed));
         }
@@ -351,6 +435,7 @@ impl Launcher {
 
     /// Moves into the list of `day`'s items, to item `id` or the first.
     pub(super) fn enter_day(&self, day: NaiveDate, id: Option<i64>) {
+        self.close_details();
         self.set_query("");
         self.editing.set(None);
         self.calendar_day.set(day);
@@ -463,6 +548,7 @@ impl Launcher {
         };
         match key {
             gdk::Key::space => self.change_item(id, day, ItemChange::Done(!done)),
+            gdk::Key::Tab => self.open_details(id),
             gdk::Key::Delete | gdk::Key::KP_Delete => {
                 let all = ctrl.then_some(ItemChange::Delete);
                 self.ask_item(id, day, all.unwrap_or(ItemChange::Skip));
@@ -481,6 +567,7 @@ impl Launcher {
                 if self.rows.len() > 0 {
                     hints.push(hint("Edit", &["↵"]));
                     if room {
+                        hints.push(hint("Details", &["Tab"]));
                         hints.push(hint("Done", &["Space"]));
                     }
                 }

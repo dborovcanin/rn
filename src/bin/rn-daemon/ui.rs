@@ -9,6 +9,7 @@ use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
 use crate::copy::{Completion, Copies, CopyRequest};
 use crate::daemon;
+use crate::details::Details;
 use crate::dialog::Dialog;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
@@ -194,6 +195,7 @@ pub struct Launcher {
     editing: Cell<Option<(i64, chrono::NaiveDate)>>,
     /// The item the dialog asks about, its day, and the change.
     asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
+    details: OnceCell<Details>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -505,6 +507,7 @@ impl Launcher {
             in_day: Cell::new(false),
             editing: Cell::new(None),
             asked_item: Cell::new(None),
+            details: OnceCell::new(),
             output,
             footer,
             dialog: {
@@ -2942,6 +2945,7 @@ impl Launcher {
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.hide_on_escape_release.set(false);
         self.cancel_held.set(false);
+        self.close_details();
         self.close_actions();
         self.close_directory_picker();
         if self.window.is_visible() {
@@ -2988,6 +2992,7 @@ impl Launcher {
     }
 
     fn set_view(&self, view: usize) {
+        self.close_details();
         self.close_actions();
         let kind = VIEWS[view].kind;
         let chat = kind == Kind::Ai;
@@ -4336,6 +4341,9 @@ impl Launcher {
             self.dialog_key(key);
             return glib::Propagation::Stop;
         }
+        if let Some(propagation) = self.details_key(key, state) {
+            return propagation;
+        }
         // Repeats of a cancelling Ctrl+C, also once Ctrl is up: a plain C
         // could be a menu's key.
         if self.cancel_held.get() && matches!(key, gdk::Key::c | gdk::Key::C) {
@@ -4713,6 +4721,7 @@ impl Launcher {
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
             Action::Item { id, .. } => self.edit_item(id),
+            Action::ItemDetails(id) => self.open_details(id),
             Action::ChangeItem { id, day, change } => match change {
                 ItemChange::Skip | ItemChange::Delete => self.ask_item(id, day, change),
                 _ => self.change_item(id, day, change),
@@ -4816,6 +4825,7 @@ impl Launcher {
 
     /// Waits for what the background still has to store, for a clean exit.
     pub fn finish_writes(&self) {
+        self.close_details();
         self.frecency.borrow_mut().close();
         // The first may be running: again, it changes nothing.
         for write in self.clip_writes.take() {
@@ -4848,6 +4858,9 @@ impl Launcher {
             self.footer
                 .set_hints(&[hint("Choose action", &["↵"]), hint("Back", &["Esc"])]);
             return;
+        }
+        if self.details_open() {
+            return self.footer.set_hints(&[hint("Save", &["Esc"])]);
         }
         let action = self.current_action();
         let mut hints = match self.kind() {
@@ -4945,7 +4958,11 @@ impl Launcher {
             if !self.rows.scroller.get_visible() {
                 rows.clear();
             }
-            rows.insert(0, self.calendar().selection_texts());
+            let mut month = self.calendar().selection_texts();
+            if let Some(details) = self.details.get().filter(|d| d.is_open()) {
+                month[2] = details.text().replace('\n', " / ");
+            }
+            rows.insert(0, month);
         }
         rows
     }
@@ -4995,6 +5012,10 @@ impl Launcher {
         }
         if self.dialog.is_open() {
             return "error: a warning is open".into();
+        }
+        if let Some(details) = self.details.get().filter(|d| d.has_keys()) {
+            details.set_text(text);
+            return String::new();
         }
         let field = match self.focused_field() {
             _ if self.kind() == Kind::Ai => self.chat.input.clone(),
