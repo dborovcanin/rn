@@ -1,20 +1,26 @@
 //! What is typed as an item: when, and what. The day and the time are read
 //! from either end of the text, in any order, and the rest is the title:
-//! `friday 14:00 send invoice`, `call dentist tomorrow 9am`, `buy milk`.
+//! `friday 14:00 send invoice`, `call dentist tomorrow 9am`, `buy milk`,
+//! `every monday 10am standup`.
 
+use super::Repeat;
 use crate::calendar;
 use chrono::{DateTime, Local, NaiveDate, NaiveTime, TimeDelta, Timelike, Weekday};
 
 /// The most words that name a day or a time: `on Thu, Dec 31, 2026`.
 const MOST_WORDS: usize = 5;
+/// And a repeat with a time: `every mon, wed and fri at 5 pm`.
+const MOST_REPEAT_WORDS: usize = 8;
 
 /// An item as typed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Draft {
     pub title: String,
+    /// The first one, when it repeats.
     pub day: NaiveDate,
     /// A reminder's; a note has none.
     pub time: Option<NaiveTime>,
+    pub repeat: Option<Repeat>,
     /// The text names the day; else it is the one selected, or the day after
     /// for a time of today that has passed.
     pub day_named: bool,
@@ -28,9 +34,12 @@ impl Draft {
     }
 
     /// The draft as text that reads back as itself, for editing an item. The
-    /// day comes first, so that nothing in the title is taken for one.
+    /// day comes before the title, so that nothing in the title is taken for one.
     pub fn line(&self) -> String {
-        let mut line = self.day.to_string();
+        let mut line = match self.repeat {
+            Some(repeat) => format!("{repeat} from {}", self.day),
+            None => self.day.to_string(),
+        };
         if let Some(time) = self.time {
             let half = self.title.split(' ').next().is_some_and(is_half);
             line.push_str(&match () {
@@ -59,6 +68,7 @@ pub fn parse(text: &str, selected: NaiveDate, now: DateTime<Local>, format: &str
         format,
         day: None,
         time: None,
+        repeat: None,
         weekday: false,
     };
     loop {
@@ -76,23 +86,31 @@ pub fn parse(text: &str, selected: NaiveDate, now: DateTime<Local>, format: &str
         }
     }
     let title = words.join(" ");
-    if when.day.is_none() && when.time.is_none() && !has_words(&title) {
+    let nothing = when.day.is_none() && when.time.is_none() && when.repeat.is_none();
+    if nothing && !has_words(&title) {
         return None;
     }
     let mut day = when.day.unwrap_or(selected);
+    if let Some(repeat) = when.repeat {
+        day = repeat.next(day, day)?;
+    }
     let passed = |time| day.and_time(time) <= now.naive_local();
     if day == now.date_naive() && when.time.is_some_and(passed) {
-        let later = match when.day {
-            None => 1,
-            Some(_) if when.weekday => 7,
-            Some(_) => 0,
+        let later = |days| day.checked_add_signed(TimeDelta::days(days));
+        day = match (when.day, when.repeat) {
+            // These count from their first day, which has to stay.
+            (None, Some(Repeat::Monthly | Repeat::Yearly)) => day,
+            (None, Some(repeat)) => repeat.next(day, later(1)?)?,
+            (None, None) => later(1)?,
+            (Some(_), None) if when.weekday => later(7)?,
+            (Some(_), _) => day,
         };
-        day = day.checked_add_signed(TimeDelta::days(later))?;
     }
     Some(Draft {
         title,
         day,
         time: when.time,
+        repeat: when.repeat,
         day_named: when.day.is_some(),
     })
 }
@@ -113,27 +131,55 @@ fn without_separators<'a>(mut words: &'a [&'a str]) -> &'a [&'a str] {
     words
 }
 
-/// The day and the time found so far.
+/// The day, the time and the repeat found so far.
 struct When<'a> {
     now: DateTime<Local>,
     format: &'a str,
     day: Option<NaiveDate>,
     time: Option<NaiveTime>,
+    repeat: Option<Repeat>,
     /// The day is a weekday's name, which means the next one.
     weekday: bool,
 }
 
 impl When<'_> {
-    /// Reads the most words of `part` that name a day or a time, out of
-    /// `count`; how many, 0 for none.
+    /// Reads the most words of `part` that name a day, a time or a repeat,
+    /// out of `count`; how many, 0 for none.
     fn longest<'a>(&mut self, count: usize, part: impl Fn(usize) -> &'a [&'a str]) -> usize {
-        if self.day.is_some() && self.time.is_some() {
+        if self.day.is_some() && self.time.is_some() && self.repeat.is_some() {
             return 0;
         }
-        (1..=count.min(MOST_WORDS))
+        (1..=count.min(MOST_REPEAT_WORDS))
             .rev()
-            .find(|&n| self.read(part(n)))
+            .find(|&n| match part(n) {
+                [every, rest @ ..] if every.eq_ignore_ascii_case("every") => self.read_repeat(rest),
+                words => n <= MOST_WORDS && self.read(words),
+            })
             .unwrap_or(0)
+    }
+
+    /// Whether `words` after `every` are a repeat, with a time or without. A
+    /// time is read along, or `every sun 5pm` from its end would be a Sunday.
+    fn read_repeat(&mut self, words: &[&str]) -> bool {
+        if self.repeat.is_some() {
+            return false;
+        }
+        for (i, _) in words.iter().enumerate().rev() {
+            let (days, at) = words.split_at(i + 1);
+            let at = match at {
+                [] => None,
+                at if self.time.is_none() => match time(at) {
+                    Some(time) => Some(time),
+                    None => continue,
+                },
+                _ => return false,
+            };
+            if let Some(repeat) = Repeat::read(days) {
+                (self.repeat, self.time) = (Some(repeat), self.time.or(at));
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether all of `words` are a day or a time still missing.
@@ -147,7 +193,7 @@ impl When<'_> {
         if self.day.is_some() {
             return false;
         }
-        let words = after("on", words);
+        let words = after("from", after("on", words));
         // A short name is one only before its time: `sun cream` is no Sunday.
         if self.time.is_none()
             && let [name, rest @ ..] = words
@@ -230,10 +276,12 @@ mod tests {
     fn shown(text: &str) -> String {
         let draft = read(text).unwrap_or_else(|| panic!("{text}"));
         let time = draft.time.map(|t| t.format("%H:%M ").to_string());
+        let repeat = draft.repeat.map(|r| format!("{r}: "));
         format!(
-            "{} {}{}",
+            "{} {}{}{}",
             draft.day.format("%m-%d"),
             time.unwrap_or_default(),
+            repeat.unwrap_or_default(),
             draft.title
         )
     }
@@ -263,6 +311,52 @@ mod tests {
             ("in 20h check oven", "12-31 06:00 check oven"),
             ("fri 9am standup", "01-01 09:00 standup"),
             ("standup fri at 9am", "01-01 09:00 standup"),
+        ] {
+            assert_eq!(shown(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn repeats_are_read_with_their_first_day() {
+        for (text, expected) in [
+            (
+                "every monday 10am standup",
+                "01-04 10:00 every monday: standup",
+            ),
+            (
+                "standup every monday at 10 am",
+                "01-04 10:00 every monday: standup",
+            ),
+            ("standup every sun 5pm", "01-03 17:00 every sunday: standup"),
+            (
+                "11am standup every mon, wed and fri",
+                "12-30 11:00 every monday, wednesday and friday: standup",
+            ),
+            ("every day 9am stretch", "12-31 09:00 every day: stretch"),
+            (
+                "every weekday 11am standup",
+                "12-30 11:00 every weekday: standup",
+            ),
+            (
+                "every wednesday 9am call",
+                "01-06 09:00 every wednesday: call",
+            ),
+            ("every month pay rent", "12-30 every month: pay rent"),
+            // From today, which gives the later ones their day.
+            (
+                "every month 9am pay rent",
+                "12-30 09:00 every month: pay rent",
+            ),
+            (
+                "every month from 31.1. pay rent",
+                "01-31 every month: pay rent",
+            ),
+            (
+                "Ana's birthday 24 dec every year",
+                "12-24 every year: Ana's birthday",
+            ),
+            ("every other day", "12-30 every other day"),
+            ("every end has a start", "12-30 every end has a start"),
         ] {
             assert_eq!(shown(text), expected, "{text}");
         }
@@ -331,6 +425,7 @@ mod tests {
         const WORDS: &[&str] = &[
             "call", "-", "on", "at", "in", "9", "9am", "pm", "14:30", "sun", "friday", "next",
             "tomorrow", "20m", "3", "days", "31", "dec", "2027", "24.12.", "friday:", "ago",
+            "every", "week", "from", "and",
         ];
         let mut texts = vec![String::new()];
         for _ in 0..3 {
