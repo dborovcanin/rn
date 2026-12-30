@@ -192,9 +192,6 @@ pub struct Launcher {
     day_items: Cell<usize>,
     /// The keys are for the list of that day's items, not for the month.
     in_day: Cell<bool>,
-    /// The planner's item being edited in the field, and the day it was
-    /// opened on.
-    editing: Cell<Option<(i64, chrono::NaiveDate)>>,
     /// The item the dialog asks about, its day, and the change.
     asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
     /// The user changed an item in `rem:`, which is not listed again yet.
@@ -516,7 +513,6 @@ impl Launcher {
             calendar_day: Cell::new(calendar::today()),
             day_items: Cell::new(0),
             in_day: Cell::new(false),
-            editing: Cell::new(None),
             asked_item: Cell::new(None),
             item_changed: Cell::new(false),
             details: OnceCell::new(),
@@ -677,6 +673,14 @@ impl Launcher {
                 this.open_item(i, id, day);
             } else {
                 this.activate(i, false);
+            }
+        });
+        let this = self.clone();
+        self.rows.connect_right_click(move |i| {
+            if !this.actions.is_open()
+                && let Some(Action::Item { id, day, .. }) = this.rows.action(i)
+            {
+                this.item_menu(i, id, day);
             }
         });
         let this = self.clone();
@@ -3116,7 +3120,6 @@ impl Launcher {
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         self.rows.set_empty_text("");
         self.in_day.set(false);
-        self.editing.set(None);
         if kind == Kind::Calendar {
             self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
@@ -3144,11 +3147,18 @@ impl Launcher {
     fn calendar(&self) -> &Calendar {
         self.calendar.get_or_init(|| {
             let me = self.me.clone();
-            let calendar = Calendar::new(move |direction| {
+            let navigate = move |direction| {
                 if let Some(this) = me.upgrade() {
                     this.click_calendar(direction);
                 }
-            });
+            };
+            let me = self.me.clone();
+            let add = move || {
+                if let Some(this) = me.upgrade() {
+                    this.new_item(this.calendar().date());
+                }
+            };
+            let calendar = Calendar::new(navigate, add);
             let me = self.me.clone();
             self.footer.on_clock_tick(move || {
                 if let Some(this) = me.upgrade()
@@ -4489,10 +4499,6 @@ impl Launcher {
             }
         } else if key == gdk::Key::Escape && self.recalling.replace(false) {
             self.refresh();
-        } else if key == gdk::Key::Escape
-            && let Some((id, day)) = self.editing.get()
-        {
-            self.enter_day(day, Some(id));
         } else if ctrl
             && !shift
             && matches!(key, gdk::Key::r | gdk::Key::R)
@@ -4548,7 +4554,7 @@ impl Launcher {
             self.cancel_held.set(true);
             self.select(value, false);
         } else if self.kind() == Kind::Quick && self.quick_key(key, state)
-            || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
+            || self.kind() == Kind::Calendar && self.calendar_key(key, state)
             || self.kind() == Kind::Reminders && self.item_key(key, ctrl)
         {
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
@@ -4808,8 +4814,9 @@ impl Launcher {
             Action::Item { id, day, .. } if self.kind() == Kind::Reminders => {
                 self.open_day(day, Some(id));
             }
-            Action::Item { id, .. } => self.edit_item(id),
-            Action::ItemDetails(id, day) => self.open_details(id, day),
+            Action::Item { id, day, .. } | Action::ItemDetails(id, day) => {
+                self.open_details(id, day);
+            }
             Action::ChangeItem { id, day, change } => match change {
                 ItemChange::Skip | ItemChange::Delete => self.ask_item(id, day, change),
                 _ => self.change_item(id, day, change),
@@ -4948,7 +4955,9 @@ impl Launcher {
             return;
         }
         if self.details_open() {
-            return self.footer.set_hints(&[hint("Save", &["Esc"])]);
+            return self
+                .footer
+                .set_hints(&[hint("Save", &["Esc"]), hint("Date", &["Ctrl", "D"])]);
         }
         let action = self.current_action();
         let mut hints = match self.kind() {
@@ -5049,6 +5058,7 @@ impl Launcher {
             }
             let mut month = self.calendar().selection_texts();
             if let Some(details) = self.details.get().filter(|d| d.is_open()) {
+                month[1] = details.when();
                 month[2] = details.text().replace('\n', " / ");
             }
             rows.insert(0, month);
@@ -5103,7 +5113,7 @@ impl Launcher {
             return "error: a warning is open".into();
         }
         if let Some(details) = self.details.get().filter(|d| d.has_keys()) {
-            details.set_text(text);
+            details.type_text(text);
             return String::new();
         }
         let field = match self.focused_field() {

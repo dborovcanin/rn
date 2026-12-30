@@ -417,6 +417,19 @@ impl RowList {
             .connect_row_activated(move |_, row| activate(row.index().max(0) as usize));
     }
 
+    /// `clicked(row)` with the right mouse button.
+    pub fn connect_right_click(&self, clicked: impl Fn(usize) + 'static) {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY);
+        let (click, list) = (click.build(), self.list.downgrade());
+        click.connect_pressed(move |_, _, _, y| {
+            let row = list.upgrade().and_then(|list| list.row_at_y(y as i32));
+            if let Some(row) = row {
+                clicked(row.index().max(0) as usize);
+            }
+        });
+        self.list.add_controller(click);
+    }
+
     /// `changed(selected)` whenever the selection moves.
     pub fn connect_selected(&self, changed: impl Fn(Option<usize>) + 'static) {
         *self.on_select.borrow_mut() = Some(Box::new(changed));

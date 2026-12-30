@@ -35,7 +35,7 @@ pub struct Calendar {
 }
 
 impl Calendar {
-    pub fn new(navigate: impl Fn(Move) + 'static) -> Self {
+    pub fn new(navigate: impl Fn(Move) + 'static, add: impl Fn() + 'static) -> Self {
         let navigate = Rc::new(navigate);
         let button = |text: &str, name: &str, movement| {
             let button = gtk::Button::with_label(text);
@@ -87,6 +87,12 @@ impl Calendar {
         header.append(&button("‹", "Previous month", Move::Months(-1)));
         header.append(&button("›", "Next month", Move::Months(1)));
         header.append(&button("»", "Next year", Move::Months(12)));
+        let new = gtk::Button::with_label("+");
+        new.set_focusable(false);
+        new.set_tooltip_text(Some("New note on this day (Alt+N)"));
+        new.update_property(&[accessible::Property::Label("New note")]);
+        new.connect_clicked(move |_| add());
+        header.append(&new);
 
         let grid = gtk::Grid::builder()
             .column_homogeneous(true)

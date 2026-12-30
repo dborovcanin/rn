@@ -1,11 +1,13 @@
-//! The longer text of a planner item, edited in the place of the month. It is
-//! Markdown, which looks like what it says while it is typed. What is written
-//! is stored whichever way it closes.
+//! A planner item, edited in the place of the month and the list: when it is,
+//! and its text. The first line of that is the title, the rest Markdown, which
+//! looks like what it says while it is typed. What is written is stored
+//! whichever way it closes.
 
+use chrono::NaiveDate;
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, pango};
+use gtk4::{self as gtk, gdk};
 use rn::markdown::edit::{self, Edit};
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
 use styles::Styles;
@@ -51,43 +53,56 @@ const BUTTONS: [Button; 5] = {
     ]
 };
 
+/// What was opened.
+struct Opened {
+    /// `None` for a new item.
+    id: Option<i64>,
+    /// The day it was opened on.
+    day: NaiveDate,
+    when: String,
+}
+
+/// An item as it was left.
+pub struct Edited {
+    pub id: Option<i64>,
+    pub day: NaiveDate,
+    /// When it is, if that was changed.
+    pub when: Option<String>,
+    pub title: String,
+    pub details: String,
+}
+
 pub struct Details {
     pub root: gtk::Box,
-    title: gtk::Label,
-    when: gtk::Label,
+    when: gtk::Text,
     text: gtk::TextView,
     styles: Rc<Styles>,
-    /// The item shown.
-    item: Cell<Option<i64>>,
+    opened: RefCell<Option<Opened>>,
 }
 
 impl Details {
-    pub fn new() -> Self {
-        let label = |class: &str| {
-            let label = gtk::Label::new(None);
-            label.add_css_class(class);
-            label.set_xalign(0.0);
-            label.set_single_line_mode(true);
-            label.set_ellipsize(pango::EllipsizeMode::End);
-            label.set_max_width_chars(1);
-            label.set_hexpand(true);
-            label
-        };
-        let (title, when) = (label("item-title"), label("item-when"));
+    /// `changed` is told of every other time and day typed.
+    pub fn new(changed: impl Fn(&str) + 'static) -> Self {
+        let when = gtk::Text::new();
+        when.add_css_class("item-when");
+        when.set_hexpand(true);
+        when.set_tooltip_text(Some("Day, time and repeat (Ctrl+D)"));
+        when.connect_changed(move |when| changed(&when.text()));
         let text = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .build();
         let styles = Styles::follow(&text);
+        styles.titled.set(true);
         text.add_controller(ticks(&text));
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
+            .hexpand(true)
             .child(&text)
             .build();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
         root.add_css_class("item-details");
         root.set_visible(false);
-        root.append(&title);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         line.append(&when);
         for (format, markup, tooltip, ..) in BUTTONS {
@@ -106,27 +121,38 @@ impl Details {
         root.append(&scroller);
         Self {
             root,
-            title,
             when,
             text,
             styles,
-            item: Cell::new(None),
+            opened: RefCell::new(None),
         }
     }
 
-    /// Shows `text`, of item `id`, with the cursor after it.
-    pub fn open(&self, id: i64, title: &str, when: &str, text: &str) {
-        self.item.set(Some(id));
-        self.title.set_text(title);
-        self.when.set_text(when);
+    /// Shows the `text` of item `id`, or of a new one, with the cursor after it.
+    pub fn open(&self, id: Option<i64>, day: NaiveDate, when: &str, text: &str) {
+        let when = when.to_string();
+        self.when.set_text(&when);
+        self.opened.replace(Some(Opened { id, day, when }));
         self.root.set_visible(true);
         styles::match_color(&self.text);
         self.set_text(text);
         self.text.grab_focus();
     }
 
+    /// As if typed where the cursor is.
+    pub fn type_text(&self, text: &str) {
+        match self.when.is_focus() {
+            true => self.when.set_text(text),
+            false => self.set_text(text),
+        }
+    }
+
+    pub fn when(&self) -> String {
+        self.when.text().into()
+    }
+
     /// Undoing stops here.
-    pub fn set_text(&self, text: &str) {
+    fn set_text(&self, text: &str) {
         let buffer = self.text.buffer();
         buffer.begin_irreversible_action();
         buffer.set_text(text);
@@ -141,18 +167,34 @@ impl Details {
     }
 
     pub fn is_open(&self) -> bool {
-        self.item.get().is_some()
+        self.opened.borrow().is_some()
     }
 
     pub fn has_keys(&self) -> bool {
-        self.is_open() && self.text.is_focus()
+        self.is_open() && (self.text.is_focus() || self.when.is_focus())
     }
 
     /// A key that edits more than a letter; `false` leaves it to the text.
     pub fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
         self.styles.release(&self.text.buffer());
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
-        if state.contains(gdk::ModifierType::CONTROL_MASK) {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let to_when = ctrl && !shift && key.to_lower() == gdk::Key::d;
+        if self.when.is_focus() {
+            use gdk::Key;
+            let back = to_when
+                || matches!(
+                    key,
+                    Key::Return | Key::KP_Enter | Key::Tab | Key::ISO_Left_Tab | Key::Down
+                );
+            return back && self.text.grab_focus();
+        }
+        let buffer = self.text.buffer();
+        let at_start = buffer.cursor_position() == 0 && !buffer.has_selection();
+        if to_when || key == gdk::Key::Up && at_start && state.is_empty() {
+            return self.when.grab_focus();
+        }
+        if ctrl {
             let key = key.to_lower();
             let button = BUTTONS.iter().find(|b| (b.3, b.4) == (key, shift));
             button.inspect(|b| apply(&self.text, b.0)).is_some()
@@ -165,6 +207,13 @@ impl Details {
                 return false;
             }
             let (text, selected) = selection(&self.text);
+            if in_title(&text, &selected) {
+                let tab = matches!(key, Key::Tab | Key::ISO_Left_Tab);
+                if let Some(body) = buffer.iter_at_line(1).filter(|_| tab) {
+                    buffer.place_cursor(&body);
+                }
+                return tab;
+            }
             let edit = match key {
                 gdk::Key::Return | gdk::Key::KP_Enter if selected.is_empty() => {
                     edit::new_line(&text, selected.start)
@@ -179,14 +228,27 @@ impl Details {
         }
     }
 
-    /// Hides it: the item that was shown, and its text now.
-    pub fn close(&self) -> Option<(i64, String)> {
-        let id = self.item.take()?;
-        let text = self.text();
+    /// Hides it: the item that was shown, as it is now.
+    pub fn close(&self) -> Option<Edited> {
+        let opened = self.opened.take()?;
+        let (text, when) = (self.text(), self.when());
         self.root.set_visible(false);
         self.set_text("");
-        Some((id, text))
+        let text = text.trim_start_matches(['\n', ' ']);
+        let (title, details) = text.split_once('\n').unwrap_or((text, ""));
+        Some(Edited {
+            id: opened.id,
+            day: opened.day,
+            title: title.trim().into(),
+            details: details.into(),
+            when: (when != opened.when).then_some(when),
+        })
     }
+}
+
+/// Whether some of what is `selected` is in the first line.
+fn in_title(text: &str, selected: &Range<usize>) -> bool {
+    selected.start <= text.find('\n').unwrap_or(text.len())
 }
 
 /// The text, and what of it is selected or where the cursor is, in bytes.
@@ -206,6 +268,9 @@ fn selection(view: &gtk::TextView) -> (String, Range<usize>) {
 
 fn apply(view: &gtk::TextView, format: Format) {
     let (text, selected) = selection(view);
+    if in_title(&text, &selected) {
+        return;
+    }
     let edit = match format {
         Format::Style(marker) => edit::toggle_style(&text, selected, marker),
         Format::Task => edit::toggle_task(&text, selected),

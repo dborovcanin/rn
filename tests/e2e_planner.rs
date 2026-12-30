@@ -261,8 +261,9 @@ fn an_answer_to_what_was_planned_anew_since_changes_nothing() {
         session.rn(&["open", "calendar", &at.date().to_string()]);
         session.rn(&["press", "Return"]);
         session.rn(&["press", "Return"]);
-        session.rn(&["type", "2030-01-07 9:00 call"]);
-        session.rn(&["press", "Return"]);
+        session.rn(&["press", "ctrl+d"]);
+        session.rn(&["type", "2030-01-07 9:00"]);
+        session.rn(&["press", "Escape"]);
         std::fs::write(session.path("home/answer"), answer).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         quit(&session);
@@ -369,8 +370,6 @@ fn a_day_lists_its_items_beside_the_month() {
     assert_eq!(press("Down")[0], "2027-01-11");
     assert_eq!(press("ctrl+p"), day);
     assert_eq!(press("Left"), ["2027-01-03"]);
-    assert_eq!(press("Return"), ["2027-01-03"]);
-    assert_eq!(status(&session), "Nothing planned: type to add");
     // Through a day without items the list stays the one with the keys.
     press("Right");
     press("Return");
@@ -445,7 +444,7 @@ fn a_narrow_window_shows_the_month_or_the_list() {
     assert_eq!(shown(&session), ["2027-01-04", "buy milk||*"]);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["press", "Tab"]);
-    session.rn(&["type", "Two bottles"]);
+    session.rn(&["type", "buy milk\nTwo bottles"]);
     assert_eq!(session.rows().len(), 1);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["press", "Escape"]);
@@ -554,11 +553,11 @@ fn the_calendar_keys_move_what_is_typed() {
 }
 
 #[test]
-fn an_item_is_edited_in_the_field() {
+fn an_item_is_edited_with_its_date() {
     let Some(session) = Session::try_start() else {
         return;
     };
-    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    configure(&session, "[footer]\ndate_format = \"%-d. %B %Y.\"\n");
     let mut prepared = planner(&session);
     add_text(&mut prepared, "every weekday from 2030-01-01 9:30 standup");
     let ana = add_text(&mut prepared, "2030-01-07 14:00 call to CET");
@@ -568,43 +567,58 @@ fn an_item_is_edited_in_the_field() {
         session.rn(&["press", key]);
         of_day(shown(&session))
     };
+    let edited = || session.rows()[0].clone();
     session.rn(&["open", "calendar", "2030-01-07"]);
     press("Return");
-    // The other items stay in sight, and the title is not a conversion.
-    let standup = "standup|every weekday|09:30";
     press("Down");
-    let edited = "call to CET|Mon 7 Jan 2030 14:00|*Save";
-    assert_eq!(press("Return"), ["2030-01-07", edited, standup]);
-    session.rn(&["type", "2030-01-08 15:00 call Ana"]);
-    let edited = "call Ana|Tue 8 Jan 2030 15:00|*Save";
-    assert_eq!(of_day(shown(&session)), ["2030-01-08", edited, standup]);
-    // Cancelled, then saved.
-    let before = "call to CET|About the invoice|*14:00";
-    assert_eq!(press("Escape"), ["2030-01-07", standup, before]);
     press("Return");
-    session.rn(&["type", "2030-01-08 15:00 call Ana"]);
+    let text = "call to CET / About the invoice";
+    assert_eq!(edited()[1..], ["7. January 2030. 14:00", text]);
+    assert_eq!(status(&session), "Mon 7 Jan 2030 14:00");
+    // The footer says how a date is read; one that is none changes nothing.
+    press("ctrl+d");
+    session.rn(&["type", "2030-02-30"]);
+    assert_eq!(status(&session), "Not a date or time");
+    let standup = "standup|every weekday|09:30";
+    let before = "call to CET|About the invoice|*14:00";
+    assert_eq!(press("Escape"), ["7. January 2030.", standup, before]);
+    assert_eq!(status(&session), "Not a date or time: 2030-02-30");
+    press("Return");
+    press("ctrl+d");
+    session.rn(&["type", "8. January 2030. 3pm"]);
+    assert_eq!(status(&session), "Tue 8 Jan 2030 15:00");
+    // Return goes on to the text.
+    press("Return");
+    session.rn(&["type", "call Ana\nAbout the invoice"]);
     let after = "call Ana|About the invoice|*15:00";
-    assert_eq!(press("Return"), ["2030-01-08", standup, after]);
+    assert_eq!(press("Escape"), ["8. January 2030.", standup, after]);
+    // Without a time it is a note.
+    press("Return");
+    press("ctrl+d");
+    session.rn(&["type", "8 jan 2030"]);
+    let note = "call Ana|About the invoice|*";
+    assert_eq!(press("Escape")[2], note);
 
     // A repeat is edited on the day it was opened on.
     press("Up");
-    let edited = "standup|Tue 1 Jan 2030 09:30, every weekday|*Save";
-    assert_eq!(press("Return")[..2], ["2030-01-08", edited]);
-    session.rn(&["type", "every weekday from 2030-01-01 9:45 standup"]);
-    let saved = "standup|every weekday|*09:45";
-    assert_eq!(press("Return")[..2], ["2030-01-08", saved]);
-    // Left by another view, it is not edited any more.
     press("Return");
-    session.rn(&["open", "calendar", "2030-01-07"]);
-    session.rn(&["type", "9:30 new"]);
-    assert!(of_day(shown(&session))[1].ends_with("|*Add"));
+    let when = "every weekday from 1. January 2030. 09:30";
+    assert_eq!(edited()[1], when);
+    press("ctrl+d");
+    session.rn(&["type", &when.replace("09:30", "9:45")]);
+    let saved = "standup|every weekday|*09:45";
+    assert_eq!(press("Escape")[..2], ["8. January 2030.", saved]);
 
+    // Without any text it stays as it was.
+    press("Return");
+    session.rn(&["type", ""]);
+    assert_eq!(press("Escape")[1], saved);
     quit(&session);
     let items = planner(&session);
     let lines: Vec<String> = items.items().iter().map(|i| i.draft().line()).collect();
     let expected = [
         "every weekday from 2030-01-01 09:45 standup",
-        "2030-01-08 15:00 call Ana",
+        "2030-01-08 call Ana",
     ];
     assert_eq!(lines, expected);
 }
@@ -685,14 +699,13 @@ fn items_are_ticked_off_and_deleted_in_the_list() {
     // Alt+Return lists what can be done, with the keys for it.
     let actions = [
         "Edit||↵",
-        "Edit details||Tab",
         "Done||Space",
         "Delete this day||Del",
         "Delete every repeat||Ctrl+Del",
     ];
     assert_eq!(press("alt+Return"), actions);
     assert_eq!(press("space")[1], "standup|every weekday|*09:30");
-    assert_eq!(press("alt+Return")[2], "Not done||Space");
+    assert_eq!(press("alt+Return")[1], "Not done||Space");
     press("Escape");
 
     // Deleting asks, and Return alone does not do it.
@@ -742,9 +755,9 @@ fn a_reminder_is_snoozed_from_its_actions() {
     session.rn(&["open", "calendar", &day]);
     session.rn(&["press", "Return"]);
     session.rn(&["press", "alt+Return"]);
-    let actions = session.wait_titles("the actions", |rows| rows.len() == 6);
-    assert_eq!(actions[3..5], ["Snooze 10 minutes", "Snooze 1 hour"]);
-    for key in ["Down", "Down", "Down", "Down", "Return"] {
+    let actions = session.wait_titles("the actions", |rows| rows.len() == 5);
+    assert_eq!(actions[2..4], ["Snooze 10 minutes", "Snooze 1 hour"]);
+    for key in ["Down", "Down", "Down", "Return"] {
         session.rn(&["press", key]);
     }
     let rows = wait_rows(&session, |rows| rows.len() == 2);
@@ -777,34 +790,33 @@ fn details_are_stored_whichever_way_they_close() {
         run("press", "Return")
     };
     open();
-    let list = ["call Ana|Invoice|*14:00", "buy milk||"];
     let editing = run("press", "Tab");
-    assert!(editing[0].ends_with("|Invoice"), "{editing:?}");
-    assert_eq!(editing[1..], list);
+    assert_eq!(editing, ["2030-01-07|2030-01-07 14:00|call Ana / Invoice"]);
     assert!(session.rn(&["footer"]).0.contains("\tSave Esc"));
     // Keys that do something in the list are only text here.
     for key in ["space", "Delete", "Down", "BackSpace", "Return"] {
-        assert_eq!(run("press", key)[1..], list, "{key}");
+        assert_eq!(run("press", key).len(), 1, "{key}");
     }
-    assert!(run("type", "Bring:\n- the invoice\n")[0].ends_with("|Bring: / - the invoice"));
+    let bring = run("type", "call Ana\nBring:\n- the invoice\n");
+    assert!(bring[0].ends_with("|call Ana / Bring: / - the invoice"));
     let saved = run("press", "Escape");
     assert_eq!(saved[1..], ["call Ana|Bring:|*14:00", "buy milk||"]);
     assert!(saved[0].ends_with('|'), "{saved:?}");
     // Back in the list, whose keys work again; the panel opens them too.
     run("press", "Down");
-    assert_eq!(run("press", "alt+Return")[1], "Edit details||Tab");
-    run("press", "Tab");
-    run("type", "Two bottles");
+    assert_eq!(run("press", "alt+Return")[0], "Edit||↵");
+    run("press", "Return");
+    run("type", "buy milk\nTwo bottles");
     assert_eq!(run("press", "ctrl+Return")[2], "buy milk|Two bottles|*");
 
     // Hiding the window stores them, and so does the end of the daemon.
     run("press", "Tab");
-    run("type", "Three");
+    run("type", "buy milk\nThree");
     session.rn(&["toggle"]);
     assert!(rows().is_empty());
     assert_eq!(open()[2], "buy milk|Three|");
     run("press", "Tab");
-    run("type", "Four\n\n");
+    run("type", "call Ana\nFour\n\n");
     quit(&session);
     let planner = planner(&session);
     let details: Vec<&str> = planner.items().iter().map(|i| i.details.as_str()).collect();
@@ -822,7 +834,7 @@ fn details_typed_while_the_store_is_in_use_are_there_after_quitting() {
     session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["press", "Return"]);
     session.rn(&["press", "Tab"]);
-    session.rn(&["type", "Pack the tent"]);
+    session.rn(&["type", "trip\nPack the tent"]);
     let other = rusqlite::Connection::open(session.path("data/rn/planner.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     quit(&session);
@@ -904,7 +916,7 @@ fn reminders_to_come_are_listed_found_and_added() {
     session.rn(&["press", "Right"]);
     assert_eq!(titles("press", "Return"), ["dentist", "pay rent"]);
     assert!(session.rows()[1][2].starts_with('*'));
-    let actions = ["Open day", "Edit details", "Done", "Delete"];
+    let actions = ["Open day", "Edit", "Done", "Delete"];
     assert_eq!(titles("press", "alt+Return"), actions);
     session.rn(&["press", "Tab"]);
     assert!(session.rows()[0][2].ends_with("To the new account"));
@@ -928,9 +940,16 @@ fn details_are_edited_as_markdown() {
     session.rn(&["press", "Tab"]);
     // The text, its lines joined by ` / `.
     let run = |command: &str, text: &str| {
-        session.rn(&[command, text]);
-        session.rows()[0][2].clone()
+        let text = match command {
+            "type" => format!("trip\n{text}"),
+            _ => text.into(),
+        };
+        session.rn(&[command, &text]);
+        let text = session.rows()[0][2].clone();
+        text.strip_prefix("trip / ").unwrap_or(&text).to_string()
     };
+    // Not in the title, which is no Markdown.
+    assert_eq!(run("press", "ctrl+b"), "trip");
     for (key, text) in [
         ("ctrl+b", "a****"),
         ("ctrl+b", "a"),
@@ -963,35 +982,42 @@ fn details_are_edited_as_markdown() {
 }
 
 #[test]
-fn an_item_is_still_edited_when_its_text_is_cleared() {
+fn a_new_note_is_kept_once_it_has_text() {
     let Some(session) = Session::try_start() else {
         return;
     };
-    let mut prepared = planner(&session);
-    let call = add_text(&mut prepared, "2030-01-07 14:00 call");
-    drop(prepared);
-    session.rn(&["open", "calendar", "2030-01-07"]);
-    for key in ["Return", "Return"] {
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    open_monday(&session);
+    let press = |key: &str| {
         session.rn(&["press", key]);
-    }
-    session.rn(&["type", ""]);
-    assert_eq!(shown(&session)[1..], ["Mon 7 Jan 2030|Type what it is|*"]);
-    assert!(session.rn(&["footer"]).0.contains("Cancel Esc"));
-    // Not saved without a title.
-    session.rn(&["press", "Return"]);
-    session.rn(&["type", "15:00 meet Ana"]);
-    session.rn(&["press", "Return"]);
-    assert_eq!(shown(&session)[1..], ["meet Ana||*15:00"]);
-    // Escape leaves it as it was.
-    session.rn(&["press", "Return"]);
-    session.rn(&["type", ""]);
-    session.rn(&["press", "Escape"]);
-    assert_eq!(shown(&session)[1..], ["meet Ana||*15:00"]);
+        shown(&session)
+    };
+    // Return on an empty day writes one. Left empty, it was none.
+    press("Return");
+    assert_eq!(session.rows()[0][1..], ["2030-01-07", ""]);
+    assert_eq!(press("Escape"), ["2030-01-07"]);
+    press("Return");
+    session.rn(&["type", "\ntrip\n- [ ] tent"]);
+    assert_eq!(press("Escape")[1..], ["trip|☐ tent|*"]);
+    // Alt+N does on any day, and in its list.
+    press("alt+n");
+    session.rn(&["type", "call Ana"]);
+    press("ctrl+d");
+    session.rn(&["type", "9am"]);
+    assert_eq!(press("Escape")[1..], ["call Ana||*09:00", "trip|☐ tent|"]);
+    press("BackSpace");
+    press("alt+n");
+    session.rn(&["type", "left by hiding"]);
+    session.rn(&["toggle"]);
     quit(&session);
     let planner = planner(&session);
-    assert_eq!(planner.items().len(), 1);
-    let line = planner.get(call).unwrap().draft().line();
-    assert_eq!(line, "2030-01-07 15:00 meet Ana");
+    let lines: Vec<String> = planner.items().iter().map(|i| i.draft().line()).collect();
+    let expected = [
+        "2030-01-07 trip",
+        "2030-01-07 09:00 call Ana",
+        "2030-01-07 left by hiding",
+    ];
+    assert_eq!(lines, expected);
 }
 
 /// A repeat that was due is listed on its next day.

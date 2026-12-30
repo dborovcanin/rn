@@ -36,25 +36,51 @@ impl Draft {
         has_words(&self.title)
     }
 
-    /// The draft as text that reads back as itself, for editing an item. The
-    /// day comes before the title, so that nothing in the title is taken for one.
+    /// The draft as text that reads back as itself. The day comes before the
+    /// title, so that nothing in the title is taken for one.
     pub fn line(&self) -> String {
+        let first = self.title.split(' ').next();
+        // `09:00 PM sync` would be in the evening.
+        let half = first.is_some_and(|word| is_half(bare(word)));
+        self.when_line(&self.day.to_string(), half) + " " + &self.title
+    }
+
+    /// When it is, as text to change, with the day in `format` if that is
+    /// read back as the same.
+    pub fn when_text(&self, day: &str, format: &str, now: DateTime<Local>) -> String {
+        let text = self.when_line(day, false);
+        let same = |d: &Draft| (d.day, d.time, d.repeat) == (self.day, self.time, self.repeat);
+        match parse_when(&text, self.day, now, format) {
+            Some(read) if same(&read) => text,
+            _ => self.when_line(&self.day.to_string(), false),
+        }
+    }
+
+    fn when_line(&self, day: &str, half: bool) -> String {
         let mut line = match self.repeat {
-            Some(repeat) => format!("{repeat} from {}", self.day),
-            None => self.day.to_string(),
+            Some(repeat) => format!("{repeat} from {day}"),
+            None => day.to_string(),
         };
         if let Some(time) = self.time {
-            let first = self.title.split(' ').next();
-            let half = first.is_some_and(|word| is_half(bare(word)));
             line.push_str(&match () {
                 _ if time.second() != 0 => time.format(" %H:%M:%S").to_string(),
-                // `09:00 PM sync` would be in the evening.
                 _ if half => time.format(" %I:%M%P").to_string(),
                 _ => time.format(" %H:%M").to_string(),
             });
         }
-        line + " " + &self.title
+        line
     }
+}
+
+/// Reads `text` as only a day, a time or a repeat, like `parse`; without a
+/// title.
+pub fn parse_when(
+    text: &str,
+    selected: NaiveDate,
+    now: DateTime<Local>,
+    format: &str,
+) -> Option<Draft> {
+    parse(text, selected, now, format).filter(|draft| draft.title.is_empty())
 }
 
 fn has_words(text: &str) -> bool {
@@ -438,6 +464,34 @@ mod tests {
 
     /// Every text of up to three of these words, among them all the parts a
     /// day or a time can have.
+    #[test]
+    fn when_is_told_as_the_dates_are_written() {
+        for (text, format, day, expected) in [
+            (
+                "2027-01-04 14:00 a",
+                "%-d. %B %Y.",
+                "4. January 2027.",
+                "4. January 2027. 14:00",
+            ),
+            ("2027-01-04 a", "%F", "2027-01-04", "2027-01-04"),
+            (
+                "every monday from 2027-01-04 9:30 a",
+                "%-d. %B %Y.",
+                "4. January 2027.",
+                "every monday from 4. January 2027. 09:30",
+            ),
+            // Without the year, or as another day, it is not read as the same.
+            ("2028-01-04 a", "%-d %b", "4 Jan", "2028-01-04"),
+            ("2027-01-04 a", "", "", "2027-01-04"),
+        ] {
+            let when = read(text).unwrap().when_text(day, format, now());
+            assert_eq!(when, expected, "{text}");
+        }
+        let when = |text| parse_when(text, now().date_naive(), now(), "");
+        assert!(when("4 jan 2027 9am").is_some());
+        assert!(when("4 jan 2027 9am call").is_none() && when(" ").is_none());
+    }
+
     #[test]
     fn a_line_reads_back_as_its_draft() {
         const WORDS: &[&str] = &[

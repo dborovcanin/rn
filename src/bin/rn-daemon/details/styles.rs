@@ -81,6 +81,8 @@ pub struct Styles {
     /// While the mouse selects, nothing may move under it.
     held: Cell<bool>,
     presses: Cell<u32>,
+    /// The first line is a title, and no Markdown.
+    pub titled: Cell<bool>,
 }
 
 impl Styles {
@@ -151,7 +153,15 @@ impl Styles {
         };
         let (start, end) = buffer.bounds();
         let text = buffer.text(&start, &end, true);
-        let looks = source::looks(&text);
+        let looks = match text.find('\n').unwrap_or(text.len()) {
+            title if self.titled.get() => {
+                let body = (title + 1).min(text.len());
+                let looks = source::looks(&text[body..]).into_iter();
+                let looks = looks.map(|(at, look)| (at.start + body..at.end + body, look));
+                [(0..title, Look::Title)].into_iter().chain(looks).collect()
+            }
+            _ => source::looks(&text),
+        };
         // GTK counts characters.
         let mut at = vec![0; text.len() + 1];
         let mut len = 0;
@@ -332,6 +342,24 @@ pub mod tests {
     /// Any edits leave the tags of a text that was never edited. For the one
     /// test that has GTK (see `rows`).
     pub fn an_edited_text_looks_like_a_new_one() {
+        for titled in [false, true] {
+            edit_at_random(titled);
+        }
+        let text = gtk::TextBuffer::new(None);
+        follow(&text, true);
+        text.set_text("**a**\n**b**");
+        let tags = tags(&text);
+        assert!(tags[..5].iter().all(|tags| *tags == ["Title"]), "{tags:?}");
+        assert!(tags[8].contains(&"Bold".to_string()), "{tags:?}");
+    }
+
+    fn follow(buffer: &gtk::TextBuffer, titled: bool) {
+        let styles = Rc::new(Styles::default());
+        styles.titled.set(titled);
+        styles.follow_buffer(buffer);
+    }
+
+    fn edit_at_random(titled: bool) {
         const TYPED: [&str; 18] = [
             "a", " ", "*", "**", "`", "~~", "\n", "\n\n", "- [x] ", "- ", "# ", "> ", "ž", "```\n",
             "**b**", "*c d*", "`e`", "***",
@@ -342,8 +370,7 @@ pub mod tests {
             (seed >> 8) as usize % below
         };
         let edited = gtk::TextBuffer::new(None);
-        let styles = Rc::new(Styles::default());
-        styles.follow_buffer(&edited);
+        follow(&edited, titled);
         for step in 0..2500 {
             let len = edited.char_count() as usize;
             let mut at = || random(len + 1) as i32;
@@ -379,7 +406,7 @@ pub mod tests {
             let (start, end) = edited.bounds();
             let text = edited.text(&start, &end, true);
             let new = gtk::TextBuffer::new(None);
-            Rc::new(Styles::default()).follow_buffer(&new);
+            follow(&new, titled);
             new.set_text(&text);
             select(&new);
             assert_eq!(tags(&edited), tags(&new), "step {step}: {text:?}");

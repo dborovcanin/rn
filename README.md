@@ -143,7 +143,14 @@ Usable day to day:
   understood and stay in the title. What the calendar answers itself, such as
   `9am Paris to London`, is no item.
 
-  Each item can have details, a longer text for an agenda or notes. They are
+  Return or a click opens an item to edit it. Above its text is when it is:
+  Ctrl+D goes there, to type another day, time or repeat, or to leave the time
+  out for a note; the footer says how it is understood. The first line of the
+  text is the title. Escape saves the item and goes back. For a new one, click
+  **+**, press Alt+N, or press Return on a day without items; without a text it
+  is not kept. A right click on an item lists its actions.
+
+  Below the title the text can be as long as an agenda or notes need. It is
   Markdown, which looks like what it says while you type: headings, bold,
   italic, strikethrough, code, quotes, lists and tasks (`- [ ]`). The markup is
   fainter, and what is around a word, such as `**`, is hidden until the cursor
@@ -417,12 +424,14 @@ conflicts.
 | Tab | ask AI about the root query, except for `!` commands |
 | Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
 | Return | in the chat: send; with the input empty, stop the reply |
-| Return, Backspace | in the calendar: open the selected day's list, or edit the item selected there; go back to the month |
+| Return, Backspace | in the calendar: open the selected day's list, or the item selected there; go back to the month |
+| Alt+N | in the calendar: write a new note on the selected day |
 | Left, Right | in the calendar: the previous or next day, also in a day's list |
-| Space, Delete, Tab | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one); edit its details |
-| Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's details: bold, italic, strikethrough, code, on and off |
-| Ctrl+T | in an item's details: make the line a task, then tick it off and not again |
-| Escape, Ctrl+Return | in an item's details: save them and go back; hiding rn saves them too |
+| Space, Delete, Tab | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one); edit it |
+| Ctrl+D | in an open item: go to its day and time, and back to the text |
+| Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's text: bold, italic, strikethrough, code, on and off |
+| Ctrl+T | in an item's text: make the line a task, then tick it off and not again |
+| Escape, Ctrl+Return | in an open item: save it and go back; hiding rn saves it too |
 | Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 
 ### Shell commands
@@ -469,7 +478,7 @@ also work without the panel. Escape closes it.
 | Calculation with an alternate copy format | Copy result, copy with expression |
 | Clipboard entry | Copy, pin or unpin, delete, pause or resume recording |
 | `!` command | Run, run silently, run in a terminal |
-| Reminder or note | Edit (in `rem:`, open its day), edit details, tick off, snooze a reminder that is due, delete |
+| Reminder or note | Edit, open its day (in `rem:`), tick off, snooze a reminder that is due, delete |
 
 **Search text** requires the [live script named `text`](#scripts) with a
 directory argument. For temperatures, **Copy with expression** copies the

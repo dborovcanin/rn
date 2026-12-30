@@ -2,9 +2,10 @@
 //! beside the month or, in a narrow window, in its place.
 
 use super::*;
+use crate::details::Edited;
 use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
-use rn::planner::{Draft, Item, Listed, agenda, when};
+use rn::planner::{Draft, Item, Listed, Planner, agenda, when};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
@@ -24,25 +25,15 @@ enum Typed {
 }
 
 impl Launcher {
-    /// `None` while the field is empty, unless an item is edited there. What
-    /// the calendar answers is no item, but for a time alone, after which a
-    /// title can follow.
+    /// `None` while the field is empty. What the calendar answers is no item,
+    /// but for a time alone, after which a title can follow.
     fn typed(&self) -> Option<Typed> {
         let (text, now) = (self.entry.text(), Local::now());
         if text.trim().is_empty() {
-            return self.editing.get().map(|_| {
-                Typed::Item(Draft {
-                    title: String::new(),
-                    day: self.calendar_day.get(),
-                    time: None,
-                    repeat: None,
-                    day_named: false,
-                    exactly: None,
-                })
-            });
+            return None;
         }
         let format = self.footer.date_format();
-        if self.editing.get().is_none() && !calendar::is_time(&text) {
+        if !calendar::is_time(&text) {
             match calendar::evaluate(&text, now, &format) {
                 Some(ResultView::Rows(answers)) => return Some(Typed::Answers(answers)),
                 Some(ResultView::Date(day)) => return Some(Typed::Day(day)),
@@ -78,17 +69,6 @@ impl Launcher {
         }
     }
 
-    /// The day to show for `draft`: a repeat stays on the one it is edited on.
-    fn draft_day(&self, draft: &Draft) -> NaiveDate {
-        let day = self.calendar_day.get();
-        let stays = |repeat: rn::planner::Repeat| repeat.falls_on(draft.day, day);
-        if self.editing.get().is_some() && draft.repeat.is_some_and(stays) {
-            day
-        } else {
-            draft.day
-        }
-    }
-
     /// Follows the field: shows its day, or its answers in place of the month.
     pub(super) fn update_calendar(&self) {
         let typed = self.typed();
@@ -106,7 +86,7 @@ impl Launcher {
             }
             None => self.calendar_day.get(),
             Some(Typed::Day(day)) => day,
-            Some(Typed::Item(ref draft)) => self.draft_day(draft),
+            Some(Typed::Item(ref draft)) => draft.day,
             Some(Typed::InvalidTime | Typed::Unknown) => self.calendar().date(),
         };
         self.show_day(day);
@@ -131,10 +111,7 @@ impl Launcher {
                     self.entry.set_position(-1);
                 }
             }
-            _ => {
-                self.editing.set(None);
-                self.set_query("");
-            }
+            _ => self.set_query(""),
         }
         self.update_calendar();
         self.show_hints();
@@ -157,8 +134,7 @@ impl Launcher {
                 row.icon = Icon::Name(item_icon(false, draft.time.is_some()).into());
                 if draft.is_complete() {
                     (row.title, row.subtitle) = (draft.title.clone(), describe(draft));
-                    let editing = self.editing.get().is_some();
-                    row.accessory = if editing { "Save" } else { "Add" }.into();
+                    row.accessory = "Add".into();
                 } else {
                     (row.title, row.subtitle) =
                         (when(draft.day, draft.time), "Type what it is".into());
@@ -239,58 +215,48 @@ impl Launcher {
     }
 
     /// Return in the month or on what is typed.
-    pub(super) fn calendar_return(&self) {
+    pub(super) fn calendar_return(self: &Rc<Self>) {
         let typed = match self.kind() {
             Kind::Reminders => self.typed_in_agenda().map(Typed::Item),
             _ => self.typed(),
         };
         match typed {
             None if self.kind() == Kind::Reminders => {}
+            None if self.day_items.get() == 0 => self.new_item(self.calendar().date()),
             None | Some(Typed::Day(_)) => self.enter_day(self.calendar().date(), None),
             Some(Typed::Item(draft)) if draft.is_complete() => self.save_item(draft),
             _ => {}
         }
     }
 
-    /// Adds `draft`, or saves it as the item being edited.
+    /// Adds `draft`, typed in the field.
     fn save_item(&self, draft: Draft) {
         let Some(reminders) = self.reminders.get() else {
             return;
         };
-        let (editing, now) = (self.editing.get(), clipboard::now());
-        let (day, added) = (self.draft_day(&draft), describe(&draft));
-        let saved = reminders.change(|planner| match editing {
-            Some((id, _)) => planner.edit(id, draft, now),
-            None => drop(planner.add(draft, now)),
-        });
+        let (day, added) = (draft.day, describe(&draft));
+        let saved = reminders.change(|planner| planner.add(draft, clipboard::now()));
         if let Err(error) = saved {
-            self.footer.set_status(&format!("Not saved: {error}"));
-        } else if let Some((id, _)) = editing {
-            self.enter_day(day, Some(id));
+            return self.footer.set_status(&format!("Not saved: {error}"));
+        }
+        self.set_query("");
+        self.calendar_day.set(day);
+        self.refresh();
+        self.footer.set_status(&format!("Added: {added}"));
+        self.show_hints();
+    }
+
+    /// A click on item `id` in row `i` opens it; in `rem:` its actions.
+    pub(super) fn open_item(self: &Rc<Self>, i: usize, id: i64, day: NaiveDate) {
+        if self.kind() == Kind::Calendar {
+            self.open_details(id, day);
         } else {
-            self.set_query("");
-            self.calendar_day.set(day);
-            self.refresh();
-            self.footer.set_status(&format!("Added: {added}"));
-            self.show_hints();
+            self.item_menu(i, id, day);
         }
     }
 
-    /// Puts item `id` in the field, to change it there.
-    pub(super) fn edit_item(&self, id: i64) {
-        if let Some(line) = self.with_item(id, |item| item.draft().line()) {
-            let day = self.calendar().date();
-            self.editing.set(Some((id, day)));
-            self.calendar_day.set(day);
-            self.set_query(&line);
-            self.entry.set_position(-1);
-            self.update_calendar();
-            self.show_hints();
-        }
-    }
-
-    /// A click on item `id` in row `i`: its actions.
-    pub(super) fn open_item(&self, i: usize, id: i64, day: NaiveDate) {
+    /// The actions of item `id` in row `i`.
+    pub(super) fn item_menu(&self, i: usize, id: i64, day: NaiveDate) {
         // What is typed stays.
         if self.kind() == Kind::Calendar && self.typed().is_none() {
             self.enter_day(day, Some(id));
@@ -310,16 +276,18 @@ impl Launcher {
             let action = Action::ChangeItem { id, day, change };
             choice(title, named_icon(icon), keys, action)
         };
-        let (title, icon) = match self.kind() {
-            Kind::Reminders => ("Open day", "x-office-calendar-symbolic"),
-            _ => ("Edit", "document-edit-symbolic"),
+        let edit = |keys| {
+            let icon = named_icon("document-edit-symbolic");
+            choice("Edit", icon, keys, Action::ItemDetails(id, day))
         };
-        let item = Action::Item { id, day, done };
-        let (details, text) = (Action::ItemDetails(id, day), "text-x-generic-symbolic");
-        let mut rows = vec![
-            choice(title, named_icon(icon), "↵", item),
-            choice("Edit details", named_icon(text), "Tab", details),
-        ];
+        let mut rows = match self.kind() {
+            Kind::Reminders => {
+                let icon = named_icon("x-office-calendar-symbolic");
+                let item = Action::Item { id, day, done };
+                vec![choice("Open day", icon, "↵", item), edit("Tab")]
+            }
+            _ => vec![edit("↵")],
+        };
         rows.push(if done {
             let icon = "edit-undo-symbolic";
             change("Not done", icon, "Space", ItemChange::Done(false))
@@ -344,9 +312,12 @@ impl Launcher {
         rows
     }
 
+    fn with_planner<T>(&self, read: impl FnOnce(&Planner) -> T) -> Option<T> {
+        self.reminders.get()?.read(read).ok()
+    }
+
     fn with_item<T>(&self, id: i64, read: impl FnOnce(&Item) -> T) -> Option<T> {
-        let reminders = self.reminders.get()?;
-        reminders.read(|p| p.get(id).map(read)).ok().flatten()
+        self.with_planner(|p| p.get(id).map(read)).flatten()
     }
 
     /// Asks before item `id` goes: on `day` only, for `Skip` and a repeat.
@@ -387,49 +358,152 @@ impl Launcher {
         self.details.get().is_some_and(Details::is_open)
     }
 
-    /// Edits the longer text of item `id`, in the month's place on `day`.
+    /// Edits item `id`, listed on `day`.
     pub(super) fn open_details(self: &Rc<Self>, id: i64, day: NaiveDate) {
         if self.kind() == Kind::Reminders {
             self.open_day(day, Some(id));
         }
         let read = |item: &Item| {
-            let when = when(day, item.time);
-            (item.title.clone(), when, item.details.clone())
+            let text = format!("{}\n{}", item.title, item.details);
+            (item.draft(), text.trim_end().to_string())
         };
-        let Some((title, when, text)) = self.with_item(id, read) else {
-            return;
-        };
+        if let Some((draft, text)) = self.with_item(id, read) {
+            self.show_details(Some(id), day, &draft, &text);
+        }
+    }
+
+    /// Writes a new item for `day`, which is one once there is text.
+    pub(super) fn new_item(self: &Rc<Self>, day: NaiveDate) {
+        if self.with_planner(|_| ()).is_none() {
+            // Tells what is wrong with it.
+            return self.enter_day(day, None);
+        }
+        self.show_details(None, day, &new_note(day), "");
+    }
+
+    fn show_details(self: &Rc<Self>, id: Option<i64>, day: NaiveDate, draft: &Draft, text: &str) {
         let details = self.details.get_or_init(|| {
-            let details = Details::new();
+            let me = self.me.clone();
+            let details = Details::new(move |when| {
+                if let Some(this) = me.upgrade().filter(|this| this.details_open()) {
+                    this.show_when(when);
+                }
+            });
             self.body.prepend(&details.root);
             details
         });
-        self.fit_calendar(self.calendar());
-        let (month, list) = (&self.calendar().root, &self.rows.scroller);
-        if month.is_mapped()
-            && let Some(month) = month.compute_bounds(&self.body)
-            && let Some(list) = list.compute_bounds(&self.body)
-        {
-            // Exactly as wide, its margin too, or the list would move.
-            let width = list.x() - month.x();
-            details.root.set_width_request(width as i32);
-        }
-        details.open(id, &title, &when, &text);
+        let (format, shown) = (
+            self.footer.date_format(),
+            self.footer.format_date(draft.day),
+        );
+        let when = draft.when_text(&shown, &format, Local::now());
+        details.open(id, day, &when, text);
+        self.calendar_day.set(day);
         self.show_day(day);
+        self.update_calendar_date_text(true);
+        self.footer.set_status(&describe(draft));
         self.show_hints();
     }
 
-    /// Stores the details being edited, and shows the month again.
+    /// Reads when an item opened on `day` is.
+    fn read_when(&self, when: &str, day: NaiveDate) -> Option<Draft> {
+        rn::planner::parse_when(when, day, Local::now(), &self.footer.date_format())
+    }
+
+    /// Tells how the day and time typed for the item are understood.
+    fn show_when(&self, when: &str) {
+        let draft = self.read_when(when, self.calendar_day.get());
+        let told = draft.as_ref().map_or("Not a date or time".into(), describe);
+        self.footer.set_status(&told);
+    }
+
+    /// Stores the item being edited, and shows the month again.
     pub(super) fn close_details(&self) {
-        let Some((id, text)) = self.details.get().and_then(Details::close) else {
-            return;
-        };
+        self.end_details();
+    }
+
+    /// The same: the item, if there is one, and the day it is on.
+    fn end_details(&self) -> Option<(i64, NaiveDate)> {
+        let edited = self.details.get().and_then(Details::close)?;
         self.entry.grab_focus();
-        if let Some(reminders) = self.reminders.get()
-            && let Err(error) = reminders.change(|planner| planner.set_details(id, &text))
-        {
-            self.footer.set_status(&format!("Not saved: {error}"));
+        self.footer.set_status("");
+        let stored = self.store(edited);
+        if self.kind() == Kind::Calendar {
+            self.show_day(self.calendar().date());
         }
+        stored
+    }
+
+    fn store(&self, edited: Edited) -> Option<(i64, NaiveDate)> {
+        let Edited { id, day, title, .. } = edited;
+        let Some(reminders) = self.reminders.get().filter(|_| !title.is_empty()) else {
+            if id.is_some() {
+                self.footer.set_status("Without a text it stays as it was");
+            }
+            return id.map(|id| (id, day));
+        };
+        let old = id.and_then(|id| self.with_item(id, |i| (i.draft(), i.details.clone())));
+        if id.is_some() && old.is_none() {
+            // Deleted in the meantime.
+            return None;
+        }
+        let when = edited.when.and_then(|when| {
+            let read = self.read_when(&when, day);
+            if read.is_none() && !when.trim().is_empty() {
+                let kept = format!("Not a date or time: {}", when.trim());
+                self.footer.set_status(&kept);
+            }
+            read
+        });
+        let before = old.as_ref().map(|(draft, _)| draft.clone());
+        let draft = when
+            .or_else(|| before.clone())
+            .unwrap_or_else(|| new_note(day));
+        let draft = Draft { title, ..draft };
+        // A repeat stays on the day it was opened on.
+        let day = match draft.repeat {
+            Some(repeat) if repeat.falls_on(draft.day, day) => day,
+            _ => draft.day,
+        };
+        let same_text = old.is_some_and(|(_, details)| details == edited.details);
+        if same_text && before.as_ref() == Some(&draft) {
+            return id.map(|id| (id, day));
+        }
+        let now = clipboard::now();
+        let stored = reminders.change(|planner| {
+            let id = match id {
+                Some(id) => {
+                    planner.edit(id, draft, now);
+                    id
+                }
+                None => planner.add(draft, now),
+            };
+            if !same_text {
+                planner.set_details(id, &edited.details);
+            }
+            id
+        });
+        match stored {
+            Ok(id) => Some((id, day)),
+            Err(error) => {
+                self.footer.set_status(&format!("Not saved: {error}"));
+                None
+            }
+        }
+    }
+
+    /// Escape in the item being edited: stores it, and selects it in its day.
+    fn leave_details(&self) {
+        let stored = self.end_details();
+        // The day's list says something else.
+        let told = self.footer.status();
+        match stored {
+            _ if self.typed().is_some() => self.update_calendar(),
+            Some((id, day)) => self.enter_day(day, Some(id)),
+            None => {}
+        }
+        self.footer.set_status(&told);
+        self.show_hints();
     }
 
     /// Keys while the details are edited are theirs, but for closing them.
@@ -449,8 +523,12 @@ impl Launcher {
                 false => glib::Propagation::Proceed,
             });
         }
+        if focused {
+            self.leave_details();
+            return Some(glib::Propagation::Stop);
+        }
         self.close_details();
-        focused.then_some(glib::Propagation::Stop)
+        None
     }
 
     /// How many rows are seen without scrolling: more of them take time.
@@ -467,30 +545,18 @@ impl Launcher {
     pub(super) fn fit_calendar(&self, calendar: &Calendar) {
         let (size, scale) = (self.window_size.get(), self.text_scale.get());
         calendar.fit_window(size, scale, self.list_beside_month());
-        if let Some(details) = self.details.get() {
-            details
-                .root
-                .set_width_request(calendar.root.width_request());
-            details.root.set_hexpand(calendar.root.hexpands());
-            details
-                .root
-                .set_css_classes(&match self.list_beside_month() {
-                    true => vec!["item-details", "calendar-beside"],
-                    false => vec!["item-details"],
-                });
-        }
     }
 
     /// Whether the calendar view answers a query, with rows of their own.
     pub(super) fn calendar_answers(&self) -> bool {
-        !self.calendar().root.get_visible() && !self.in_day.get()
+        !self.calendar().root.get_visible() && !self.in_day.get() && !self.details_open()
     }
 
     /// Shows `day` in the month, and its items.
     pub(super) fn show_day(&self, day: NaiveDate) {
         let calendar = self.calendar();
         let first = calendar::grid(day)[0];
-        let (typed, editing) = (self.typed(), self.editing.get().map(|(id, _)| id));
+        let typed = self.typed();
         let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
         let mut overdue = 0;
         let now = clipboard::now();
@@ -499,9 +565,8 @@ impl Launcher {
             reminders.read(|planner| {
                 let items = planner.on(day);
                 let on_day: Vec<i64> = items.iter().map(|item| item.id).collect();
-                let items = items.iter().filter(|item| Some(item.id) != editing);
                 let row = |item: &&Item| item_row(item, day, item.about(day, now));
-                let mut rows: Vec<Row> = items.map(row).collect();
+                let mut rows: Vec<Row> = items.iter().map(row).collect();
                 self.day_items.set(rows.len());
                 if beside {
                     let ranker = &mut self.ranker.borrow_mut();
@@ -530,7 +595,9 @@ impl Launcher {
         calendar.show(day, marks);
         let details = self.details_open();
         calendar.root.set_visible(!details && (beside || !in_day));
-        self.rows.scroller.set_visible(beside || in_day && !details);
+        self.rows
+            .scroller
+            .set_visible(!details && (beside || in_day));
         if let Some(typed) = &typed {
             rows.insert(0, self.typed_row(typed));
         }
@@ -564,7 +631,6 @@ impl Launcher {
     pub(super) fn enter_day(&self, day: NaiveDate, id: Option<i64>) {
         self.close_details();
         self.set_query("");
-        self.editing.set(None);
         self.calendar_day.set(day);
         self.in_day.set(true);
         self.show_day(day);
@@ -612,7 +678,13 @@ impl Launcher {
         self.move_calendar(direction);
     }
 
-    pub(super) fn calendar_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
+    pub(super) fn calendar_key(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        if state.contains(gdk::ModifierType::ALT_MASK) && key.to_lower() == gdk::Key::n {
+            self.new_item(self.calendar().date());
+            return true;
+        }
         if self.calendar_answers() {
             if ctrl && key == gdk::Key::Home {
                 self.move_calendar(CalendarMove::Today);
@@ -641,10 +713,6 @@ impl Launcher {
         }
         let month_step = if shift { 12 } else { 1 };
         let empty = self.entry.text().is_empty();
-        // Held to clear the text, it would go on and leave the view.
-        if key == gdk::Key::BackSpace && empty && self.editing.get().is_some() {
-            return true;
-        }
         let direction = match key {
             _ if up => CalendarMove::Days(-7),
             _ if down => CalendarMove::Days(7),
@@ -715,9 +783,8 @@ impl Launcher {
                 // More would widen a narrow window; the actions have the rest.
                 let room = self.list_beside_month();
                 if self.rows.len() > 0 {
-                    hints.push(hint("Edit", &["↵"]));
+                    hints.push(hint("Open", &["↵"]));
                     if room {
-                        hints.push(hint("Details", &["Tab"]));
                         hints.push(hint("Done", &["Space"]));
                     }
                 }
@@ -727,22 +794,30 @@ impl Launcher {
                 return hints;
             }
             Some(Typed::Item(draft)) => {
-                let editing = self.editing.get().is_some();
                 if draft.is_complete() {
-                    let save = hint("Save", &["↵"]);
-                    hints.push(if editing { save } else { add_hint(&draft) });
-                }
-                if editing {
-                    hints.push(hint("Cancel", &["Esc"]));
+                    hints.push(add_hint(&draft));
                 }
                 return hints;
             }
             Some(Typed::Day(_)) => hints.push(hint("Open day", &["↵"])),
             None if self.day_items.get() > 0 => hints.push(hint("Open day", &["↵"])),
+            None => hints.push(hint("New note", &["↵"])),
             _ => {}
         }
         hints.push(hint("Copy date", &["Ctrl", "C"]));
         hints
+    }
+}
+
+/// A note on `day` still to be written.
+fn new_note(day: NaiveDate) -> Draft {
+    Draft {
+        title: String::new(),
+        day,
+        time: None,
+        repeat: None,
+        day_named: true,
+        exactly: None,
     }
 }
 

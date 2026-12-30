@@ -10,7 +10,7 @@ mod store;
 
 pub use agenda::{Listed, agenda, when};
 pub use due::Due;
-pub use parse::{Draft, parse};
+pub use parse::{Draft, parse, parse_when};
 pub use repeat::Repeat;
 
 use chrono::{NaiveDate, NaiveTime};

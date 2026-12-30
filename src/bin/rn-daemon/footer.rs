@@ -180,6 +180,10 @@ impl Footer {
     }
 
     /// Text after the weather, such as the clipboard's count; empty hides it.
+    pub fn status(&self) -> String {
+        self.status.text().into()
+    }
+
     pub fn set_status(&self, text: &str) {
         self.status.set_text(text);
         self.status

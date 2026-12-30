@@ -281,8 +281,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-beside {{ border-right: 1px solid {line}; margin-right: 10px; }}
 .item-details {{ padding: 6px 10px; }}
 .item-details separator {{ background: {line}; min-height: 1px; }}
-.item-title {{ font-size: {entry}; font-weight: 600; }}
-.item-when {{ opacity: 0.6; font-size: {small}; }}
+.item-when {{ caret-color: {accent_hex}; color: {accent_hex}; }}
 .item-details button {{
   min-width: 1.9em; min-height: 1.6em; padding: 0; opacity: 0.7;
   background: none; border: none; box-shadow: none; color: inherit; font-size: {small};
