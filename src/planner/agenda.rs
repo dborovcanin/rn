@@ -11,6 +11,8 @@ use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta};
 const OVERDUE_DAYS: i64 = 7;
 /// So many characters of a line of details are more than fit in a row.
 const MOST_SHOWN: usize = 160;
+/// And so many before what a search found leave that in sight.
+const MOST_BEFORE: usize = 24;
 
 /// An item on the day it is to be done; a repeat only on the next one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,6 +20,8 @@ pub struct Listed<'a> {
     pub item: &'a Item,
     pub day: NaiveDate,
     pub overdue: bool,
+    /// Where in its details the search found it, if not by its title.
+    found: Option<usize>,
 }
 
 /// What of `items` is overdue at `now`, then what is to come, each by time.
@@ -33,15 +37,22 @@ pub fn agenda<'a>(
         .filter_map(|item| {
             let day = item.open_day(now)?;
             let overdue = item.at(day).is_some_and(|at| at <= now);
-            Some(Listed { item, day, overdue })
+            Some(Listed {
+                item,
+                day,
+                overdue,
+                found: None,
+            })
         })
         .collect();
     listed.sort_by_key(|l| (!l.overdue, l.day, l.item.time.is_none(), l.item.time));
     if query.trim().is_empty() {
         return listed;
     }
-    let found = ranker.find(&listed, query);
-    found.into_iter().map(|i| listed[i]).collect()
+    let found = ranker.find(&listed, query).into_iter();
+    found
+        .map(|(i, found)| Listed { found, ..listed[i] })
+        .collect()
 }
 
 impl Listed<'_> {
@@ -58,6 +69,38 @@ impl Listed<'_> {
             None => near.into(),
         }
     }
+}
+
+impl Listed<'_> {
+    /// As `Item::about`, with the line of the details that was found.
+    pub fn about(&self, now: i64) -> String {
+        let details = match self.found {
+            Some(at) => around(&self.item.details, at),
+            None => self.item.start_of_details(),
+        };
+        self.item.about_with(self.day, now, details)
+    }
+}
+
+/// The line of `text` with what is `at`, from a few words before it on.
+fn around(text: &str, at: usize) -> String {
+    let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let before = &text[start..at];
+    let Some((cut, _)) = before.char_indices().rev().nth(MOST_BEFORE) else {
+        return shown(&text[start..]);
+    };
+    let word = before[cut..]
+        .find(' ')
+        .map_or(before.len(), |n| cut + n + 1);
+    format!("…{}", shown(&text[start + word..]))
+}
+
+/// The first line of `text` without markup, and no more of it than a row can
+/// show.
+fn shown(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    let end = line.char_indices().nth(MOST_SHOWN);
+    plain(&line[..end.map_or(line.len(), |(end, _)| end)])
 }
 
 impl rank::Item for Listed<'_> {
@@ -110,16 +153,20 @@ impl Item {
     /// More about it on `day`, in a line: until when it is put off, how it
     /// repeats, and how its details start.
     pub fn about(&self, day: NaiveDate, now: i64) -> String {
+        self.about_with(day, now, self.start_of_details())
+    }
+
+    fn start_of_details(&self) -> String {
+        let mut lines = self.details.lines().map(shown);
+        lines.find(|line| !line.is_empty()).unwrap_or_default()
+    }
+
+    fn about_with(&self, day: NaiveDate, now: i64, details: String) -> String {
         let snoozed = self
             .snoozed(day, now)
             .map(|until| until.format("snoozed until %H:%M").to_string());
         let repeat = self.repeat.map(|repeat| repeat.to_string());
-        // Of a long line no more is read than a row can show.
-        let start = |line: &str| {
-            let end = line.char_indices().nth(MOST_SHOWN);
-            plain(&line[..end.map_or(line.len(), |(end, _)| end)])
-        };
-        let details = self.details.lines().map(start).find(|l| !l.is_empty());
+        let details = Some(details).filter(|details| !details.is_empty());
         let about: Vec<String> = [snoozed, repeat, details].into_iter().flatten().collect();
         about.join(" · ")
     }
@@ -224,5 +271,29 @@ mod tests {
         planner.set_details(2, &"č".repeat(1000));
         let about = planner.get(2).unwrap().about(at(10, 0).date_naive(), now);
         assert_eq!(about, "č".repeat(MOST_SHOWN));
+    }
+
+    #[test]
+    fn what_a_query_finds_in_details_is_shown() {
+        let mut planner = planner(&["14:00 invoice"]);
+        planner.set_details(
+            1,
+            "Ask Ana first\n- [ ] then **call** Čeda\n\nand after all of the other things pay the bank",
+        );
+        let about = |query| {
+            let mut ranker = Ranker::default();
+            let now = at(10, 0).timestamp();
+            let listed = agenda(planner.items(), query, now, &mut ranker);
+            listed[0].about(now)
+        };
+        assert_eq!(about(""), "Ask Ana first");
+        assert_eq!(about("invoice"), "Ask Ana first");
+        assert_eq!(about("ana"), "Ask Ana first");
+        assert_eq!(about("ceda"), "☐ then call Čeda");
+        assert_eq!(about("bank ana"), "…other things pay the bank");
+        assert_eq!(
+            about("and"),
+            "and after all of the other things pay the bank"
+        );
     }
 }

@@ -189,7 +189,7 @@ impl Launcher {
                 let overdue = listed.iter().filter(|l| l.overdue).count();
                 let rows = listed.iter().map(|l| Row {
                     accessory: l.when(),
-                    ..item_row(l.item, l.day)
+                    ..item_row(l.item, l.day, l.about(now))
                 });
                 (rows.collect::<Vec<_>>(), overdue)
             })
@@ -479,7 +479,9 @@ impl Launcher {
             reminders.read(|planner| {
                 let items = planner.on(day).into_iter();
                 let items = items.filter(|item| Some(item.id) != editing);
-                let rows: Vec<Row> = items.map(|item| item_row(item, day)).collect();
+                let now = clipboard::now();
+                let row = |item: &Item| item_row(item, day, item.about(day, now));
+                let rows: Vec<Row> = items.map(row).collect();
                 (rows, planner.marks(first))
             })
         });
@@ -737,12 +739,12 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
     }
 }
 
-/// `item` as listed on `day`.
-fn item_row(item: &Item, day: NaiveDate) -> Row {
+/// `item` as listed on `day`, with what there is `about` it.
+fn item_row(item: &Item, day: NaiveDate, about: String) -> Row {
     let done = item.is_done(day);
     Row {
         title: item.title.clone(),
-        subtitle: item.about(day, clipboard::now()),
+        subtitle: about,
         icon: Icon::Name(item_icon(done, item.time.is_some()).into()),
         accessory: item
             .time
