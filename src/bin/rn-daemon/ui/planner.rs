@@ -172,12 +172,14 @@ impl Launcher {
     /// Lists what is still to do and found by the text typed. First comes the
     /// item it says, if it has a time or nothing is found.
     pub(super) fn show_agenda(&self, keep_selection: bool) {
+        // Of a repeat each day is on its own: tomorrow's is not the one that
+        // was selected.
         let item_at = |i| match self.rows.action(i) {
-            Some(Action::Item { id, .. }) => Some(id),
+            Some(Action::Item { id, day, .. }) => Some((id, day)),
             _ => None,
         };
         let selected = self.rows.selected().filter(|_| keep_selection);
-        let id = selected.and_then(item_at);
+        let item = selected.and_then(item_at);
         let (text, now) = (self.entry.text(), clipboard::now());
         let listed = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
@@ -216,10 +218,13 @@ impl Launcher {
         let last = rows.len().checked_sub(1);
         self.rows.set(rows, keep_selection);
         if let (Some(before), Some(last)) = (selected, last) {
-            // The same item, or the one now in its place.
-            let same = (0..=last).find(|i| id.is_some() && item_at(*i) == id);
-            self.rows.select(same.or(Some(before.min(last))));
+            let same = (0..=last).find(|i| item.is_some() && item_at(*i) == item);
+            // The user goes on with the one now in its place. When it went on
+            // its own, the next key must not be for another.
+            let next = item.is_none() || self.item_changed.get();
+            self.rows.select(same.or(next.then_some(before.min(last))));
         }
+        self.item_changed.set(false);
     }
 
     /// Return in the month or on what is typed.
@@ -355,6 +360,7 @@ impl Launcher {
         let Some(reminders) = self.reminders.get() else {
             return;
         };
+        self.item_changed.set(self.kind() == Kind::Reminders);
         let changed = reminders.change(|planner| match change {
             ItemChange::Done(done) => planner.set_done(id, day, done),
             ItemChange::Snooze(minutes) => planner.snooze(id, clipboard::now() + 60 * minutes),

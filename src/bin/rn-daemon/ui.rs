@@ -195,6 +195,8 @@ pub struct Launcher {
     editing: Cell<Option<(i64, chrono::NaiveDate)>>,
     /// The item the dialog asks about, its day, and the change.
     asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
+    /// The user changed an item in `rem:`, which is not listed again yet.
+    item_changed: Cell<bool>,
     details: OnceCell<Details>,
     output: Output,
     footer: Footer,
@@ -507,6 +509,7 @@ impl Launcher {
             in_day: Cell::new(false),
             editing: Cell::new(None),
             asked_item: Cell::new(None),
+            item_changed: Cell::new(false),
             details: OnceCell::new(),
             output,
             footer,

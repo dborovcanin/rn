@@ -5,7 +5,7 @@ mod common;
 
 use chrono::{Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use common::Session;
-use rn::planner::{Draft, Planner};
+use rn::planner::{Draft, Planner, Repeat};
 use std::time::{Duration, Instant};
 
 /// Has `notify-send` add a line with its arguments to `~/notified`. It fails
@@ -860,4 +860,48 @@ fn an_item_is_still_edited_when_its_text_is_cleared() {
     assert_eq!(planner.items().len(), 1);
     let line = planner.get(call).unwrap().draft().line();
     assert_eq!(line, "2030-01-07 15:00 meet Ana");
+}
+
+/// A repeat that was due is listed on its next day.
+#[test]
+fn the_next_day_of_a_repeat_is_not_the_one_selected() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_notify_send(&mut session);
+    let mut prepared = planner(&session);
+    let (stretch, at) = add(&mut prepared, "Stretch", 3);
+    let draft = Draft {
+        repeat: Repeat::from_rule("FREQ=DAILY", at.date()),
+        ..prepared.get(stretch).unwrap().draft()
+    };
+    prepared.edit(stretch, draft, 0);
+    let (later, _) = add(&mut prepared, "Later", 2 * 3600);
+    drop(prepared);
+    session.rn(&["open", "reminders", ""]);
+    session.wait_titles("both", |rows| rows == ["Stretch", "Later"]);
+    notified(&session, 1);
+    session.wait_titles("the next day", |rows| rows == ["Later", "Stretch"]);
+    let selected = |session: &Session| {
+        let rows = session.rows();
+        rows.iter().position(|row| row[2].starts_with('*'))
+    };
+    assert_eq!(selected(&session), None);
+    session.rn(&["press", "space"]);
+    session.rn(&["press", "Delete"]);
+    assert_eq!(session.rows().len(), 2);
+    // Ticked off by the user, the next one is selected.
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Up"]);
+    session.rn(&["press", "space"]);
+    session.wait_titles("what is left", |rows| rows == ["Stretch"]);
+    assert_eq!(selected(&session), Some(0));
+    quit(&session);
+    let planner = planner(&session);
+    let stretch = planner.get(stretch).unwrap();
+    let next = at.date().succ_opt().unwrap();
+    assert!(!stretch.is_done(at.date()) && !stretch.is_done(next));
+    let later = planner.get(later).unwrap();
+    assert!(later.is_done(later.day));
 }
