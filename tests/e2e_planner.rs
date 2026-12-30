@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 /// Has `notify-send` add a line with its arguments to `~/notified`. It fails
 /// while there is a `~/down`, as the real one does without a service, and
-/// answers with what `~/answer` says.
+/// answers with what `~/answer` says, once there is one if there is a `~/wait`.
 fn fake_notify_send(session: &mut Session) {
     use std::os::unix::fs::PermissionsExt;
     let bin = session.path("bin");
@@ -24,6 +24,7 @@ if [ -e "$HOME/down" ]; then
     exit 1
 fi
 echo 7
+while [ -e "$HOME/wait" ] && ! [ -e "$HOME/answer" ]; do sleep 0.02; done
 [ -e "$HOME/answer" ] && cat "$HOME/answer"
 exit 0
 "#;
@@ -196,6 +197,35 @@ fn a_reminder_is_snoozed_or_ticked_off_from_its_notification() {
     let planner = planner(&session);
     let item = planner.get(call).unwrap();
     assert!(item.is_done(at.date()) && item.snoozed_until.is_none());
+}
+
+#[test]
+fn an_answer_to_what_was_planned_anew_since_changes_nothing() {
+    for answer in ["done\n", "snooze-60\n"] {
+        let Some(mut session) = Session::try_start() else {
+            return;
+        };
+        fake_notify_send(&mut session);
+        std::fs::write(session.path("home/wait"), "").unwrap();
+        let mut prepared = planner(&session);
+        let (call, at) = add(&mut prepared, "call", -600);
+        drop(prepared);
+        start_daemon(&session);
+        notified(&session, 1);
+        session.rn(&["open", "calendar", &at.date().to_string()]);
+        session.rn(&["press", "Return"]);
+        session.rn(&["press", "Return"]);
+        session.rn(&["type", "2030-01-07 9:00 call"]);
+        session.rn(&["press", "Return"]);
+        std::fs::write(session.path("home/answer"), answer).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        quit(&session);
+        let planner = planner(&session);
+        let item = planner.get(call).unwrap();
+        assert_eq!(item.draft().line(), "2030-01-07 09:00 call");
+        assert!(!item.is_done(item.day), "{answer}");
+        assert_eq!(item.snoozed_until, None, "{answer}");
+    }
 }
 
 #[test]

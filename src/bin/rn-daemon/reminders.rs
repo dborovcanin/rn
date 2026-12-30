@@ -232,11 +232,16 @@ impl Reminders {
             } else {
                 due.day
             });
+        } else if !self.read(|p| p.still_due(due)).unwrap_or(false) {
+            // Its item was planned anew since, ticked off or deleted.
         } else if answer == "done" {
             let _ = self.change(|planner| planner.set_done(due.id, due.day, true));
         } else if let Some(minutes) = answer.strip_prefix("snooze-").and_then(|m| m.parse().ok()) {
-            let minutes: i64 = minutes;
-            let _ = self.change(|planner| planner.snooze(due.id, now() + 60 * minutes));
+            let (minutes, now): (i64, i64) = (minutes, now());
+            let last = |p: &Planner| p.get(due.id).is_some_and(|i| i.can_snooze(due.day, now));
+            if self.read(last).unwrap_or(false) {
+                let _ = self.change(|planner| planner.snooze(due.id, now + 60 * minutes));
+            }
         }
     }
 }

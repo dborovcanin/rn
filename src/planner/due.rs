@@ -140,6 +140,15 @@ impl Planner {
         due
     }
 
+    /// Whether `due` is still to be done as it was shown: its item can be
+    /// planned for another time since, which that says nothing about.
+    pub fn still_due(&self, due: &Due) -> bool {
+        self.get(due.id).is_some_and(|item| {
+            let planned = item.at(due.day).is_some_and(|at| at <= due.at);
+            planned && item.falls_on(due.day) && !item.is_done(due.day)
+        })
+    }
+
     /// `due` was shown, and is not due again.
     pub fn shown(&mut self, due: Due) {
         self.change(due.id, |item| {
