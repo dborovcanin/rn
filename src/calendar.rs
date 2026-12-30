@@ -58,6 +58,11 @@ pub struct Conversion {
     pub to_label: String,
 }
 
+/// Whether `query` is only a time of day, as a reminder starts.
+pub fn is_time(query: &str) -> bool {
+    clock(&query.trim().to_ascii_lowercase()).is_some()
+}
+
 pub fn evaluate(query: &str, now: DateTime<Local>, format: &str) -> Option<ResultView> {
     let date = |s| parse(s, now, format);
     if let Some(day) = date(query) {

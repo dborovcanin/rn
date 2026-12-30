@@ -2,14 +2,164 @@
 //! beside the month or, in a narrow window, in its place.
 
 use super::*;
-use chrono::NaiveDate;
-use rn::calendar::GRID_DAYS;
-use rn::planner::Item;
+use chrono::{DateTime, Datelike, Local, NaiveDate};
+use rn::calendar::{GRID_DAYS, ResultView};
+use rn::planner::{Draft, Item};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
 
+/// What the calendar's field says.
+enum Typed {
+    Answers(Vec<calendar::Answer>),
+    Day(NaiveDate),
+    /// An item, which may still be without its title.
+    Item(Draft),
+    InvalidTime,
+    Unknown,
+}
+
 impl Launcher {
+    /// `None` while the field is empty. What the calendar answers is no item,
+    /// but for a time alone, after which a title can follow.
+    fn typed(&self) -> Option<Typed> {
+        let (text, now) = (self.entry.text(), Local::now());
+        if text.trim().is_empty() {
+            return None;
+        }
+        let format = self.footer.date_format();
+        if !calendar::is_time(&text) {
+            match calendar::evaluate(&text, now, &format) {
+                Some(ResultView::Rows(answers)) => return Some(Typed::Answers(answers)),
+                Some(ResultView::Date(day)) => return Some(Typed::Day(day)),
+                Some(ResultView::InvalidTime) => return Some(Typed::InvalidTime),
+                None => {}
+            }
+        }
+        let draft = rn::planner::parse(&text, self.calendar_day.get(), now, &format);
+        let has_when = |d: &Draft| d.day_named || d.time.is_some() || d.repeat.is_some();
+        Some(match draft {
+            Some(draft) if has_when(&draft) || draft.is_complete() => Typed::Item(draft),
+            _ => Typed::Unknown,
+        })
+    }
+
+    /// When the reminder typed is due first.
+    pub(super) fn typed_time(&self) -> Option<DateTime<Local>> {
+        match self.typed()? {
+            Typed::Item(draft) => {
+                let local = draft.day.and_time(draft.time?);
+                local.and_local_timezone(Local).earliest()
+            }
+            _ => None,
+        }
+    }
+
+    /// Follows the field: shows its day, or its answers in place of the month.
+    pub(super) fn update_calendar(&self) {
+        let typed = self.typed();
+        if typed.is_some() {
+            self.in_day.set(false);
+        }
+        let day = match typed {
+            Some(Typed::Answers(answers)) => {
+                self.calendar().root.set_visible(false);
+                self.rows.scroller.set_visible(true);
+                self.footer.set_status("");
+                let rows = answers.into_iter().map(calendar_row).collect();
+                return self.rows.set(rows, false);
+            }
+            None => self.calendar_day.get(),
+            Some(Typed::Day(day)) => day,
+            Some(Typed::Item(ref draft)) => draft.day,
+            Some(Typed::InvalidTime | Typed::Unknown) => self.calendar().date(),
+        };
+        self.show_day(day);
+        self.update_calendar_date_text(!matches!(typed, Some(Typed::Unknown)));
+        if matches!(typed, Some(Typed::InvalidTime)) {
+            self.footer
+                .set_status("Ambiguous or nonexistent time in source zone");
+        }
+        self.update_calendar_clock();
+    }
+
+    /// Selects another day; an item being typed moves there.
+    pub(super) fn move_calendar(&self, direction: CalendarMove) {
+        let Some(day) = self.calendar().destination(direction) else {
+            return;
+        };
+        self.calendar_day.set(day);
+        match self.typed() {
+            Some(Typed::Item(draft)) => {
+                if draft.day_named || draft.repeat.is_some() {
+                    self.set_query(&Draft { day, ..draft }.line());
+                    self.entry.set_position(-1);
+                }
+            }
+            _ => self.set_query(""),
+        }
+        self.update_calendar();
+        self.show_hints();
+    }
+
+    /// The row for what is typed, above the items of `day`. There is always
+    /// one, so that these stay in place while it changes.
+    fn typed_row(&self, typed: &Typed) -> Row {
+        let text = self.entry.text().trim().to_string();
+        let mut row = Row {
+            title: text,
+            subtitle: "Not a date".into(),
+            icon: Icon::Name("x-office-calendar-symbolic".into()),
+            accessory: String::new(),
+            action: Action::Typed,
+            card: None,
+        };
+        match typed {
+            Typed::Item(draft) => {
+                row.icon = Icon::Name(item_icon(false, draft.time.is_some()).into());
+                if draft.is_complete() {
+                    (row.title, row.subtitle) = (draft.title.clone(), describe(draft));
+                    row.accessory = "Add".into();
+                } else {
+                    (row.title, row.subtitle) = (when(draft), "Type what it is".into());
+                }
+            }
+            Typed::Day(day) => {
+                row.title = day.format("%a %-d %b %Y").to_string();
+                row.subtitle = "Type on to add an item".into();
+            }
+            Typed::InvalidTime => row.subtitle = "Ambiguous or nonexistent time".into(),
+            Typed::Answers(_) | Typed::Unknown => {}
+        }
+        row
+    }
+
+    /// Return in the month or on what is typed.
+    pub(super) fn calendar_return(&self) {
+        match self.typed() {
+            None | Some(Typed::Day(_)) => self.enter_day(self.calendar().date(), None),
+            Some(Typed::Item(draft)) if draft.is_complete() => self.save_item(draft),
+            _ => {}
+        }
+    }
+
+    fn save_item(&self, draft: Draft) {
+        let Some(reminders) = self.reminders.get() else {
+            return;
+        };
+        let (day, added) = (draft.day, describe(&draft));
+        let saved = reminders.change(|planner| planner.add(draft, clipboard::now()));
+        if let Err(error) = saved {
+            self.footer.set_status(&format!("Not saved: {error}"));
+        } else {
+            self.set_query("");
+            self.calendar_day.set(day);
+            self.update_calendar();
+            self.footer.set_status(&format!("Added: {added}"));
+            self.show_hints();
+        }
+    }
+
     fn list_beside_month(&self) -> bool {
         let (width, _) = self.window_size.get();
         width as f32 / self.text_scale.get() >= BESIDE_FROM
@@ -29,13 +179,14 @@ impl Launcher {
     pub(super) fn show_day(&self, day: NaiveDate) {
         let calendar = self.calendar();
         let first = calendar::grid(day)[0];
+        let typed = self.typed();
         let planned = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
                 let rows: Vec<Row> = planner.on(day).iter().map(|i| item_row(i, day)).collect();
                 (rows, planner.marks(first))
             })
         });
-        let (rows, marks) = match planned {
+        let (mut rows, marks) = match planned {
             Some(Ok(planned)) => {
                 self.rows.set_empty_text("Nothing planned");
                 planned
@@ -50,8 +201,11 @@ impl Launcher {
         let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
         calendar.root.set_visible(beside || !in_day);
         self.rows.scroller.set_visible(beside || in_day);
+        if let Some(typed) = &typed {
+            rows.insert(0, self.typed_row(typed));
+        }
         self.rows.set(rows, in_day);
-        if !in_day {
+        if !in_day && typed.is_none() {
             self.rows.select(None);
         }
     }
@@ -65,19 +219,29 @@ impl Launcher {
         }
     }
 
-    /// Moves from the month into the list of the day selected, to row `i`.
-    pub(super) fn enter_day(&self, i: usize) {
-        let day = self.calendar().date();
-        if self.rows.len() == 0 {
-            self.footer.set_status("Nothing planned on this day");
-            return;
-        }
+    /// Moves into the list of `day`'s items, to item `id` or the first.
+    pub(super) fn enter_day(&self, day: NaiveDate, id: Option<i64>) {
         self.set_query("");
         self.calendar_day.set(day);
         self.in_day.set(true);
         self.show_day(day);
-        self.rows.select(Some(i));
+        let is_it = |i: &usize| match self.rows.action(*i) {
+            Some(Action::Item { id: found, .. }) => Some(found) == id,
+            _ => false,
+        };
+        let count = self.rows.len();
+        if count == 0 {
+            self.leave_day();
+            let broken = self.reminders.get().and_then(|r| r.read(|_| ()).err());
+            self.footer.set_status(&match broken {
+                Some(error) => format!("No planner: {error}"),
+                None => "Nothing planned: type to add".into(),
+            });
+            return;
+        }
+        self.rows.select((0..count).find(is_it).or(Some(0)));
         self.update_calendar_date_text(true);
+        self.update_calendar_clock();
         self.show_hints();
     }
 
@@ -89,28 +253,17 @@ impl Launcher {
         self.show_hints();
     }
 
-    /// Return in the month: opens the day, once the text names one.
-    fn open_selected_day(&self) {
-        if self.names_day() {
-            self.enter_day(0);
-        }
-    }
-
-    /// Whether the field is empty or has a date.
-    fn names_day(&self) -> bool {
-        let text = self.entry.text();
-        let format = self.footer.date_format();
-        let result = calendar::evaluate(&text, chrono::Local::now(), &format);
-        matches!(result, Some(calendar::ResultView::Date(_)))
-    }
-
     /// A click on the month or its buttons.
     pub(super) fn click_calendar(&self, direction: CalendarMove) {
         let calendar = self.calendar();
         if matches!(direction, CalendarMove::Pick(_))
             && calendar.destination(direction) == Some(calendar.date())
         {
-            return self.enter_day(0);
+            // Else a click there would take away what is typed.
+            if !matches!(self.typed(), Some(Typed::Item(_))) {
+                self.enter_day(calendar.date(), None);
+            }
+            return;
         }
         self.in_day.set(false);
         self.move_calendar(direction);
@@ -151,13 +304,13 @@ impl Launcher {
             gdk::Key::Left if empty && !shift => CalendarMove::Days(-1),
             gdk::Key::Right if empty && !shift => CalendarMove::Days(1),
             _ if enter => {
-                self.open_selected_day();
+                self.calendar_return();
                 return true;
             }
             gdk::Key::c | gdk::Key::C
                 if ctrl && !shift && self.entry.selection_bounds().is_none() =>
             {
-                if self.names_day() {
+                if !matches!(self.typed(), Some(Typed::Unknown | Typed::InvalidTime)) {
                     let date = self.calendar().date().to_string();
                     self.copy_and_hide(CopyRequest::Text(date));
                 }
@@ -171,13 +324,52 @@ impl Launcher {
 
     pub(super) fn calendar_hints(&self) -> Vec<Hint> {
         let mut hints = Vec::new();
-        if self.in_day.get() {
-            hints.push(hint("Month", &["⌫"]));
-        } else if self.rows.len() > 0 {
-            hints.push(hint("Open day", &["↵"]));
+        match self.typed() {
+            _ if self.in_day.get() => hints.push(hint("Month", &["⌫"])),
+            Some(Typed::Item(draft)) => {
+                if draft.is_complete() {
+                    let timed = draft.time.is_some();
+                    let label = if timed { "Add reminder" } else { "Add note" };
+                    hints.push(hint(label, &["↵"]));
+                }
+                return hints;
+            }
+            Some(Typed::Day(_)) => hints.push(hint("Open day", &["↵"])),
+            None if self.rows.len() > 0 => hints.push(hint("Open day", &["↵"])),
+            _ => {}
         }
         hints.push(hint("Copy date", &["Ctrl", "C"]));
         hints
+    }
+}
+
+/// `Thu 31 Dec 09:00`: short, to fit beside the month.
+fn when(draft: &Draft) -> String {
+    let mut text = draft.day.format("%a %-d %b").to_string();
+    if draft.day.year() != calendar::today().year() {
+        text += &format!(" {}", draft.day.year());
+    }
+    if let Some(time) = draft.time {
+        text += &time.format(" %H:%M").to_string();
+    }
+    text
+}
+
+/// `Mon 4 Jan 10:00, every monday`.
+fn describe(draft: &Draft) -> String {
+    let past = |time| draft.day.and_time(time) <= Local::now().naive_local();
+    match draft.repeat {
+        Some(repeat) => format!("{}, {repeat}", when(draft)),
+        None if draft.time.is_some_and(past) => format!("{}, past", when(draft)),
+        None => when(draft),
+    }
+}
+
+fn item_icon(done: bool, timed: bool) -> &'static str {
+    match (done, timed) {
+        (true, _) => "object-select-symbolic",
+        (false, true) => "alarm-symbolic",
+        (false, false) => "text-x-generic-symbolic",
     }
 }
 
@@ -190,14 +382,7 @@ fn item_row(item: &Item, day: NaiveDate) -> Row {
     Row {
         title: item.title.clone(),
         subtitle: about.join(" · "),
-        icon: Icon::Name(
-            match (done, item.time) {
-                (true, _) => "object-select-symbolic",
-                (false, Some(_)) => "alarm-symbolic",
-                (false, None) => "text-x-generic-symbolic",
-            }
-            .into(),
-        ),
+        icon: Icon::Name(item_icon(done, item.time.is_some()).into()),
         accessory: item
             .time
             .map(|time| time.format("%H:%M").to_string())

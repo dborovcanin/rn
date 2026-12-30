@@ -647,8 +647,8 @@ impl Launcher {
         self.rows.connect_activate(move |i| {
             if this.actions.is_open() {
                 this.leave_actions();
-            } else if matches!(this.rows.action(i), Some(Action::Item { .. })) {
-                this.enter_day(i);
+            } else if let Some(Action::Item { id, .. }) = this.rows.action(i) {
+                this.enter_day(this.calendar().date(), Some(id));
             } else {
                 this.activate(i, false);
             }
@@ -764,10 +764,7 @@ impl Launcher {
     /// Shows the calendar on `day`.
     pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate) {
         self.open(views::index("calendar").expect("a calendar view"), "");
-        self.in_day.set(false);
-        self.calendar_day.set(day);
-        self.update_calendar("");
-        self.enter_day(0);
+        self.enter_day(day, None);
     }
 
     fn clip_state(&self) -> ClipState {
@@ -845,7 +842,7 @@ impl Launcher {
         let compact = config.compact();
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
-            self.update_calendar(&self.entry.text());
+            self.update_calendar();
         }
         let prefixes = view_prefixes(&config);
         if self.prefixes.replace(prefixes.clone()) != prefixes {
@@ -3094,22 +3091,23 @@ impl Launcher {
             date.to_string()
         };
         self.entry
-            .set_placeholder_text(Some(&format!("{sample}, now, or 14:30 + 2h")));
+            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, or 14:30 + 2h")));
     }
 
     fn update_calendar_clock(&self) {
         let calendar = self.calendar();
         let now = chrono::Local::now();
         let target = calendar::relative_time(&self.entry.text(), now);
-        let time = self.footer.local_time(target.unwrap_or(now));
+        let shown = target.or_else(|| self.typed_time());
+        let time = self.footer.local_time(shown.unwrap_or(now));
         calendar.clock.set_visible(!time.is_empty());
         calendar.clock.set_text(&time);
-        if target.is_some() {
+        if shown.is_some() {
             calendar.clock.add_css_class("calculated");
         } else {
             calendar.clock.remove_css_class("calculated");
         }
-        let kind = if target.is_some() {
+        let kind = if shown.is_some() {
             "Calculated"
         } else {
             "Current"
@@ -3138,51 +3136,6 @@ impl Launcher {
             "Enter a date, time or relative offset"
         });
         self.update_calendar_placeholder();
-    }
-
-    fn update_calendar(&self, text: &str) {
-        let empty = text.trim().is_empty();
-        let result = if empty {
-            Some(calendar::ResultView::Date(self.calendar_day.get()))
-        } else {
-            self.in_day.set(false);
-            calendar::evaluate(text, chrono::Local::now(), &self.footer.date_format())
-        };
-        let grid = !matches!(result, Some(calendar::ResultView::Rows(_)));
-        if grid {
-            self.show_day(match result {
-                Some(calendar::ResultView::Date(day)) => day,
-                _ => self.calendar().date(),
-            });
-        }
-        match result {
-            Some(calendar::ResultView::Date(_)) => self.update_calendar_date_text(true),
-            Some(calendar::ResultView::Rows(answers)) => {
-                self.calendar().root.set_visible(false);
-                self.rows.scroller.set_visible(true);
-                self.footer.set_status("");
-                self.rows
-                    .set(answers.into_iter().map(calendar_row).collect(), false);
-            }
-            Some(calendar::ResultView::InvalidTime) => self
-                .footer
-                .set_status("Ambiguous or nonexistent time in source zone"),
-            None => self.update_calendar_date_text(false),
-        }
-        if grid {
-            self.update_calendar_clock();
-        }
-    }
-
-    fn move_calendar(&self, direction: CalendarMove) {
-        if let Some(date) = self.calendar().destination(direction) {
-            self.set_query("");
-            self.calendar_day.set(date);
-            self.show_day(date);
-            self.update_calendar_date_text(true);
-            self.update_calendar_clock();
-            self.show_hints();
-        }
     }
 
     /// Puts `query` in the field without treating it as typing.
@@ -3372,7 +3325,7 @@ impl Launcher {
             }
             Kind::Calendar => {
                 self.files.cancel(generation);
-                self.update_calendar(&text);
+                self.update_calendar();
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -4734,6 +4687,7 @@ impl Launcher {
             }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
+            Action::Typed => self.calendar_return(),
             Action::Unavailable | Action::Item { .. } | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }

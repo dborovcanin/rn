@@ -120,6 +120,9 @@ pub enum Action {
     Quick(usize),
     /// A quick action whose app or script is missing.
     Unavailable,
+    /// What is typed in the calendar: Return adds it, or opens the day it
+    /// names.
+    Typed,
     /// An item of the planner; a `done` one is dimmed.
     Item {
         id: i64,
@@ -666,14 +669,14 @@ impl RowList {
             // These show in full, up to a point.
             let lines = match row.action {
                 Action::Translation(_) => TRANSLATION_LINES,
-                Action::Item { .. } => ITEM_LINES,
+                Action::Item { .. } | Action::Typed => ITEM_LINES,
                 _ => -1,
             };
             if slot.title.lines() != lines {
                 slot.title.set_wrap(lines > 0);
                 slot.title.set_lines(lines);
             }
-            let small = self.menu || matches!(row.action, Action::Item { .. });
+            let small = self.menu || lines == ITEM_LINES;
             slot.icon
                 .set_pixel_size(if small { MENU_ICON_SIZE } else { ICON_SIZE });
             set_text(&slot.title, &row.title);

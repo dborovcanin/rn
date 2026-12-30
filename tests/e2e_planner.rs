@@ -253,8 +253,11 @@ fn a_day_lists_its_items_beside_the_month() {
         "call Ana|Ask about the invoice|14:00",
         "buy milk||",
     ];
-    wait_rows(&session, |rows| rows.len() == 4);
-    assert_eq!(shown(&session), day);
+    // Under the row for the date typed.
+    wait_rows(&session, |rows| rows.len() == 5);
+    let rows = shown(&session);
+    assert!(rows[1].starts_with("Mon 4 Jan 2027|"), "{rows:?}");
+    assert_eq!(rows[2..], day[1..]);
 
     let press = |key: &str| {
         session.rn(&["press", key]);
@@ -273,7 +276,7 @@ fn a_day_lists_its_items_beside_the_month() {
     assert_eq!(press("ctrl+p"), day);
     assert_eq!(press("Left"), ["2027-01-03"]);
     assert_eq!(press("Return"), ["2027-01-03"]);
-    assert_eq!(status(&session), "Nothing planned on this day");
+    assert_eq!(status(&session), "Nothing planned: type to add");
     // Through a day without items the list stays the one with the keys.
     press("Right");
     press("Return");
@@ -281,7 +284,7 @@ fn a_day_lists_its_items_beside_the_month() {
     assert_eq!(press("Right")[1], "standup|every weekday|*09:30");
     // An emptied field shows the day selected, not today.
     session.rn(&["type", "2024-02-29"]);
-    assert_eq!(shown(&session), ["2024-02-29"]);
+    assert_eq!(shown(&session)[0], "2024-02-29");
     session.rn(&["type", ""]);
     assert_eq!(shown(&session), day);
     session.rn(&["type", "3pm GMT to CET"]);
@@ -320,4 +323,136 @@ fn a_narrow_window_shows_the_month_or_the_list() {
     configure(&session, config);
     session.rn(&["reload"]);
     wait_rows(&session, |rows| rows.len() == 2);
+}
+
+/// Opens the calendar on Monday, January 7, 2030, which has nothing planned.
+fn open_monday(session: &Session) {
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(status(session), "Nothing planned: type to add");
+    assert_eq!(shown(session), ["2030-01-07"]);
+}
+
+#[test]
+fn typing_adds_to_the_selected_day() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    open_monday(&session);
+    let row = |text: &str| {
+        session.rn(&["type", text]);
+        let rows = shown(&session);
+        // The month stays, with one row for what is typed.
+        assert_eq!(rows.len(), 2, "{text}: {rows:?}");
+        assert_eq!(rows[0], "2030-01-07", "{text}");
+        rows[1].clone()
+    };
+    let text = "9:30am call Ana";
+    for end in 1..text.len() {
+        row(&text[..end]);
+    }
+    let when = "Mon 7 Jan 2030 09:30";
+    assert_eq!(row("9:30am"), format!("{when}|Type what it is|*"));
+    assert_eq!(row("9:30am "), format!("{when}|Type what it is|*"));
+    assert_eq!(row("30"), "30|Not a date|*");
+    session.rn(&["press", "Return"]);
+    assert_eq!(row(text), format!("call Ana|{when}|*Add"));
+    session.rn(&["press", "Return"]);
+    assert_eq!(status(&session), format!("Added: {when}"));
+    assert_eq!(shown(&session), ["2030-01-07", "call Ana||09:30"]);
+
+    // Emptied, the field adds to the same day.
+    session.rn(&["type", "buy milk"]);
+    let note = "buy milk|Mon 7 Jan 2030|*Add";
+    assert_eq!(shown(&session)[1..], [note, "call Ana||09:30"]);
+    session.rn(&["press", "Return"]);
+    // And a day in the text is where it goes.
+    session.rn(&["type", "every monday from 2030-01-08 10:00 standup"]);
+    let standup = "standup|Mon 14 Jan 2030 10:00, every monday|*Add";
+    assert_eq!(shown(&session), ["2030-01-14", standup]);
+    session.rn(&["press", "Return"]);
+    let monday = ["2030-01-14", "standup|every monday|10:00"];
+    assert_eq!(shown(&session), monday);
+
+    // What the calendar answers is no item.
+    session.rn(&["type", "9am GMT to UTC"]);
+    wait_rows(&session, |rows| rows[0].ends_with("*Copy"));
+    session.rn(&["type", ""]);
+    assert_eq!(shown(&session), monday);
+
+    quit(&session);
+    let items = planner(&session);
+    let lines: Vec<String> = items.items().iter().map(|i| i.draft().line()).collect();
+    let expected = [
+        "2030-01-07 09:30 call Ana",
+        "2030-01-07 buy milk",
+        "every monday from 2030-01-14 10:00 standup",
+    ];
+    assert_eq!(lines, expected);
+}
+
+#[test]
+fn the_calendar_keys_move_what_is_typed() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    open_monday(&session);
+    let press = |key: &str| {
+        session.rn(&["press", key]);
+        shown(&session)
+    };
+    session.rn(&["type", "9am call"]);
+    let call = "call|Mon 14 Jan 2030 09:00|*Add";
+    assert_eq!(press("Down"), ["2030-01-14", call]);
+    session.rn(&["type", "2030-01-09 9am call"]);
+    let call = "call|Wed 16 Jan 2030 09:00|*Add";
+    assert_eq!(press("Down"), ["2030-01-16", call]);
+    // Nothing typed yet but when.
+    session.rn(&["type", "2030-01-09 9am"]);
+    let call = "Wed 2 Jan 2030 09:00|Type what it is|*";
+    assert_eq!(press("Up"), ["2030-01-02", call]);
+    session.rn(&["type", "2030-02-30"]);
+    assert_eq!(press("Up"), ["2029-12-26"]);
+}
+
+#[test]
+fn adding_works_in_a_narrow_window_and_is_refused_without_a_store() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_notify_send(&mut session);
+    let config = "[footer]\ndate_format = \"%F\"\ntime_format = \"%H:%M\"\n";
+    configure(
+        &session,
+        &format!("{config}[window]\nwidth = 420\nheight = 440\n"),
+    );
+    open_monday(&session);
+    session.rn(&["type", "9:30 call Ana"]);
+    // The month stays, with the time in place of the clock.
+    assert_eq!(session.rows(), [["2030-01-07", "09:30", ""]]);
+    assert!(session.rn(&["footer"]).0.contains("Add reminder"));
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(shown(&session), ["2030-01-07", "call Ana||*09:30"]);
+    quit(&session);
+
+    std::fs::write(
+        session.path("data/rn/planner.db"),
+        "not a database, but text",
+    )
+    .unwrap();
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    session.rn(&["press", "Return"]);
+    assert!(status(&session).starts_with("No planner: "));
+    session.rn(&["type", "buy milk"]);
+    session.rn(&["press", "Return"]);
+    assert!(
+        status(&session).starts_with("Not saved: "),
+        "{}",
+        status(&session)
+    );
+    // Still typed.
+    assert!(session.rn(&["footer"]).0.contains("Add note"));
 }
