@@ -20,12 +20,21 @@ enum Typed {
 }
 
 impl Launcher {
-    /// `None` while the field is empty. What the calendar answers is no item,
-    /// but for a time alone, after which a title can follow.
+    /// `None` while the field is empty, unless an item is edited there. What
+    /// the calendar answers is no item, but for a time alone, after which a
+    /// title can follow.
     fn typed(&self) -> Option<Typed> {
         let (text, now) = (self.entry.text(), Local::now());
         if text.trim().is_empty() {
-            return None;
+            return self.editing.get().map(|_| {
+                Typed::Item(Draft {
+                    title: String::new(),
+                    day: self.calendar_day.get(),
+                    time: None,
+                    repeat: None,
+                    day_named: false,
+                })
+            });
         }
         let format = self.footer.date_format();
         if self.editing.get().is_none() && !calendar::is_time(&text) {
@@ -72,8 +81,6 @@ impl Launcher {
         if typed.is_some() {
             self.close_details();
             self.in_day.set(false);
-        } else {
-            self.editing.set(None);
         }
         let day = match typed {
             Some(Typed::Answers(answers)) => {
@@ -110,7 +117,10 @@ impl Launcher {
                     self.entry.set_position(-1);
                 }
             }
-            _ => self.set_query(""),
+            _ => {
+                self.editing.set(None);
+                self.set_query("");
+            }
         }
         self.update_calendar();
         self.show_hints();
@@ -589,6 +599,10 @@ impl Launcher {
         }
         let month_step = if shift { 12 } else { 1 };
         let empty = self.entry.text().is_empty();
+        // Held to clear the text, it would go on and leave the view.
+        if key == gdk::Key::BackSpace && empty && self.editing.get().is_some() {
+            return true;
+        }
         let direction = match key {
             _ if up => CalendarMove::Days(-7),
             _ if down => CalendarMove::Days(7),

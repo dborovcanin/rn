@@ -501,9 +501,9 @@ fn an_item_is_edited_in_the_field() {
     session.rn(&["type", "every weekday from 2030-01-01 9:45 standup"]);
     let saved = "standup|every weekday|*09:45";
     assert_eq!(press("Return")[..2], ["2030-01-08", saved]);
-    // An emptied field ends it without a change.
+    // Left by another view, it is not edited any more.
     press("Return");
-    session.rn(&["type", ""]);
+    session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["type", "9:30 new"]);
     assert!(shown(&session)[1].ends_with("|*Add"));
 
@@ -828,4 +828,36 @@ fn details_are_edited_as_markdown() {
     quit(&session);
     let details = planner(&session).get(id).unwrap().details.clone();
     assert_eq!(details, ticked.replace(" / ", "\n"));
+}
+
+#[test]
+fn an_item_is_still_edited_when_its_text_is_cleared() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    let call = add_text(&mut prepared, "2030-01-07 14:00 call");
+    drop(prepared);
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    for key in ["Return", "Return"] {
+        session.rn(&["press", key]);
+    }
+    session.rn(&["type", ""]);
+    assert_eq!(shown(&session)[1..], ["Mon 7 Jan 2030|Type what it is|*"]);
+    assert!(session.rn(&["footer"]).0.contains("Cancel Esc"));
+    // Not saved without a title.
+    session.rn(&["press", "Return"]);
+    session.rn(&["type", "15:00 meet Ana"]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(shown(&session)[1..], ["meet Ana||*15:00"]);
+    // Escape leaves it as it was.
+    session.rn(&["press", "Return"]);
+    session.rn(&["type", ""]);
+    session.rn(&["press", "Escape"]);
+    assert_eq!(shown(&session)[1..], ["meet Ana||*15:00"]);
+    quit(&session);
+    let planner = planner(&session);
+    assert_eq!(planner.items().len(), 1);
+    let line = planner.get(call).unwrap().draft().line();
+    assert_eq!(line, "2030-01-07 15:00 meet Ana");
 }
