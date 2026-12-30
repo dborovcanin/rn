@@ -2,7 +2,9 @@
 
 mod datetime;
 
-use chrono::{DateTime, Datelike, Days, Local, Months, NaiveDate, TimeDelta};
+pub(crate) use datetime::clock;
+
+use chrono::{DateTime, Datelike, Days, Local, Month, Months, NaiveDate, TimeDelta, Weekday};
 
 /// Six weeks, Monday first, including the days beside the shown month.
 pub const GRID_DAYS: usize = 42;
@@ -26,7 +28,9 @@ pub fn parse(query: &str, now: DateTime<Local>, format: &str) -> Option<NaiveDat
         "yesterday" => now.date_naive().pred_opt(),
         lower => absolute(query)
             .or_else(|| NaiveDate::parse_from_str(query, format.trim()).ok())
-            .or_else(|| relative(lower, now)),
+            .or_else(|| relative(lower, now))
+            .or_else(|| weekday(lower, now.date_naive()))
+            .or_else(|| day_of_month(lower, now.date_naive())),
     }?;
     supported(date).then_some(date)
 }
@@ -126,6 +130,61 @@ fn absolute(query: &str) -> Option<NaiveDate> {
         1
     };
     NaiveDate::from_ymd_opt(year, month, day)
+}
+
+/// `day` on or after `today`.
+pub(crate) fn upcoming(day: Weekday, today: NaiveDate) -> Option<NaiveDate> {
+    today.checked_add_days(Days::new(day.days_since(today.weekday()).into()))
+}
+
+/// `friday`, today included, and `next friday`, the one of next week. Short
+/// names are left out: `sun` and `sat` start other words and sentences.
+fn weekday(query: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let next = query.strip_prefix("next ");
+    let name = next.unwrap_or(query).trim_start();
+    let day = name.parse().ok().filter(|_| name.len() > 3)?;
+    if next.is_none() {
+        return upcoming(day, today);
+    }
+    let monday = today.week(Weekday::Mon).last_day().succ_opt()?;
+    upcoming(day, monday)
+}
+
+/// `31 dec`, `December 31st, 2027`, `31.12.` and `31.12.2027`: without a year
+/// the next one, today included.
+fn day_of_month(query: &str, today: NaiveDate) -> Option<NaiveDate> {
+    let parts: Vec<&str> = query
+        .split([' ', ',', '.'])
+        .filter(|part| !part.is_empty())
+        .collect();
+    let (first, second, year) = match parts[..] {
+        [first, second] => (first, second, None),
+        [first, second, year] if year.len() == 4 => (first, second, Some(year.parse().ok()?)),
+        _ => return None,
+    };
+    let number = |part: &str| -> Option<u32> {
+        let digits = part.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let ending = &part[digits.len()..];
+        matches!(ending, "" | "st" | "nd" | "rd" | "th").then(|| digits.parse().ok())?
+    };
+    let month = |part: &str| part.parse::<Month>().ok().map(|m| m.number_from_month());
+    let (day, month) = match (month(first), month(second)) {
+        (Some(month), None) => (number(second)?, month),
+        (None, Some(month)) => (number(first)?, month),
+        // `3.5` is a number, `3.5.` a date.
+        _ if query.contains('.') && !query.contains(' ') => {
+            let dated = year.is_some() || query.ends_with('.');
+            (first.parse().ok().filter(|_| dated)?, second.parse().ok()?)
+        }
+        _ => return None,
+    };
+    match year {
+        Some(year) => NaiveDate::from_ymd_opt(year, month, day),
+        // February 29 can be eight years away.
+        None => (0..=8)
+            .filter_map(|years| NaiveDate::from_ymd_opt(today.year() + years, month, day))
+            .find(|date| *date >= today),
+    }
 }
 
 fn relative_parts(query: &str) -> Option<(&str, i64)> {
@@ -302,6 +361,52 @@ mod tests {
             "in 3d ago",
             "in 4294967295 years",
             "in 999999999999w",
+        ] {
+            assert_eq!(parse(query, now, ""), None, "{query}");
+        }
+    }
+
+    #[test]
+    fn days_are_found_by_name() {
+        // A Wednesday.
+        let now = Local.with_ymd_and_hms(2026, 12, 30, 20, 0, 0).unwrap();
+        for (query, date) in [
+            ("wednesday", "2026-12-30"),
+            ("Friday", "2027-01-01"),
+            ("tuesday", "2027-01-05"),
+            ("next wednesday", "2027-01-06"),
+            ("next monday", "2027-01-04"),
+            ("next sunday", "2027-01-10"),
+            ("31 dec", "2026-12-31"),
+            ("30. december", "2026-12-30"),
+            ("Dec 29", "2027-12-29"),
+            ("December 31st, 2027", "2027-12-31"),
+            ("2 may 2024", "2024-05-02"),
+            ("29 feb", "2028-02-29"),
+            ("24.12.", "2027-12-24"),
+            ("1.2.2024", "2024-02-01"),
+            ("friday + 1 week", "2027-01-08"),
+        ] {
+            let Some(ResultView::Date(found)) = evaluate(query, now, "") else {
+                panic!("{query}");
+            };
+            assert_eq!(found.to_string(), date, "{query}");
+        }
+        for query in [
+            "sun",
+            "fri",
+            "next",
+            "next week",
+            "may",
+            "5",
+            "3.5",
+            "31 foo",
+            "31x dec",
+            "32 dec",
+            "30 feb",
+            "dec 31 27",
+            "24 12",
+            "31.12",
         ] {
             assert_eq!(parse(query, now, ""), None, "{query}");
         }

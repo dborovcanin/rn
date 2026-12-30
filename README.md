@@ -72,8 +72,9 @@ Usable day to day:
   after typing. The text is sent to Google when you pause typing.
 - **Calendar**: `cal:` opens an offline month grid. Below the grid, the
   selected date sits beside a live clock showing local time. Enter a date in your
-  configured format, `YYYY-MM`, or `YYYY-MM-DD`. Relative inputs include
-  `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. For hour and
+  configured format, `YYYY-MM`, `YYYY-MM-DD`, `31 dec`, or `31.12.`. Relative
+  inputs include `tomorrow`, `friday`, `next friday`, `in 3w`, `in 5d`, `in 10h`,
+  and `3 days ago`. For hour and
   minute offsets, the grid selects the resulting date and the calendar
   clock highlights the calculated time in the accent color. At 17:54, `in 5h` shows 22:54
   while the clock at the left of the footer still shows 17:54. Click a date to

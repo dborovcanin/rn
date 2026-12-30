@@ -24,6 +24,7 @@ pub mod index;
 pub mod ipc;
 pub mod jsonrpc;
 pub mod markdown;
+pub mod planner;
 pub mod process;
 pub mod query;
 pub mod quick;
