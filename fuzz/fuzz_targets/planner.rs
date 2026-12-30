@@ -24,6 +24,6 @@ fuzz_target!(|text: &str| {
     if draft.is_complete() {
         let line = draft.line();
         let again = parse(&line, NaiveDate::from_ymd_opt(2020, 2, 29).unwrap(), now, "%d. %B %Y.");
-        assert_eq!(again, Some(Draft { day_named: true, ..draft }), "{line:?}");
+        assert_eq!(again, Some(Draft { day_named: true, exactly: None, ..draft }), "{line:?}");
     }
 });

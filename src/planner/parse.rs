@@ -24,6 +24,9 @@ pub struct Draft {
     /// The text names the day; else it is the one selected, or the day after
     /// for a time of today that has passed.
     pub day_named: bool,
+    /// Unix seconds, for a time counted from now (`in 20m`): when the clocks
+    /// are set back they show it twice.
+    pub exactly: Option<i64>,
 }
 
 impl Draft {
@@ -71,6 +74,7 @@ pub fn parse(text: &str, selected: NaiveDate, now: DateTime<Local>, format: &str
         time: None,
         repeat: None,
         weekday: false,
+        exactly: None,
     };
     loop {
         words = without_separators(words);
@@ -113,6 +117,7 @@ pub fn parse(text: &str, selected: NaiveDate, now: DateTime<Local>, format: &str
         time: when.time,
         repeat: when.repeat,
         day_named: when.day.is_some(),
+        exactly: when.exactly.filter(|_| when.repeat.is_none()),
     })
 }
 
@@ -141,6 +146,7 @@ struct When<'a> {
     repeat: Option<Repeat>,
     /// The day is a weekday's name, which means the next one.
     weekday: bool,
+    exactly: Option<i64>,
 }
 
 impl When<'_> {
@@ -222,6 +228,7 @@ impl When<'_> {
             }
             self.day = Some(at.date_naive());
             self.time = at.time().with_nanosecond(0);
+            self.exactly = Some(at.timestamp());
             return true;
         }
         self.day = calendar::parse(text, self.now, self.format);
@@ -451,6 +458,7 @@ mod tests {
                 let again = read(&draft.line()).unwrap();
                 let draft = Draft {
                     day_named: true,
+                    exactly: None,
                     ..draft
                 };
                 assert_eq!(again, draft, "{text} as {}", draft.line());

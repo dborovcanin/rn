@@ -28,7 +28,11 @@ fn moment(
     // A zone that moved over the date line skipped a whole day.
     (0..=24 * 60)
         .filter_map(|n| local.checked_add_signed(TimeDelta::minutes(n)))
-        .find_map(|local| zone(local).earliest())
+        .find_map(|local| match zone(local) {
+            // chrono does not always have the first one first.
+            MappedLocalTime::Ambiguous(one, other) => Some(one.min(other)),
+            at => at.single(),
+        })
 }
 
 pub(super) fn local_day(at: i64) -> Option<NaiveDate> {
@@ -335,7 +339,8 @@ mod tests {
             let at = local.and_utc().timestamp();
             match (local.format("%d %H").to_string().as_str(), at) {
                 ("28 02", _) => MappedLocalTime::None,
-                ("31 02", at) => MappedLocalTime::Ambiguous(at, at + HOUR),
+                ("31 02", at) if at % 7200 == 0 => MappedLocalTime::Ambiguous(at, at + HOUR),
+                ("31 02", at) => MappedLocalTime::Ambiguous(at + HOUR, at),
                 (_, at) => MappedLocalTime::Single(at),
             }
         };
@@ -347,6 +352,41 @@ mod tests {
         assert_eq!(at("2027-03-28 01:30"), "28 01:30");
         assert_eq!(at("2027-03-28 02:10"), "28 03:00");
         assert_eq!(at("2027-03-28 02:30"), "28 03:00");
+        assert_eq!(at("2027-03-31 02:00"), "31 02:00");
         assert_eq!(at("2027-03-31 02:30"), "31 02:30");
+    }
+
+    /// As in the hour that the clocks repeat, where a time says less than
+    /// what it was counted from.
+    #[test]
+    fn a_time_counted_from_now_is_exact() {
+        let now = unix("2026-12-30 10:00");
+        let typed = draft("in 20m check oven", now);
+        assert_eq!(typed.exactly, Some(now + 20 * 60));
+        assert_eq!(draft("10:20 check oven", now).exactly, None);
+        assert_eq!(draft("every day in 20m stretch", now).exactly, None);
+        let mut planner = Planner::in_memory();
+        planner.add(typed.clone(), now);
+        assert_eq!(planner.next_due(now), typed.exactly);
+        assert_eq!(planner.get(1).unwrap().snoozed_until, None);
+        // The clock shows 10:20 again an hour later.
+        let second = now + 20 * 60 + HOUR;
+        let typed = Draft {
+            exactly: Some(second),
+            ..typed
+        };
+        for id in [1, 2] {
+            match id {
+                1 => planner.edit(id, draft("11:00 call", now), now),
+                _ => drop(planner.add(typed.clone(), now)),
+            }
+            planner.edit(id, typed.clone(), now);
+            assert_eq!(planner.next_due(now), Some(second), "{id}");
+            assert_eq!(planner.due(second - 1), [], "{id}");
+            let due = planner.due(second)[0];
+            assert_eq!((due.id, due.at), (id, second));
+            planner.shown(due);
+            assert_eq!(planner.due(second + 9 * HOUR), [], "{id}");
+        }
     }
 }

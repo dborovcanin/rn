@@ -33,6 +33,7 @@ impl Launcher {
                     time: None,
                     repeat: None,
                     day_named: false,
+                    exactly: None,
                 })
             });
         }

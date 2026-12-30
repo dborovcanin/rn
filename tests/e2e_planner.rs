@@ -51,6 +51,7 @@ fn add(planner: &mut Planner, title: &str, seconds: i64) -> (i64, NaiveDateTime)
         time: Some(at.time()),
         repeat: None,
         day_named: true,
+        exactly: None,
     };
     (planner.add(draft, 0), at)
 }

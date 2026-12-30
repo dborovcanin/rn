@@ -91,6 +91,18 @@ impl Item {
             time: self.time,
             repeat: self.repeat,
             day_named: true,
+            exactly: None,
+        }
+    }
+
+    /// Of the two times a clock that is set back shows its time, `exactly`
+    /// can be the second one: then it is as if put off to that.
+    fn due_exactly(&mut self, exactly: Option<i64>) {
+        if let (Some(first), Some(second)) = (self.at(self.day), exactly)
+            && first < second
+        {
+            self.handled_until = self.handled_until.max(first);
+            self.snoozed_until = Some(second);
         }
     }
 }
@@ -180,7 +192,7 @@ impl Planner {
     /// Adds `draft` at `now`, in unix seconds; its id.
     pub fn add(&mut self, draft: Draft, now: i64) -> i64 {
         self.last_id += 1;
-        let item = Item {
+        let mut item = Item {
             id: self.last_id,
             title: draft.title,
             details: String::new(),
@@ -192,6 +204,7 @@ impl Planner {
             snoozed_until: None,
             days: BTreeMap::new(),
         };
+        item.due_exactly(draft.exactly);
         self.writer.send(Change::Save(Box::new(item.clone())));
         self.items.push(item);
         self.last_id
@@ -205,11 +218,13 @@ impl Planner {
             if moved {
                 item.days.clear();
             }
-            if moved || draft.time != item.time {
-                (item.done, item.handled_until, item.snoozed_until) = (false, now, None);
-            }
+            let timed = moved || draft.time != item.time;
             item.title = draft.title;
             (item.day, item.time, item.repeat) = (draft.day, draft.time, draft.repeat);
+            if timed {
+                (item.done, item.handled_until, item.snoozed_until) = (false, now, None);
+                item.due_exactly(draft.exactly);
+            }
         });
     }
 
