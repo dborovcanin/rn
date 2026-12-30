@@ -3,15 +3,19 @@
 //! zone does.
 
 use super::{Item, Planner};
-use chrono::{DateTime, Local, MappedLocalTime, NaiveDate, NaiveDateTime, TimeDelta, TimeZone};
+use chrono::{
+    DateTime, Local, MappedLocalTime, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone,
+};
 
 /// A reminder to show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Due {
     pub id: i64,
-    /// Its day, for a repeat.
+    /// The day and the time it is planned for. Of a repeat this is one of its
+    /// days.
     pub day: NaiveDate,
-    /// Unix seconds: its time, or the end of its snooze.
+    pub time: NaiveTime,
+    /// Unix seconds: when that is, or the end of its snooze.
     pub at: i64,
 }
 
@@ -82,9 +86,11 @@ impl Item {
     /// What is due at `now` and not shown yet. Of a repeat only the last one:
     /// after a week away one reminder is enough.
     fn due(&self, now: i64) -> Option<Due> {
+        let time = self.time?;
         let due = |day, at| Due {
             id: self.id,
             day,
+            time,
             at,
         };
         let scheduled = self.last_open(now).map(|(day, at)| due(day, at));
@@ -144,8 +150,8 @@ impl Planner {
     /// planned for another time since, which that says nothing about.
     pub fn still_due(&self, due: &Due) -> bool {
         self.get(due.id).is_some_and(|item| {
-            let planned = item.at(due.day).is_some_and(|at| at <= due.at);
-            planned && item.falls_on(due.day) && !item.is_done(due.day)
+            let planned = item.time == Some(due.time) && item.falls_on(due.day);
+            planned && !item.is_done(due.day)
         })
     }
 
@@ -166,7 +172,7 @@ impl Planner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::planner::parse;
+    use crate::planner::{Draft, parse};
 
     const HOUR: i64 = 3600;
 
@@ -179,14 +185,18 @@ mod tests {
             .timestamp()
     }
 
+    fn draft(text: &str, now: i64) -> Draft {
+        let now = DateTime::from_timestamp(now, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        parse(text, now.date_naive(), now, "").unwrap()
+    }
+
     /// A planner with `text` added on Wednesday, December 30, 2026, 10:00.
     fn planner(text: &str) -> (Planner, i64) {
         let now = unix("2026-12-30 10:00");
-        let local = DateTime::from_timestamp(now, 0)
-            .unwrap()
-            .with_timezone(&Local);
         let mut planner = Planner::in_memory();
-        planner.add(parse(text, local.date_naive(), local, "").unwrap(), now);
+        planner.add(draft(text, now), now);
         (planner, now)
     }
 
@@ -272,6 +282,26 @@ mod tests {
         assert_eq!(next.day, day("2027-01-06"));
         planner.shown(next);
         assert_eq!(planner.due(at("2027-01-06") + 9 * HOUR), []);
+    }
+
+    #[test]
+    fn what_was_due_is_not_at_another_time() {
+        let (mut planner, now) = planner("14:00 call");
+        let due = planner.due(unix("2026-12-30 14:00"))[0];
+        for (text, still) in [
+            ("today 14:00 call Ana", true),
+            ("today 13:00 call", false),
+            ("today 15:00 call", false),
+            ("tomorrow 14:00 call", false),
+            ("every day 14:00 call", true),
+            ("today call", false),
+        ] {
+            planner.edit(1, draft(text, now), now);
+            assert_eq!(planner.still_due(&due), still, "{text}");
+        }
+        planner.edit(1, draft("today 14:00 call", now), now);
+        planner.set_done(1, due.day, true);
+        assert!(!planner.still_due(&due));
     }
 
     #[test]
