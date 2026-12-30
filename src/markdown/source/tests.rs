@@ -19,8 +19,33 @@ fn the_source_looks_like_what_it_says() {
     assert_eq!(parts(text, Look::Italic), ["*c*"]);
     assert_eq!(parts(text, Look::Strike), ["~~d~~"]);
     assert_eq!(parts(text, Look::Code), ["`e`"]);
-    let markers = ["#", "##", "###", "**", "**", "*", "*", "~~", "~~", "`", "`"];
-    assert_eq!(parts(text, Look::Marker), markers);
+    assert_eq!(parts(text, Look::Marker), ["#", "##", "###"]);
+    let edges = ["**", "**", "*", "*", "~~", "~~", "`", "`"];
+    assert_eq!(parts(text, Look::Edge), edges);
+}
+
+#[test]
+fn edges_belong_to_the_whole_of_what_they_are_in() {
+    let text = "# a **b *c* `d`** e\n***f*** *g*\n```\n*h*\n```\n";
+    let edges = edges(&looks(text)).into_iter();
+    let edges: Vec<_> = edges
+        .map(|(edge, whole)| (&text[edge], &text[whole]))
+        .collect();
+    let expected = [
+        ("**", "**b *c* `d`**"),
+        ("**", "**b *c* `d`**"),
+        ("*", "**b *c* `d`**"),
+        ("*", "**b *c* `d`**"),
+        ("`", "**b *c* `d`**"),
+        ("`", "**b *c* `d`**"),
+        ("*", "***f***"),
+        ("*", "***f***"),
+        ("**", "***f***"),
+        ("**", "***f***"),
+        ("*", "*g*"),
+        ("*", "*g*"),
+    ];
+    assert_eq!(edges, expected);
 }
 
 #[test]

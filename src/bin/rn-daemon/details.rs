@@ -3,11 +3,13 @@
 //! is stored whichever way it closes.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, pango};
+use gtk4::{self as gtk, gdk, glib, pango};
 use rn::markdown::edit::{self, Edit};
 use rn::markdown::source::{self, Look};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
+use std::rc::Rc;
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -49,7 +51,7 @@ const BUTTONS: [Button; 5] = {
 };
 
 /// Later ones win where they overlap.
-const LOOKS: [Look; 10] = [
+const LOOKS: [Look; 11] = [
     Look::Quote,
     Look::Title,
     Look::Heading,
@@ -60,13 +62,19 @@ const LOOKS: [Look; 10] = [
     Look::Strike,
     Look::Done,
     Look::Marker,
+    Look::Edge,
 ];
+/// The tag of an edge that is out of sight: too small to take any room. What
+/// GTK calls invisible it leaves out of the line, and then puts a click on the
+/// next letter inside of it.
+const HIDDEN: &str = "Hidden";
 
 pub struct Details {
     pub root: gtk::Box,
     title: gtk::Label,
     when: gtk::Label,
     text: gtk::TextView,
+    edges: Rc<Edges>,
     /// The item shown.
     item: Cell<Option<i64>>,
 }
@@ -90,8 +98,21 @@ impl Details {
         for look in LOOKS {
             text.buffer().tag_table().add(&tag(look));
         }
-        text.buffer().connect_changed(style);
+        let hidden = gtk::TextTag::builder().name(HIDDEN).scale(0.001).build();
+        hidden.set_foreground_rgba(Some(&gdk::RGBA::TRANSPARENT));
+        text.buffer().tag_table().add(&hidden);
+        let edges = Rc::new(Edges::default());
+        let styled = edges.clone();
+        text.buffer()
+            .connect_changed(move |buffer| style(buffer, &styled));
+        let near = edges.clone();
+        text.buffer().connect_cursor_position_notify(move |buffer| {
+            if !near.held.get() {
+                near.show(buffer);
+            }
+        });
         text.add_controller(ticks(&text));
+        text.add_controller(holds(&text, &edges));
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -122,6 +143,7 @@ impl Details {
             title,
             when,
             text,
+            edges,
             item: Cell::new(None),
         }
     }
@@ -134,7 +156,7 @@ impl Details {
         self.root.set_visible(true);
         let mut faint = self.text.color();
         faint.set_alpha(0.45);
-        for look in [Look::Marker, Look::Done] {
+        for look in [Look::Marker, Look::Edge, Look::Done] {
             let tag = self.text.buffer().tag_table().lookup(&format!("{look:?}"));
             tag.expect("a tag").set_foreground_rgba(Some(&faint));
         }
@@ -167,6 +189,7 @@ impl Details {
 
     /// A key that edits more than a letter; `false` leaves it to the text.
     pub fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
+        self.edges.release(&self.text.buffer());
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         if state.contains(gdk::ModifierType::CONTROL_MASK) {
             let key = key.to_lower();
@@ -215,17 +238,92 @@ fn tag(look: Look) -> gtk::TextTag {
             tag.set_family(Some("monospace"));
             tag.set_background_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.2)));
         }
-        Look::Marker => tag.set_strikethrough(false),
+        Look::Marker | Look::Edge => tag.set_strikethrough(false),
     }
     tag
 }
 
+/// Markup around a part of a line, and all it belongs to, in characters.
+struct Edge {
+    at: Range<i32>,
+    whole: Range<i32>,
+    hidden: bool,
+}
+
+/// The edges of bold, italic, struck out text and code, hidden unless the
+/// cursor or the selection touches that text.
+#[derive(Default)]
+struct Edges {
+    all: RefCell<Vec<Edge>>,
+    /// While the mouse selects, nothing may move under it.
+    held: Cell<bool>,
+    presses: Cell<u32>,
+}
+
+impl Edges {
+    fn show(&self, buffer: &gtk::TextBuffer) {
+        let cursor = buffer.cursor_position();
+        let selected = buffer.selection_bounds();
+        let (from, to) =
+            selected.map_or((cursor, cursor), |(from, to)| (from.offset(), to.offset()));
+        for edge in self.all.borrow_mut().iter_mut() {
+            let hide = edge.whole.end < from || to < edge.whole.start;
+            if hide == edge.hidden {
+                continue;
+            }
+            edge.hidden = hide;
+            let start = buffer.iter_at_offset(edge.at.start);
+            let end = buffer.iter_at_offset(edge.at.end);
+            match hide {
+                true => buffer.apply_tag_by_name(HIDDEN, &start, &end),
+                false => buffer.remove_tag_by_name(HIDDEN, &start, &end),
+            }
+        }
+    }
+
+    /// The mouse is done.
+    fn release(&self, buffer: &gtk::TextBuffer) {
+        if self.held.replace(false) {
+            self.show(buffer);
+        }
+    }
+}
+
+/// Holds the edges from a press of the mouse until no second one can follow:
+/// it has to find the word where the first one did.
+fn holds(view: &gtk::TextView, edges: &Rc<Edges>) -> gtk::EventControllerLegacy {
+    let events = gtk::EventControllerLegacy::new();
+    events.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (buffer, edges) = (view.buffer(), edges.clone());
+    let wait = view.settings().gtk_double_click_time().max(0) as u64;
+    events.connect_event(move |_, event| {
+        match event.event_type() {
+            gdk::EventType::ButtonPress => {
+                edges.held.set(true);
+                edges.presses.set(edges.presses.get() + 1);
+            }
+            gdk::EventType::ButtonRelease => {
+                let (buffer, edges, press) = (buffer.clone(), edges.clone(), edges.presses.get());
+                glib::timeout_add_local_once(Duration::from_millis(wait), move || {
+                    if edges.presses.get() == press {
+                        edges.release(&buffer);
+                    }
+                });
+            }
+            _ => {}
+        }
+        glib::Propagation::Proceed
+    });
+    events
+}
+
 /// Has every part of the text look like what it says.
-fn style(buffer: &gtk::TextBuffer) {
+fn style(buffer: &gtk::TextBuffer, edges: &Edges) {
     let (start, end) = buffer.bounds();
     buffer.remove_all_tags(&start, &end);
     let text = buffer.text(&start, &end, true);
     let looks = source::looks(&text);
+    edges.all.borrow_mut().clear();
     if looks.is_empty() {
         return;
     }
@@ -237,10 +335,18 @@ fn style(buffer: &gtk::TextBuffer) {
         count += 1;
     }
     at[text.len()] = count;
-    for (range, look) in looks {
+    for (range, look) in &looks {
         let iter = |byte: usize| buffer.iter_at_offset(at[byte]);
         buffer.apply_tag_by_name(&format!("{look:?}"), &iter(range.start), &iter(range.end));
     }
+    let chars = |range: Range<usize>| at[range.start]..at[range.end];
+    let all = source::edges(&looks).into_iter().map(|(at, whole)| Edge {
+        at: chars(at),
+        whole: chars(whole),
+        hidden: false,
+    });
+    edges.all.replace(all.collect());
+    edges.show(buffer);
 }
 
 /// The text, and what of it is selected or where the cursor is, in bytes.

@@ -21,8 +21,10 @@ pub enum Look {
     Strike,
     /// The text of a task that is ticked off.
     Done,
-    /// What only says how the rest looks: `**`, `#`, `- [ ]`.
+    /// What only says how the rest looks: `#`, `- [ ]`.
     Marker,
+    /// The same around a part of a line: `**`, `` ` ``.
+    Edge,
 }
 
 /// The parts of `text` that do not look plain; they can overlap.
@@ -38,8 +40,8 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
         // `markers` characters of markup at both ends.
         let mut inline = |look, markers: usize| {
             looks.push((range.clone(), look));
-            looks.push((range.start..range.start + markers, Look::Marker));
-            looks.push((range.end - markers..range.end, Look::Marker));
+            looks.push((range.start..range.start + markers, Look::Edge));
+            looks.push((range.end - markers..range.end, Look::Edge));
         };
         match event {
             Event::Start(Tag::Strong) => inline(Look::Bold, 2),
@@ -96,6 +98,23 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
     }
     looks.retain(|(range, _)| !range.is_empty());
     looks
+}
+
+/// Each edge among `looks`, and what it is an edge of, with all that is in:
+/// away from there it says nothing that cannot be seen.
+pub fn edges(looks: &[(Range<usize>, Look)]) -> Vec<(Range<usize>, Range<usize>)> {
+    let mut whole = 0..0;
+    let mut edges = Vec::new();
+    for (range, look) in looks {
+        match look {
+            Look::Edge => edges.push((range.clone(), whole.clone())),
+            Look::Bold | Look::Italic | Look::Strike | Look::Code if range.start >= whole.end => {
+                whole = range.clone();
+            }
+            _ => {}
+        }
+    }
+    edges
 }
 
 /// How many times `c` comes first.

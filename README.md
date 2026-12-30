@@ -144,9 +144,10 @@ Usable day to day:
 
   Each item can have details, a longer text for an agenda or notes. They are
   Markdown, which looks like what it says while you type: headings, bold,
-  italic, strikethrough, code, quotes, lists and tasks (`- [ ]`). The markup
-  stays in sight, only fainter. Return continues a list, Tab nests its item, and
-  Ctrl+click on a checkbox ticks it off. A text over 16 KB stays plain.
+  italic, strikethrough, code, quotes, lists and tasks (`- [ ]`). The markup is
+  fainter, and what is around a word, such as `**`, is hidden until the cursor
+  is there. Return continues a list, Tab nests its item, and Ctrl+click on a
+  checkbox ticks it off. A text over 16 KB stays plain.
 
   `rem:` lists what is overdue, for a week, and what is to come. Type there to
   search, or a text with a time to add it. For a status bar there is

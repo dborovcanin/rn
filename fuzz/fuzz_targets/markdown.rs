@@ -13,8 +13,13 @@ fuzz_target!(|input: (u16, u16, &str)| {
         (0..=at).rev().find(|at| text.is_char_boundary(*at)).unwrap()
     };
     let selected = near(from).min(near(to))..near(from).max(near(to));
-    for (range, _) in source::looks(text) {
+    let looks = source::looks(text);
+    for (range, _) in &looks {
         assert!(text.get(range.clone()).is_some(), "{range:?} of {text:?}");
+    }
+    for (edge, whole) in source::edges(&looks) {
+        let inside = whole.start <= edge.start && edge.end <= whole.end;
+        assert!(inside, "{edge:?} in {whole:?} of {text:?}");
     }
     text.lines().for_each(|line| assert!(!source::plain(line).contains('\n')));
     let made = |text: &str, edit: Edit| {
