@@ -1,14 +1,18 @@
 //! The planner: reminders and notes on the calendar's days. An item with a
-//! time is a reminder, one without a note. All of them are held in memory.
+//! time is a reminder, one without a note. All of them are held in memory by
+//! the daemon and kept in `$XDG_DATA_HOME/rn/planner.db`.
 
 mod parse;
 mod repeat;
+mod store;
 
 pub use parse::{Draft, parse};
 pub use repeat::Repeat;
 
 use chrono::{NaiveDate, NaiveTime};
 use std::collections::BTreeMap;
+use std::path::Path;
+use store::{Change, Writer};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
@@ -35,6 +39,21 @@ enum DayState {
     Done,
     /// Deleted, the other days are not.
     Skipped,
+}
+
+impl DayState {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    fn read(name: &str) -> Option<Self> {
+        [Self::Done, Self::Skipped]
+            .into_iter()
+            .find(|state| state.name() == name)
+    }
 }
 
 impl Item {
@@ -65,16 +84,29 @@ impl Item {
     }
 }
 
-#[derive(Default)]
 pub struct Planner {
     /// By id.
     items: Vec<Item>,
     /// Ids are not used again while rn runs: a notification may still be
     /// about an item that is deleted.
     last_id: i64,
+    writer: Writer,
 }
 
 impl Planner {
+    /// The planner in `dir` (normally `dirs::data()`), with all its items.
+    /// Without a store that can be written there is none, and the error says
+    /// why. `failed` gets the reason for each later change that is not stored.
+    pub fn open(dir: &Path, failed: async_channel::Sender<String>) -> Result<Self, String> {
+        let conn = store::open(dir)?;
+        let (items, last_id) = store::load(&conn)?;
+        Ok(Self {
+            items,
+            last_id,
+            writer: Writer::start(conn, failed)?,
+        })
+    }
+
     pub fn items(&self) -> &[Item] {
         &self.items
     }
@@ -120,7 +152,7 @@ impl Planner {
     /// Adds `draft` at `now`, in unix seconds; its id.
     pub fn add(&mut self, draft: Draft, now: i64) -> i64 {
         self.last_id += 1;
-        self.items.push(Item {
+        let item = Item {
             id: self.last_id,
             title: draft.title,
             details: String::new(),
@@ -131,7 +163,9 @@ impl Planner {
             handled_until: now,
             snoozed_until: None,
             days: BTreeMap::new(),
-        });
+        };
+        self.writer.send(Change::Save(Box::new(item.clone())));
+        self.items.push(item);
         self.last_id
     }
 
@@ -177,12 +211,19 @@ impl Planner {
 
     pub fn delete(&mut self, id: i64) {
         self.items.retain(|item| item.id != id);
+        self.writer.send(Change::Delete(id));
     }
 
-    /// Changes item `id`, if it is still there.
+    /// Changes item `id`, if it is still there, and has it stored.
     fn change(&mut self, id: i64, change: impl FnOnce(&mut Item)) {
-        if let Ok(i) = self.items.binary_search_by_key(&id, |item| item.id) {
-            change(&mut self.items[i]);
+        let Ok(i) = self.items.binary_search_by_key(&id, |item| item.id) else {
+            return;
+        };
+        let before = self.items[i].clone();
+        change(&mut self.items[i]);
+        if self.items[i] != before {
+            let item = Box::new(self.items[i].clone());
+            self.writer.send(Change::Save(item));
         }
     }
 }

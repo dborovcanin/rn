@@ -1,5 +1,8 @@
 use super::*;
 use chrono::{DateTime, Local, TimeZone};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// Wednesday, December 30, 2026, 10:00.
 fn now() -> DateTime<Local> {
@@ -14,13 +17,77 @@ fn draft(text: &str) -> Draft {
     parse(text, now().date_naive(), now(), "").unwrap()
 }
 
+/// A folder of its own, removed with it.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("rn-planner-{}-{n}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        Self(dir)
+    }
+
+    fn open(&self) -> Result<Planner, String> {
+        Planner::open(&self.0, async_channel::unbounded().0)
+    }
+
+    fn sql(&self, sql: &str) {
+        let conn = rusqlite::Connection::open(self.0.join("planner.db")).unwrap();
+        conn.execute_batch(sql).unwrap();
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn titles(items: Vec<&Item>) -> Vec<&str> {
     items.into_iter().map(|item| item.title.as_str()).collect()
 }
 
 #[test]
+fn items_are_kept_between_runs() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    let call = planner.add(draft("friday 14:00 call"), 5);
+    let milk = planner.add(draft("buy milk"), 6);
+    let rent = planner.add(draft("every month from 2027-01-31 9am rent"), 7);
+    let gone = planner.add(draft("gone"), 8);
+    planner.set_details(call, "Ask about\nthe invoice");
+    planner.set_done(milk, day("2026-12-30"), true);
+    planner.set_done(rent, day("2027-02-28"), true);
+    planner.skip(rent, day("2027-03-31"));
+    planner.edit(call, draft("friday 15:00 call Ana"), 9);
+    planner.delete(gone);
+    let items = planner.items().to_vec();
+    drop(planner);
+
+    let planner = dir.open().unwrap();
+    assert_eq!(planner.items(), items);
+    let call = planner.get(call).unwrap();
+    assert_eq!(call.draft().line(), "2027-01-01 15:00 call Ana");
+    assert_eq!(call.details, "Ask about\nthe invoice");
+    assert_eq!(call.handled_until, 9);
+    assert!(planner.get(milk).unwrap().is_done(day("2026-12-30")));
+    let rent = planner.get(rent).unwrap();
+    assert!(rent.is_done(day("2027-02-28")) && !rent.is_done(day("2027-01-31")));
+    assert!(rent.falls_on(day("2027-04-30")) && !rent.falls_on(day("2027-03-31")));
+    assert_eq!(planner.get(gone), None);
+    let mode = |file: &str| {
+        let meta = std::fs::metadata(dir.0.join(file)).unwrap();
+        meta.permissions().mode() & 0o777
+    };
+    assert_eq!((mode("planner.db"), mode("planner.db-wal")), (0o600, 0o600));
+}
+
+#[test]
 fn a_day_lists_its_reminders_by_time_then_its_notes() {
-    let mut planner = Planner::default();
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
     for text in [
         "friday note",
         "friday 14:00 late",
@@ -51,7 +118,8 @@ fn a_day_lists_its_reminders_by_time_then_its_notes() {
 
 #[test]
 fn only_another_time_makes_an_edited_item_due_again() {
-    let mut planner = Planner::default();
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
     let id = planner.add(draft("every weekday 9:30 standup"), 5);
     let start = planner.get(id).unwrap().day;
     planner.set_done(id, start, true);
@@ -71,4 +139,50 @@ fn only_another_time_makes_an_edited_item_due_again() {
     let item = planner.get(id).unwrap();
     assert!(!item.is_done(start));
     assert_eq!(item.handled_until, 8);
+}
+
+#[test]
+fn a_store_that_cannot_be_used_is_an_error_and_left_alone() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    planner.add(draft("buy milk"), 0);
+    drop(planner);
+    dir.sql("PRAGMA user_version = 2");
+    let newer = "planner.db is from a newer version of rn";
+    assert_eq!(dir.open().err().unwrap(), newer);
+    dir.sql("PRAGMA user_version = 1");
+    assert_eq!(dir.open().unwrap().items().len(), 1);
+
+    std::fs::write(dir.0.join("planner.db"), "no database, only text here").unwrap();
+    assert!(dir.open().is_err());
+    let text = std::fs::read(dir.0.join("planner.db")).unwrap();
+    assert_eq!(text, b"no database, only text here");
+}
+
+#[test]
+fn an_unreadable_item_stays_in_the_store() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    planner.add(draft("buy milk"), 0);
+    let id = planner.add(draft("every week 9am later rule"), 0);
+    drop(planner);
+    dir.sql("UPDATE items SET rrule = 'FREQ=WEEKLY;INTERVAL=2' WHERE id = 2");
+    let mut planner = dir.open().unwrap();
+    assert_eq!(planner.items().len(), 1);
+    // Its id is taken.
+    assert_eq!(planner.add(draft("new"), 0), id + 1);
+    drop(planner);
+    dir.sql("UPDATE items SET rrule = 'FREQ=WEEKLY' WHERE id = 2");
+    assert_eq!(dir.open().unwrap().items().len(), 3);
+}
+
+#[test]
+fn a_change_that_is_not_stored_is_reported() {
+    let dir = Dir::new();
+    let (failed, failures) = async_channel::unbounded();
+    let mut planner = Planner::open(&dir.0, failed).unwrap();
+    dir.sql("DROP TABLE items");
+    planner.add(draft("buy milk"), 0);
+    drop(planner);
+    assert!(failures.try_recv().unwrap().contains("items"));
 }
