@@ -13,6 +13,18 @@ const SVG: u16 = 2;
 const PNG: u16 = 4;
 const SYMBOLIC_PNG: u16 = 16;
 
+/// `notify-send`'s option for rn's own icon, as a file: asked for by name,
+/// dunst takes the one of 16 pixels and enlarges it to 32.
+pub fn notify_option() -> String {
+    let files = crate::apps::data_dirs()
+        .into_iter()
+        .map(|dir| dir.join("icons/hicolor/32x32/apps/rn.png"));
+    files
+        .filter(|file| file.is_file())
+        .find_map(|file| Some(format!("--icon={}", file.to_str()?)))
+        .unwrap_or_else(|| "--icon=rn".into())
+}
+
 /// The icon themes in GTK's order: the chosen one, what it inherits depth
 /// first, then hicolor.
 pub struct Themes {

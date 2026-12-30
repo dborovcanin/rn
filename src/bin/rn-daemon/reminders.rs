@@ -304,7 +304,8 @@ impl Notice {
     }
 
     fn run(&self, options: &[&str]) -> Option<gio::Subprocess> {
-        let mut argv = vec!["notify-send", "--app-name=rn", "--icon=rn"];
+        let icon = rn::icons::notify_option();
+        let mut argv = vec!["notify-send", "--app-name=rn", &icon];
         argv.push("--urgency=critical");
         argv.extend(options);
         argv.extend(["--", &self.summary, &self.body]);

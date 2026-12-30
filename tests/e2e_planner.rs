@@ -114,6 +114,9 @@ fn a_reminder_is_shown_once_and_at_its_time() {
     };
     fake_notify_send(&mut session);
     let mut prepared = planner(&session);
+    let icon = session.path("data/icons/hicolor/32x32/apps/rn.png");
+    std::fs::create_dir_all(icon.parent().unwrap()).unwrap();
+    std::fs::write(&icon, "").unwrap();
     let (id, at) = add(&mut prepared, "--Call <Ana>", 3);
     prepared.set_details(id, "Ask about\n<b> & the invoice");
     drop(prepared);
@@ -128,6 +131,7 @@ fn a_reminder_is_shown_once_and_at_its_time() {
     let text = format!("|--|--Call <Ana>|{time}~Ask about~&lt;b&gt; &amp; the invoice|");
     assert!(shown.ends_with(&text), "{shown}");
     assert!(shown.contains("|--urgency=critical|") && shown.contains("|--action=done=Done|"));
+    assert!(shown.contains(&format!("|--icon={}|", icon.display())));
 
     quit(&session);
     start_daemon(&session);
