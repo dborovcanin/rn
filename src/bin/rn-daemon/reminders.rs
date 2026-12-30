@@ -6,6 +6,7 @@
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use rn::clipboard::now;
+use rn::markdown::source::plain;
 use rn::planner::{Due, Item, Planner};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -254,7 +255,7 @@ fn one(item: &Item, when: &str) -> Notice {
     let mut body = when.to_string();
     for line in item.details.lines().take(LISTED) {
         body.push('\n');
-        body.push_str(&glib::markup_escape_text(line));
+        body.push_str(&glib::markup_escape_text(&plain(line)));
     }
     Notice {
         summary: item.title.clone(),

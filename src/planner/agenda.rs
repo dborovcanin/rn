@@ -3,6 +3,7 @@
 use super::Item;
 use super::due::local_day;
 use crate::calendar;
+use crate::markdown::source::plain;
 use crate::rank::{self, Ranker};
 use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta};
 
@@ -114,9 +115,8 @@ impl Item {
             .snoozed(day, now)
             .map(|until| until.format("snoozed until %H:%M").to_string());
         let repeat = self.repeat.map(|repeat| repeat.to_string());
-        let details = self.details.lines().map(str::trim).find(|l| !l.is_empty());
-        let about = [snoozed.as_deref(), repeat.as_deref(), details];
-        let about: Vec<&str> = about.into_iter().flatten().collect();
+        let details = self.details.lines().map(plain).find(|l| !l.is_empty());
+        let about: Vec<String> = [snoozed, repeat, details].into_iter().flatten().collect();
         about.join(" · ")
     }
 }

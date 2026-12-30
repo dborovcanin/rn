@@ -1,6 +1,8 @@
 //! A reply's Markdown as the chat draws it: runs of text in Pango markup,
 //! and code blocks apart, each in its own box.
 
+pub mod source;
+
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
