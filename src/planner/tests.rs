@@ -189,3 +189,37 @@ fn a_change_that_is_not_stored_is_reported() {
     drop(planner);
     assert!(failures.try_recv().unwrap().contains("items"));
 }
+
+#[test]
+fn what_cannot_be_stored_at_once_is_stored_later() {
+    let dir = Dir::new();
+    let (failed, failures) = async_channel::unbounded();
+    let mut planner = Planner::open(&dir.0, failed).unwrap();
+    let gone = planner.add(draft("gone"), 0);
+    let stored = |titles: &[&str]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let items = Planner::read(&dir.0).unwrap();
+            let found: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+            if found == titles {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "{found:?}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    stored(&["gone"]);
+    dir.sql(
+        "CREATE TRIGGER no_new BEFORE INSERT ON items BEGIN SELECT RAISE(ABORT, 'full'); END;
+         CREATE TRIGGER no_less BEFORE DELETE ON items BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    );
+    let call = planner.add(draft("call"), 0);
+    planner.edit(call, draft("call Ana"), 0);
+    planner.delete(gone);
+    assert_eq!(failures.recv_blocking().unwrap(), "full");
+    stored(&["gone"]);
+    dir.sql("DROP TRIGGER no_new; DROP TRIGGER no_less;");
+    stored(&["call Ana"]);
+    // Told of once.
+    assert!(failures.try_recv().is_err());
+}

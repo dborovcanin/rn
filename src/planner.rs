@@ -107,7 +107,8 @@ pub struct Planner {
 impl Planner {
     /// The planner in `dir` (normally `dirs::data()`), with all its items.
     /// Without a store that can be written there is none, and the error says
-    /// why. `failed` gets the reason for each later change that is not stored.
+    /// why. `failed` gets the reason when later changes cannot be stored for
+    /// now.
     pub fn open(dir: &Path, failed: async_channel::Sender<String>) -> Result<Self, String> {
         let conn = store::open(dir)?;
         let (items, last_id) = store::load(&conn)?;

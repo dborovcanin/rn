@@ -105,7 +105,9 @@ impl Reminders {
                 (this.changed)();
             }
             while let (Ok(error), Some(this)) = (failures.recv().await, me.upgrade()) {
-                this.tell(format!("A change could not be stored: {error}"));
+                this.tell(format!(
+                    "Changes are not stored yet, rn keeps trying: {error}"
+                ));
                 this.check();
             }
         });

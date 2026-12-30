@@ -1,13 +1,15 @@
 //! `planner.db`: the items, read once when the planner opens and written on
-//! a thread of its own, in order. A change that cannot be stored is reported,
-//! as is a file that cannot be used: a reminder must not be lost in silence.
+//! a thread of its own. A change that cannot be stored is reported and tried
+//! again, and a file that cannot be used is reported: a reminder must not be
+//! lost in silence.
 
 use super::{DayState, Item, Repeat};
 use chrono::{NaiveDate, NaiveTime};
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, ErrorCode, OpenFlags, params};
+use std::collections::BTreeMap;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -44,6 +46,15 @@ pub(super) enum Change {
     /// The item as it is now, new or not.
     Save(Box<Item>),
     Delete(i64),
+}
+
+impl Change {
+    fn item(&self) -> i64 {
+        match self {
+            Self::Save(item) => item.id,
+            Self::Delete(id) => *id,
+        }
+    }
 }
 
 /// Opens the store in `dir`, creating it when there is none.
@@ -209,14 +220,72 @@ fn store(conn: &mut Connection, change: &Change) -> rusqlite::Result<()> {
     tx.commit()
 }
 
-/// Stores changes in order; dropping it waits for the last.
+/// How long after a failure all that is left is tried again. It doubles each
+/// time, up to the longest.
+const RETRY: Duration = Duration::from_millis(500);
+const LONGEST_RETRY: Duration = Duration::from_secs(60);
+
+/// Stores changes as they come. Those that fail are kept, the last one of each
+/// item, and tried again; `failed` gets the reason when the first one does.
+fn write(
+    conn: &mut Connection,
+    changes: &mpsc::Receiver<Change>,
+    failed: &async_channel::Sender<String>,
+) {
+    let mut left: BTreeMap<i64, Change> = BTreeMap::new();
+    let mut wait = RETRY;
+    loop {
+        let next = match left.is_empty() {
+            true => changes.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            false => changes.recv_timeout(wait),
+        };
+        let ends = matches!(next, Err(RecvTimeoutError::Disconnected));
+        let told = !left.is_empty();
+        for change in next.into_iter().chain(changes.try_iter()) {
+            left.insert(change.item(), change);
+        }
+        let mut error = None;
+        // One that is wrong in itself must not keep back the others, but each
+        // would wait as long for a file in use.
+        left.retain(|_, change| match &error {
+            Some(error) if is_busy(error) => true,
+            _ => match store(conn, change) {
+                Ok(()) => false,
+                Err(found) => {
+                    error = Some(found);
+                    true
+                }
+            },
+        });
+        match error {
+            None => wait = RETRY,
+            Some(error) => {
+                eprintln!("rn: planner: {} changes not stored: {error}", left.len());
+                if told {
+                    wait = (wait * 2).min(LONGEST_RETRY);
+                } else {
+                    let _ = failed.try_send(error.to_string());
+                }
+            }
+        }
+        if ends {
+            return;
+        }
+    }
+}
+
+fn is_busy(error: &rusqlite::Error) -> bool {
+    error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+}
+
+/// Stores changes on a thread of its own; dropping it waits for the last.
 pub(super) struct Writer {
     changes: Option<mpsc::Sender<Change>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Writer {
-    /// `failed` gets the reason for each change that is not stored.
+    /// `failed` gets the reason when changes cannot be stored for now.
     pub(super) fn start(
         mut conn: Connection,
         failed: async_channel::Sender<String>,
@@ -224,14 +293,7 @@ impl Writer {
         let (changes, received) = mpsc::channel::<Change>();
         let thread = std::thread::Builder::new()
             .name("planner".into())
-            .spawn(move || {
-                for change in received {
-                    if let Err(error) = store(&mut conn, &change) {
-                        eprintln!("rn: planner: {error}");
-                        let _ = failed.try_send(error.to_string());
-                    }
-                }
-            })
+            .spawn(move || write(&mut conn, &received, &failed))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             changes: Some(changes),
