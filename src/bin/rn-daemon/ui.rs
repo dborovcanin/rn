@@ -37,7 +37,7 @@ use rn::process::{self, Event, Input, Limit, Outcome, Phase, Running};
 use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
-use rn::shell::{self, Command, Shell};
+use rn::shell::{self, Shell};
 use rn::theme::Color;
 use rn::translate::{self, Language, Translated};
 use rn::views::{self, Kind, Prefixes, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
@@ -195,7 +195,7 @@ pub struct Launcher {
     /// while the window needs them.
     shell: Cell<Shell>,
     shell_config: RefCell<rn::config::Shell>,
-    commands: RefCell<Option<Vec<Command>>>,
+    commands: RefCell<Option<Vec<String>>>,
     commands_loading: Cell<bool>,
     /// Counts what `forget_commands` dropped, reads under way among it.
     commands_forgotten: Cell<u64>,
@@ -832,8 +832,10 @@ impl Launcher {
             if !config.shell.history {
                 self.recalling.set(false);
             }
-            // Reads the history again when it is needed now.
-            self.show_suggestion();
+            // Hidden, it is read once shown: it may change until then.
+            if self.window.is_visible() {
+                self.show_suggestion();
+            }
         }
         self.set_engines(config.web);
         self.set_quick_menus(&config.quick);
@@ -2655,15 +2657,14 @@ impl Launcher {
             action,
             card: None,
         };
-        let mut ranker = self.ranker.borrow_mut();
-        let found = shell::search(&mut ranker, commands, line, ROOT_APP_CANDIDATES);
+        let found = shell::search(commands, line, ROOT_APP_CANDIDATES);
         if found.is_empty() {
             let title = format!("Nothing found in the {} history", self.shell.get().name());
             return vec![row(title, Action::Nothing)];
         }
         found
             .into_iter()
-            .map(|c| row(c.0.replace('\n', " ↵ "), Action::Recall(c.0.clone())))
+            .map(|c| row(c.replace('\n', " ↵ "), Action::Recall(c.clone())))
             .collect()
     }
 

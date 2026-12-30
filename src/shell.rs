@@ -3,7 +3,6 @@
 //! typing. Those are only ever read, and by the window alone: a history can
 //! hold secrets, so `rn query` and `rn api` do not list it.
 
-use crate::rank::{Item, Ranker};
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -114,19 +113,19 @@ impl Shell {
 
     /// The commands in its history, newest first, each once; none without
     /// one.
-    pub fn read(self) -> Vec<Command> {
+    pub fn read(self) -> Vec<String> {
         self.read_from(&self.file())
     }
 
     /// `read` for the history in `path`: the end of a long one.
-    pub fn read_from(self, path: &Path) -> Vec<Command> {
+    pub fn read_from(self, path: &Path) -> Vec<String> {
         end_of(path).map_or_else(|_| Vec::new(), |(text, cut)| self.parse(&text, cut))
     }
 
     /// The commands in `text`; its first one is incomplete when `cut`.
-    fn parse(self, text: &[u8], cut: bool) -> Vec<Command> {
+    fn parse(self, text: &[u8], cut: bool) -> Vec<String> {
         let mut commands = match self {
-            Self::Bash => bash(&String::from_utf8_lossy(text)),
+            Self::Bash => bash(&String::from_utf8_lossy(text), cut),
             Self::Fish => fish(&String::from_utf8_lossy(text)),
             Self::Zsh => zsh(&String::from_utf8_lossy(&unmetafy(text))),
         };
@@ -146,8 +145,8 @@ impl Shell {
         let mut newest = newest.into_iter();
         commands.retain(|_| newest.next() == Some(true));
         let command = |c: String| match c.trim() {
-            trimmed if trimmed.len() == c.len() => Command(c),
-            trimmed => Command(trimmed.into()),
+            trimmed if trimmed.len() == c.len() => c,
+            trimmed => trimmed.into(),
         };
         commands.into_iter().map(command).collect()
     }
@@ -181,15 +180,21 @@ pub fn own_words(program: &Path, stderr: &str) -> String {
 
 /// One a line. With `HISTTIMEFORMAT` each has a line `#<time>` before it,
 /// and all the lines up to the next are its own; without, Bash itself
-/// cannot tell the lines of one command from several.
-fn bash(text: &str) -> Vec<String> {
+/// cannot tell the lines of one command from several. A `cut` text starts
+/// inside a command, which goes on up to the first time, if there is one.
+fn bash(text: &str, cut: bool) -> Vec<String> {
     let time = |line: &str| {
         line.strip_prefix('#')
             .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
     };
     let mut commands: Vec<String> = Vec::new();
     let mut timed = false;
-    for line in text.lines() {
+    let first = if cut {
+        text.lines().position(time)
+    } else {
+        None
+    };
+    for line in text.lines().skip(first.unwrap_or(0)) {
         match commands.last_mut() {
             _ if time(line) => {
                 timed = true;
@@ -274,45 +279,38 @@ fn unmetafy(file: &[u8]) -> Vec<u8> {
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Command(pub String);
-
-impl Item for Command {
-    fn name(&self) -> &str {
-        &self.0
-    }
-
-    fn haystack(&self) -> &str {
-        ""
-    }
+/// The newest `limit` of `commands` with every word of `query` in them, in
+/// any order and case, as a shell's own Ctrl+R finds them. Not ranked as
+/// the rest of root is: that takes too long for a key on long commands.
+pub fn search<'a>(commands: &'a [String], query: &str, limit: usize) -> Vec<&'a String> {
+    let words: Vec<&str> = query.split_whitespace().collect();
+    commands
+        .iter()
+        .filter(|c| words.iter().all(|word| contains(c, word)))
+        .take(limit)
+        .collect()
 }
 
-/// The best `limit` of `commands` for `query`, the newer first of those that
-/// match alike; the newest without one.
-pub fn search<'a>(
-    ranker: &mut Ranker,
-    commands: &'a [Command],
-    query: &str,
-    limit: usize,
-) -> Vec<&'a Command> {
-    if query.trim().is_empty() {
-        return commands.iter().take(limit).collect();
-    }
-    let newer = |i: usize| 1.0 - i as f64 / commands.len() as f64;
-    let found = ranker.rank_by(commands, query, limit, newer);
-    found.into_iter().map(|i| &commands[i]).collect()
+/// Whether `word`, not empty, is in `text` in any case of its ASCII letters.
+fn contains(text: &str, word: &str) -> bool {
+    let (text, word) = (text.as_bytes(), word.as_bytes());
+    let (lower, upper) = (word[0].to_ascii_lowercase(), word[0].to_ascii_uppercase());
+    memchr::memchr2_iter(lower, upper, text).any(|at| {
+        text.get(at..at + word.len())
+            .is_some_and(|found| found.eq_ignore_ascii_case(word))
+    })
 }
 
 /// What the newest command starting with `typed` has after it. Not one of
 /// several lines, which the field cannot show.
-pub fn suggest<'a>(commands: &'a [Command], typed: &str) -> Option<&'a str> {
+pub fn suggest<'a>(commands: &'a [String], typed: &str) -> Option<&'a str> {
     if typed.trim().is_empty() {
         return None;
     }
     commands
         .iter()
-        .filter(|c| !c.0.contains('\n'))
-        .filter_map(|c| c.0.strip_prefix(typed))
+        .filter(|c| !c.contains('\n'))
+        .filter_map(|c| c.strip_prefix(typed))
         .find(|rest| !rest.is_empty())
 }
 
@@ -321,7 +319,7 @@ mod tests {
     use super::*;
 
     fn parse(shell: Shell, file: &[u8]) -> Vec<String> {
-        shell.parse(file, false).into_iter().map(|c| c.0).collect()
+        shell.parse(file, false)
     }
 
     #[test]
@@ -344,20 +342,27 @@ mod tests {
         std::fs::write(&path, &all).unwrap();
         let found = Shell::Zsh.read_from(&path);
         assert!(all.len() as u64 > READ && found.len() > 4000 && found.len() < 6000);
-        assert!(found[0].0.starts_with("echo 5999 "));
+        assert!(found[0].starts_with("echo 5999 "));
         // None is the rest of a command cut in two.
         assert!(
             found
                 .iter()
-                .all(|c| c.0.starts_with("echo ") && c.0.contains("\nend "))
+                .all(|c| c.starts_with("echo ") && c.contains("\nend "))
         );
+
+        // Nor is any line of one longer than what is read.
+        let lines = "echo inside\n".repeat(READ as usize / 10);
+        let all =
+            format!("#1700000000\nif x; then\n{lines}fi\n#1700000001\npwd\n#1700000002\nls\n");
+        std::fs::write(&path, all).unwrap();
+        assert_eq!(Shell::Bash.read_from(&path), ["ls"]);
 
         let many: String = (0..MOST + 10).map(|i| format!("echo {i}\n")).collect();
         std::fs::write(&path, many).unwrap();
         let found = Shell::Bash.read_from(&path);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(found.len(), MOST);
-        assert_eq!(found[MOST - 1].0, "echo 10");
+        assert_eq!(found[MOST - 1], "echo 10");
         assert!(Shell::Bash.read_from(&path).is_empty());
     }
 
@@ -382,20 +387,16 @@ mod tests {
 
     #[test]
     fn search_puts_newer_commands_first_and_suggest_completes() {
-        let commands: Vec<Command> = ["git stash", "cargo test", "git status", "git st\nls"]
-            .map(|c| Command(c.into()))
-            .into();
-        let found = |query: &str| -> Vec<String> {
-            search(&mut Ranker::default(), &commands, query, 2)
-                .into_iter()
-                .map(|c| c.0.clone())
-                .collect()
-        };
+        let commands =
+            ["git stash", "cargo test", "git status Šuma", "git st\nls"].map(String::from);
+        let found = |query: &str| search(&commands, query, 2);
         assert_eq!(found(""), ["git stash", "cargo test"]);
-        assert_eq!(found("git sta"), ["git stash", "git status"]);
+        assert_eq!(found("STA git"), ["git stash", "git status Šuma"]);
+        assert_eq!(found("Šuma"), ["git status Šuma"]);
         assert_eq!(found("test"), ["cargo test"]);
+        assert!(found("gst").is_empty());
         assert_eq!(suggest(&commands, "git st"), Some("ash"));
-        assert_eq!(suggest(&commands, "git stat"), Some("us"));
+        assert_eq!(suggest(&commands, "git stat"), Some("us Šuma"));
         assert_eq!(suggest(&commands, "git stash"), None);
         assert_eq!(suggest(&commands, ""), None);
     }

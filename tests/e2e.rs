@@ -3638,6 +3638,16 @@ fn a_history_still_read_when_hidden_is_read_again() {
     session.rn(&["press", "ctrl+w"]);
     assert!(suggests(&session));
     session.wait_titles("still the new one", |t| t == ["echo new"]);
+
+    // Nor does a reload read it ahead while hidden.
+    session.rn(&["open", "root", "! ech"]);
+    session.rn(&["toggle", "root"]);
+    set_shell(&session, "config = false");
+    std::thread::sleep(Duration::from_millis(300));
+    std::fs::write(&pipe, "- cmd: echo newest\n").unwrap();
+    session.rn(&["open", "root", "! ech"]);
+    assert!(suggests(&session));
+    session.wait_titles("what was added", |t| t == ["echo newest"]);
 }
 
 #[test]
