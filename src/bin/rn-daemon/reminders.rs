@@ -130,10 +130,12 @@ impl Reminders {
         this
     }
 
-    /// Waits for the changes so far to be stored; later ones are refused.
-    pub fn close(&self) {
+    /// Waits for the changes so far to be stored; later ones are refused. The
+    /// error says why some are lost.
+    pub fn close(&self) -> Result<(), String> {
         self.note_shown();
-        let _ = self.planner.replace(Err("rn is closing".into()));
+        let planner = self.planner.replace(Err("rn is closing".into()));
+        planner.map_or(Ok(()), Planner::close)
     }
 
     /// Changes the planner, and sets the timer for what is due next then. The

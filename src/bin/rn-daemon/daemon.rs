@@ -140,7 +140,10 @@ pub fn run() -> ExitCode {
     main_loop.run();
     background.stop();
     exiting.finish_writes();
-    reminders.close();
+    let reply = match reminders.close() {
+        Ok(()) => "\n".to_string(),
+        Err(error) => format!("error: the last changes to the planner are lost: {error}\n"),
+    };
     let _ = std::fs::remove_file(&path);
     drop(lock);
     // Only now: a command run after `rn quit` returns must neither reach
@@ -148,7 +151,7 @@ pub fn run() -> ExitCode {
     for connection in quitting.take() {
         let _ = connection
             .output_stream()
-            .write_all(b"\n", gio::Cancellable::NONE);
+            .write_all(reply.as_bytes(), gio::Cancellable::NONE);
     }
     ExitCode::SUCCESS
 }

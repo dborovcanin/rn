@@ -751,6 +751,31 @@ fn details_are_stored_whichever_way_they_close() {
 }
 
 #[test]
+fn details_typed_while_the_store_is_in_use_are_there_after_quitting() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    let id = add_text(&mut prepared, "2030-01-07 trip");
+    drop(prepared);
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Tab"]);
+    session.rn(&["type", "Pack the tent"]);
+    let other = rusqlite::Connection::open(session.path("data/rn/planner.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    quit(&session);
+    session.rn(&["open", "reminders", ""]);
+    let rows = wait_rows(&session, |rows| rows.len() == 1);
+    assert!(rows[0].contains("Pack the tent"), "{rows:?}");
+    other.execute_batch("ROLLBACK").unwrap();
+    quit(&session);
+    let left = session.path("data/rn/planner-unsaved.db");
+    assert!(!left.exists());
+    assert_eq!(planner(&session).get(id).unwrap().details, "Pack the tent");
+}
+
+#[test]
 fn reminders_to_come_are_listed_found_and_added() {
     let Some(session) = Session::try_start() else {
         return;

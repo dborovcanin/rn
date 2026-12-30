@@ -123,12 +123,20 @@ impl Planner {
     /// now.
     pub fn open(dir: &Path, failed: async_channel::Sender<String>) -> Result<Self, String> {
         let conn = store::open(dir)?;
-        let (items, last_id) = store::load(&conn)?;
+        let (mut items, last_id) = store::load(&conn)?;
+        let unsaved = store::unsaved(dir);
+        store::merge(&mut items, &unsaved);
         Ok(Self {
+            last_id: items.last().map_or(0, |item| item.id).max(last_id),
             items,
-            last_id,
-            writer: Writer::start(conn, failed)?,
+            writer: Writer::start(conn, dir, unsaved, failed)?,
         })
+    }
+
+    /// Waits for the changes so far to be stored, or kept for the next daemon.
+    /// The error says why some are lost.
+    pub fn close(mut self) -> Result<(), String> {
+        self.writer.finish()
     }
 
     /// The items in `dir`, for reading only.
@@ -143,7 +151,13 @@ impl Planner {
         Self {
             items: Vec::new(),
             last_id: 0,
-            writer: Writer::start(conn, async_channel::unbounded().0).unwrap(),
+            writer: Writer::start(
+                conn,
+                Path::new(""),
+                Vec::new(),
+                async_channel::unbounded().0,
+            )
+            .unwrap(),
         }
     }
 

@@ -33,6 +33,14 @@ impl Dir {
         Planner::open(&self.0, async_channel::unbounded().0)
     }
 
+    /// The titles in `planner.db` itself.
+    fn stored(&self) -> Vec<String> {
+        let conn = rusqlite::Connection::open(self.0.join("planner.db")).unwrap();
+        let mut query = conn.prepare("SELECT title FROM items ORDER BY id").unwrap();
+        let titles = query.query_map([], |row| row.get(0)).unwrap();
+        titles.map(Result::unwrap).collect()
+    }
+
     fn sql(&self, sql: &str) {
         let conn = rusqlite::Connection::open(self.0.join("planner.db")).unwrap();
         conn.execute_batch(sql).unwrap();
@@ -199,8 +207,7 @@ fn what_cannot_be_stored_at_once_is_stored_later() {
     let stored = |titles: &[&str]| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            let items = Planner::read(&dir.0).unwrap();
-            let found: Vec<&str> = items.iter().map(|item| item.title.as_str()).collect();
+            let found = dir.stored();
             if found == titles {
                 return;
             }
@@ -222,4 +229,58 @@ fn what_cannot_be_stored_at_once_is_stored_later() {
     stored(&["call Ana"]);
     // Told of once.
     assert!(failures.try_recv().is_err());
+}
+
+#[test]
+fn what_cannot_be_stored_is_there_the_next_time() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    let gone = planner.add(draft("gone"), 0);
+    let rent = planner.add(draft("every month from 2027-01-31 9am rent"), 0);
+    let kept = planner.add(draft("kept"), 0);
+    assert_eq!(planner.close(), Ok(()));
+    let (stored, unsaved) = (["gone", "rent", "kept"], dir.0.join("planner-unsaved.db"));
+    assert_eq!(dir.stored(), stored);
+    assert!(!unsaved.exists());
+
+    // Another program has the file for long.
+    let other = rusqlite::Connection::open(dir.0.join("planner.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut planner = dir.open().unwrap();
+    planner.delete(gone);
+    planner.set_done(rent, day("2027-02-28"), true);
+    planner.set_details(rent, "To the new account");
+    planner.set_details(kept, "old");
+    let new = planner.add(draft("new"), 0);
+    let items = planner.items().to_vec();
+    assert_eq!(planner.close(), Ok(()));
+    assert_eq!(dir.stored(), stored);
+    assert_eq!(Planner::read(&dir.0).as_ref(), Ok(&items));
+    let mode = std::fs::metadata(&unsaved).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+
+    // It still does, and there is more to change.
+    let mut planner = dir.open().unwrap();
+    assert_eq!(planner.items(), items);
+    planner.set_details(kept, "new");
+    assert_eq!(planner.add(draft("newer"), 0), new + 1);
+    let items = planner.items().to_vec();
+    assert_eq!(planner.close(), Ok(()));
+    other.execute_batch("ROLLBACK").unwrap();
+    let planner = dir.open().unwrap();
+    assert_eq!(planner.items(), items);
+    assert_eq!(planner.close(), Ok(()));
+    assert_eq!(dir.stored(), ["rent", "kept", "new", "newer"]);
+    assert!(!unsaved.exists());
+    assert_eq!(dir.open().unwrap().items(), items);
+}
+
+#[test]
+fn what_can_be_kept_nowhere_is_an_error() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    std::fs::create_dir(dir.0.join("planner-unsaved.db")).unwrap();
+    dir.sql("DROP TABLE items");
+    planner.add(draft("buy milk"), 0);
+    assert!(planner.close().is_err());
 }
