@@ -3573,6 +3573,98 @@ fn a_command_typed_is_completed_from_the_history() {
     assert!(session.rn(&["press", "Right"]).0.contains("does nothing"));
 }
 
+/// Writes `[shell]` with `settings` and reloads the config.
+fn set_shell(session: &Session, settings: &str) {
+    let dir = session.path("config/rn");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("config.toml"), format!("[shell]\n{settings}\n")).unwrap();
+    session.rn(&["reload"]);
+}
+
+/// Whether Right takes a suggestion, once the history had time to arrive.
+fn suggests(session: &Session) -> bool {
+    std::thread::sleep(Duration::from_millis(300));
+    !session.rn(&["press", "Right"]).0.contains("does nothing")
+}
+
+/// Makes the history a pipe, so that reading it waits for `end_read`.
+fn hold_history(session: &Session) -> std::path::PathBuf {
+    let file = session.path("data/fish/fish_history");
+    std::fs::remove_file(&file).unwrap();
+    let made = std::process::Command::new("mkfifo").arg(&file).status();
+    assert!(made.unwrap().success());
+    file
+}
+
+#[test]
+fn a_history_turned_off_is_gone_at_once() {
+    let Some(session) = session_with_history(&["echo first"]) else {
+        return;
+    };
+    // Over a command's output.
+    session.rn(&["open", "root", "! echo one"]);
+    session.rn(&["press", "Return"]);
+    session.wait_titles("output", |t| t == ["one"]);
+    session.rn(&["type", "echo f"]);
+    std::thread::sleep(Duration::from_millis(300));
+    set_shell(&session, "history = false");
+    assert!(!suggests(&session), "after it was suggested");
+
+    // While it is still read.
+    let pipe = hold_history(&session);
+    set_shell(&session, "history = true");
+    session.rn(&["open", "root", "! ech"]);
+    set_shell(&session, "history = false");
+    std::fs::write(&pipe, "- cmd: echo first\n").unwrap();
+    assert!(!suggests(&session), "from a read under way");
+}
+
+#[test]
+fn a_history_still_read_when_hidden_is_read_again() {
+    let Some(session) = session_with_history(&["echo old"]) else {
+        return;
+    };
+    let pipe = hold_history(&session);
+    session.rn(&["open", "root", "! ech"]);
+    session.rn(&["toggle", "root"]);
+    let held = pipe.with_extension("held");
+    std::fs::rename(&pipe, &held).unwrap();
+    std::fs::write(&pipe, "- cmd: echo new\n").unwrap();
+    session.rn(&["open", "root", "! ech"]);
+    assert!(suggests(&session), "the new history is read");
+    // The first read ends only now, and changes nothing.
+    std::fs::write(&held, "- cmd: echo old\n").unwrap();
+    session.wait_titles("the new one", |t| t == ["echo new"]);
+    session.rn(&["press", "ctrl+w"]);
+    assert!(suggests(&session));
+    session.wait_titles("still the new one", |t| t == ["echo new"]);
+}
+
+#[test]
+fn ctrl_r_goes_on_through_a_reload_and_a_replaced_text() {
+    let Some(session) = session_with_history(&["echo first > ran", "echo second > ran"]) else {
+        return;
+    };
+    session.rn(&["open", "root", "! echo"]);
+    session.rn(&["press", "ctrl+r"]);
+    session.wait_titles("history", |t| t.len() == 2);
+    set_shell(&session, "config = false");
+    session.wait_titles("after a reload", |t| t.len() == 2);
+
+    // Return still only fills the field.
+    session.rn(&["type", "! echo first"]);
+    session.wait_titles("replaced", |t| t == ["echo first > ran"]);
+    session.rn(&["press", "Return"]);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!session.path("home/ran").exists(), "it ran");
+
+    // Turned off, there is nothing to go on with.
+    session.rn(&["press", "ctrl+r"]);
+    set_shell(&session, "history = false");
+    session.wait_titles("off", |t| t == ["echo first > ran"]);
+    assert!(session.rows()[0][1].contains("Home directory"));
+}
+
 #[test]
 fn contextual_file_actions_keep_selection_and_pass_literal_path() {
     let Some(session) = session_with_files(&["selected a.txt", "selected b.txt"]) else {

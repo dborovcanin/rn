@@ -63,7 +63,7 @@ impl Config {
 }
 
 /// `!` commands in root.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Shell {
     /// What runs them: "auto" for the login shell, "bash", "fish" or "zsh".

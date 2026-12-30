@@ -197,6 +197,8 @@ pub struct Launcher {
     shell_config: RefCell<rn::config::Shell>,
     commands: RefCell<Option<Vec<Command>>>,
     commands_loading: Cell<bool>,
+    /// Counts what `forget_commands` dropped, reads under way among it.
+    commands_forgotten: Cell<u64>,
     /// Ctrl+R: the rows are commands of the history, not the one typed.
     recalling: Cell<bool>,
     /// The prefixes that open `VIEWS`.
@@ -517,6 +519,7 @@ impl Launcher {
             shell_config: RefCell::new(config.shell),
             commands: RefCell::default(),
             commands_loading: Cell::new(false),
+            commands_forgotten: Cell::new(0),
             recalling: Cell::new(false),
             prefixes: RefCell::new(prefixes),
             engines: RefCell::default(),
@@ -824,8 +827,14 @@ impl Launcher {
             self.scripts_stamp.set(0);
         }
         self.shell.set(configured_shell(&config.shell));
-        *self.shell_config.borrow_mut() = config.shell;
-        self.commands.take();
+        if self.shell_config.replace(config.shell.clone()) != config.shell {
+            self.forget_commands();
+            if !config.shell.history {
+                self.recalling.set(false);
+            }
+            // Reads the history again when it is needed now.
+            self.show_suggestion();
+        }
         self.set_engines(config.web);
         self.set_quick_menus(&config.quick);
         *self.terminal.borrow_mut() = config.files.terminal;
@@ -2528,22 +2537,34 @@ impl Launcher {
         }
     }
 
+    /// Drops the shell's history, also one still being read; whether there
+    /// was either.
+    fn forget_commands(&self) -> bool {
+        self.commands_forgotten
+            .set(self.commands_forgotten.get() + 1);
+        let loading = self.commands_loading.replace(false);
+        self.suggestion.set_text("");
+        self.suggestion.set_visible(false);
+        self.commands.take().is_some() || loading
+    }
+
     /// Reads the shell's history, unless it was since the window was shown.
     fn load_commands(&self) {
         if !self.shell_config.borrow().history {
             return;
         }
         let shell = self.shell.get();
+        let forgotten = self.commands_forgotten.get();
         if self.commands.borrow().is_some() || self.commands_loading.replace(true) {
             return;
         }
         self.in_background(
             move || shell.read(),
             move |this, commands| {
-                this.commands_loading.set(false);
-                if !this.window.is_visible() || this.shell.get() != shell {
+                if this.commands_forgotten.get() != forgotten {
                     return;
                 }
+                this.commands_loading.set(false);
                 *this.commands.borrow_mut() = Some(commands);
                 if this.recalling.get() {
                     this.refresh_inner(true);
@@ -2556,10 +2577,11 @@ impl Launcher {
 
     /// Suggests the rest of the `!` command typed, from the shell's history.
     fn show_suggestion(&self) {
-        let line = self.command_line().filter(|_| !self.recalling.get());
+        let line = self.command_line();
         if line.is_some() {
             self.load_commands();
         }
+        let line = line.filter(|_| !self.recalling.get());
         let commands = self.commands.borrow();
         let rest = line
             .zip(commands.as_ref())
@@ -2909,7 +2931,7 @@ impl Launcher {
         self.cancel_favicons();
         self.clip.borrow_mut().take();
         self.recalling.set(false);
-        if self.commands.take().is_some() {
+        if self.forget_commands() {
             // Read and listed again when shown.
             self.settled.set(false);
         }
@@ -4371,8 +4393,9 @@ impl Launcher {
             && self.suggestion.get_visible()
             && self.entry.selection_bounds().is_none()
         {
-            let text = format!("{}{}", self.entry.text(), self.suggestion.text());
-            self.entry.set_text(&text);
+            // Added, not set: that would empty the field first.
+            let mut end = -1;
+            self.entry.insert_text(&self.suggestion.text(), &mut end);
             self.entry.set_position(-1);
         } else if key == gdk::Key::Escape {
             self.hide_on_escape_release.set(true);
@@ -4989,7 +5012,16 @@ impl Launcher {
         if !field.is_editable() {
             return "error: the focused field is read-only".into();
         }
-        field.set_text(text);
+        if self.focused_field() == 0 && self.kind() != Kind::Ai && !text.is_empty() {
+            // One change, as typing is: `set_text` empties the field first,
+            // which would leave what the old text opened.
+            self.quiet.set(true);
+            field.set_text("");
+            self.quiet.set(false);
+            field.insert_text(text, &mut 0);
+        } else {
+            field.set_text(text);
+        }
         field.set_position(-1);
         String::new()
     }

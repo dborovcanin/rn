@@ -400,7 +400,8 @@ in grey after the cursor; Right or End takes it. Ctrl+R searches the history
 for what is typed, and pressed again goes to the next result. Return puts the
 selected command in the field without running it, and Escape goes back. The
 commands you run in rn are not added to the history, and `rn query` and
-`rn api` do not list it. `[shell] history = false` turns both off.
+`rn api` do not list it. Of a long history, the newest 20,000 commands in its
+last 4 MB are used. `[shell] history = false` turns both off.
 
 ### Actions on a result
 

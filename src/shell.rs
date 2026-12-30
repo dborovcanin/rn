@@ -5,10 +5,16 @@
 
 use crate::rank::{Item, Ranker};
 use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// Commands longer than this, mostly pasted text, are left out.
 const LONGEST: usize = 2000;
+/// At most this many bytes of a history are read, the last ones, and this
+/// many commands kept, the newest: they are searched on every key, and must
+/// not hold up the window or fill the memory.
+const READ: u64 = 4 << 20;
+const MOST: usize = 20_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Shell {
@@ -109,24 +115,54 @@ impl Shell {
     /// The commands in its history, newest first, each once; none without
     /// one.
     pub fn read(self) -> Vec<Command> {
-        self.parse(&std::fs::read(self.file()).unwrap_or_default())
+        self.read_from(&self.file())
     }
 
-    fn parse(self, file: &[u8]) -> Vec<Command> {
-        let commands = match self {
-            Self::Bash => bash(&String::from_utf8_lossy(file)),
-            Self::Fish => fish(&String::from_utf8_lossy(file)),
-            Self::Zsh => zsh(&String::from_utf8_lossy(&unmetafy(file))),
-        };
-        let mut seen = HashSet::new();
-        commands
-            .into_iter()
-            .rev()
-            .map(|command| command.trim().to_string())
-            .filter(|c| !c.is_empty() && c.len() <= LONGEST && seen.insert(c.clone()))
-            .map(Command)
-            .collect()
+    /// `read` for the history in `path`: the end of a long one.
+    pub fn read_from(self, path: &Path) -> Vec<Command> {
+        end_of(path).map_or_else(|_| Vec::new(), |(text, cut)| self.parse(&text, cut))
     }
+
+    /// The commands in `text`; its first one is incomplete when `cut`.
+    fn parse(self, text: &[u8], cut: bool) -> Vec<Command> {
+        let mut commands = match self {
+            Self::Bash => bash(&String::from_utf8_lossy(text)),
+            Self::Fish => fish(&String::from_utf8_lossy(text)),
+            Self::Zsh => zsh(&String::from_utf8_lossy(&unmetafy(text))),
+        };
+        if cut && !commands.is_empty() {
+            commands.remove(0);
+        }
+        commands.reverse();
+        let mut seen = HashSet::new();
+        let newest: Vec<bool> = commands
+            .iter()
+            .map(|c| c.trim())
+            .map(|c| {
+                let fits = !c.is_empty() && c.len() <= LONGEST && seen.len() < MOST;
+                fits && seen.insert(c)
+            })
+            .collect();
+        let mut newest = newest.into_iter();
+        commands.retain(|_| newest.next() == Some(true));
+        let command = |c: String| match c.trim() {
+            trimmed if trimmed.len() == c.len() => Command(c),
+            trimmed => Command(trimmed.into()),
+        };
+        commands.into_iter().map(command).collect()
+    }
+}
+
+/// The last `READ` bytes of `path`, and whether there are more before them.
+fn end_of(path: &Path) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut file = std::fs::File::open(path)?;
+    let cut = file.metadata()?.len() > READ;
+    if cut {
+        file.seek(SeekFrom::End(-(READ as i64)))?;
+    }
+    let mut text = Vec::new();
+    file.take(READ).read_to_end(&mut text)?;
+    Ok((text, cut))
 }
 
 /// The `stderr` of a run of `program`, without what an interactive Bash adds:
@@ -143,16 +179,32 @@ pub fn own_words(program: &Path, stderr: &str) -> String {
     lines.join("\n")
 }
 
-/// One a line; with `HISTTIMEFORMAT`, after a line `#<time>`.
+/// One a line. With `HISTTIMEFORMAT` each has a line `#<time>` before it,
+/// and all the lines up to the next are its own; without, Bash itself
+/// cannot tell the lines of one command from several.
 fn bash(text: &str) -> Vec<String> {
     let time = |line: &str| {
         line.strip_prefix('#')
             .is_some_and(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()))
     };
-    text.lines()
-        .filter(|l| !time(l))
-        .map(String::from)
-        .collect()
+    let mut commands: Vec<String> = Vec::new();
+    let mut timed = false;
+    for line in text.lines() {
+        match commands.last_mut() {
+            _ if time(line) => {
+                timed = true;
+                commands.push(String::new());
+            }
+            Some(last) if timed => {
+                if !last.is_empty() {
+                    last.push('\n');
+                }
+                last.push_str(line);
+            }
+            _ => commands.push(line.into()),
+        }
+    }
+    commands
 }
 
 /// `- cmd: <command>`, then indented lines about it. `\n` is a newline and
@@ -269,13 +321,44 @@ mod tests {
     use super::*;
 
     fn parse(shell: Shell, file: &[u8]) -> Vec<String> {
-        shell.parse(file).into_iter().map(|c| c.0).collect()
+        shell.parse(file, false).into_iter().map(|c| c.0).collect()
     }
 
     #[test]
-    fn bash_history_is_a_line_each_with_or_without_times() {
-        let file = b"ls\n#1700000000\ngit status\n#a comment\nls\n\n";
+    fn bash_history_is_a_line_each_or_what_follows_each_time() {
+        let file = b"ls\ngit status\n#a comment\nls\n\n";
         assert_eq!(parse(Shell::Bash, file), ["ls", "#a comment", "git status"]);
+        let file = b"ls\npwd\n#1700000000\nif x; then\n  y\nfi\n#1700000001\nls\n";
+        assert_eq!(
+            parse(Shell::Bash, file),
+            ["ls", "if x; then\n  y\nfi", "pwd"]
+        );
+    }
+
+    #[test]
+    fn a_long_history_is_read_from_its_end() {
+        let path = std::env::temp_dir().join(format!("rn-history-{}", std::process::id()));
+        // More bytes than are read, in commands of two lines.
+        let entry = |i: usize| format!(": 1700000000:0;echo {i} {}\\\nend {i}\n", "x".repeat(900));
+        let all: String = (0..6000).map(entry).collect();
+        std::fs::write(&path, &all).unwrap();
+        let found = Shell::Zsh.read_from(&path);
+        assert!(all.len() as u64 > READ && found.len() > 4000 && found.len() < 6000);
+        assert!(found[0].0.starts_with("echo 5999 "));
+        // None is the rest of a command cut in two.
+        assert!(
+            found
+                .iter()
+                .all(|c| c.0.starts_with("echo ") && c.0.contains("\nend "))
+        );
+
+        let many: String = (0..MOST + 10).map(|i| format!("echo {i}\n")).collect();
+        std::fs::write(&path, many).unwrap();
+        let found = Shell::Bash.read_from(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found.len(), MOST);
+        assert_eq!(found[MOST - 1].0, "echo 10");
+        assert!(Shell::Bash.read_from(&path).is_empty());
     }
 
     #[test]
