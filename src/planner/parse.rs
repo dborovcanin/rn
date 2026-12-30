@@ -41,7 +41,8 @@ impl Draft {
             None => self.day.to_string(),
         };
         if let Some(time) = self.time {
-            let half = self.title.split(' ').next().is_some_and(is_half);
+            let first = self.title.split(' ').next();
+            let half = first.is_some_and(|word| is_half(bare(word)));
             line.push_str(&match () {
                 _ if time.second() != 0 => time.format(" %H:%M:%S").to_string(),
                 // `09:00 PM sync` would be in the evening.
@@ -425,7 +426,7 @@ mod tests {
         const WORDS: &[&str] = &[
             "call", "-", "on", "at", "in", "9", "9am", "pm", "14:30", "sun", "friday", "next",
             "tomorrow", "20m", "3", "days", "31", "dec", "2027", "24.12.", "friday:", "ago",
-            "every", "week", "from", "and",
+            "every", "week", "from", "and", "am:",
         ];
         let mut texts = vec![String::new()];
         for _ in 0..3 {
