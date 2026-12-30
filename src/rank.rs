@@ -20,6 +20,21 @@ pub trait Item {
     fn haystack(&self) -> &str;
 }
 
+/// `text` for the matcher. It takes the accents off "š" but not off "Š", and
+/// so of a few capital letters more: those are in lower case here.
+pub(crate) fn matchable<'a>(text: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if text.is_ascii() || matches!(Utf32Str::new(text, buf), Utf32Str::Ascii(_)) {
+        return Utf32Str::Ascii(text.as_bytes());
+    }
+    for c in buf.iter_mut().filter(|c| !c.is_ascii()) {
+        let lower = to_lower_case(*c);
+        if normalize(*c) == *c && normalize(lower) != lower {
+            *c = lower;
+        }
+    }
+    Utf32Str::Unicode(buf)
+}
+
 /// Fuzzy scoring with `nucleo-matcher`, keeping its buffers between queries.
 pub struct Ranker {
     matcher: Matcher,
@@ -41,7 +56,7 @@ impl Ranker {
     /// UTF-8 byte ranges of the characters matched in the displayed text.
     pub fn match_ranges(&mut self, text: &str, query: &str) -> Vec<Range<usize>> {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-        let haystack = Utf32Str::new(text, &mut self.buf);
+        let haystack = matchable(text, &mut self.buf);
         let mut indices = Vec::new();
         if pattern
             .indices(haystack, &mut self.matcher, &mut indices)
@@ -160,7 +175,7 @@ impl Ranker {
     }
 
     fn fit_in(&mut self, pattern: &Pattern, text: &str) -> Option<Fit> {
-        let text = Utf32Str::new(text, &mut self.buf);
+        let text = matchable(text, &mut self.buf);
         fit(pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
     }
 
@@ -179,7 +194,7 @@ impl Ranker {
             .filter_map(|(i, item)| {
                 // Letters picked across the words of a name ("atom" in
                 // "Manipulation Program") are as much noise as in other text.
-                let text = Utf32Str::new(item.name(), &mut self.buf);
+                let text = matchable(item.name(), &mut self.buf);
                 let name = if item.name().contains(char::is_whitespace) {
                     tight_score(&pattern, text, &mut self.matcher, &mut self.indices)
                 } else {
@@ -188,7 +203,7 @@ impl Ranker {
                 .map(|s| s.saturating_mul(2));
                 let rest = tight_score(
                     &pattern,
-                    Utf32Str::new(item.haystack(), &mut self.buf),
+                    matchable(item.haystack(), &mut self.buf),
                     &mut self.matcher,
                     &mut self.indices,
                 );
@@ -391,6 +406,38 @@ mod tests {
         It("Foot", "Terminal"),
         It("Settings", "Firewall and more"),
     ];
+
+    #[test]
+    fn capital_letters_with_accents_are_found_without_them() {
+        let mut ranker = Ranker::default();
+        let names = ["Šta", "ĐAK", "Čačak", "Ćao", "Moja Žurka", "Élan", "Łódź"];
+        let items = names.map(|name| It(name, ""));
+        for (query, found) in [
+            ("sta", "Šta"),
+            ("šta", "Šta"),
+            ("ŠTA", "Šta"),
+            ("dak", "ĐAK"),
+            ("đak", "ĐAK"),
+            ("cacak", "Čačak"),
+            ("čačak", "Čačak"),
+            ("cao", "Ćao"),
+            ("zurka", "Moja Žurka"),
+            ("moja žur", "Moja Žurka"),
+            ("elan", "Élan"),
+            ("lodz", "Łódź"),
+        ] {
+            let ranked = ranker.rank(&items, query, usize::MAX);
+            let ranked: Vec<&str> = ranked.into_iter().map(|i| names[i]).collect();
+            assert_eq!(ranked, [found], "{query}");
+            assert_eq!(ranker.find(&items, query).len(), 1, "{query}");
+        }
+        // Another accent is another letter.
+        assert!(ranker.rank(&items, "ćačak", usize::MAX).is_empty());
+        assert_eq!(
+            ranker.match_ranges("Moja Žurka", "zur"),
+            std::slice::from_ref(&(5..9))
+        );
+    }
 
     #[test]
     fn what_is_found_in_order_starts_words_of_the_rest() {

@@ -8,7 +8,7 @@
 use memchr::{memchr, memchr_iter, memchr2, memrchr};
 use memmap2::Mmap;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Config, Matcher};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::path::Path;
@@ -518,7 +518,7 @@ fn search_chunk(
     // Letters picked one by one out of a long name or path ("slate" across
     // "@babel-plugin-proposal-private-property…") are noise.
     let mut score = |text: &str| {
-        let text = Utf32Str::new(text, &mut buf);
+        let text = crate::rank::matchable(text, &mut buf);
         crate::rank::tight_score(pattern, text, &mut matcher, &mut indices)
     };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
@@ -601,7 +601,7 @@ fn count_lines(
     let mut matches = |text: &[u8]| {
         (!text.is_ascii() || needles.iter().all(|n| has_subsequence(text, n)))
             && std::str::from_utf8(text).is_ok_and(|text| {
-                let text = Utf32Str::new(text, &mut buf);
+                let text = crate::rank::matchable(text, &mut buf);
                 crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
             })
     };
@@ -839,7 +839,9 @@ mod tests {
     #[test]
     fn prefilter_agrees_with_the_matcher_on_odd_queries() {
         // Found by the file_search fuzz target.
-        let index = FileIndex::from_bytes("\u{1}-\n\r\n/a/b&c\n/x/Résumé.pdf\n/a b/c\n".as_bytes());
+        let index = FileIndex::from_bytes(
+            "\u{1}-\n\r\n/a/b&c\n/x/Résumé.pdf\n/a b/c\n/x/Šifra.txt\n".as_bytes(),
+        );
         for query in [
             "!\n&", "!4", "resume", "^/a", "c$", "'b&", "a\\ b", "!x", "\t",
         ] {
@@ -850,6 +852,7 @@ mod tests {
             );
         }
         assert_eq!(found(&index, "resume"), ["/x/Résumé.pdf"]);
+        assert_eq!(found(&index, "sifra"), ["/x/Šifra.txt"]);
     }
 
     #[test]
