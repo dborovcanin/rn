@@ -1,8 +1,191 @@
 //! The planner: reminders and notes on the calendar's days. An item with a
-//! time is a reminder, one without a note.
+//! time is a reminder, one without a note. All of them are held in memory.
 
 mod parse;
 mod repeat;
 
 pub use parse::{Draft, parse};
 pub use repeat::Repeat;
+
+use chrono::{NaiveDate, NaiveTime};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Item {
+    pub id: i64,
+    pub title: String,
+    /// More about it, in any number of lines.
+    pub details: String,
+    /// The first one, when it repeats.
+    pub day: NaiveDate,
+    pub time: Option<NaiveTime>,
+    pub repeat: Option<Repeat>,
+    /// Ticked off; a repeat's days are each on their own, in `days`.
+    done: bool,
+    /// Unix seconds: what was due up to then has been shown, or was past when
+    /// the item got its time.
+    pub handled_until: i64,
+    pub snoozed_until: Option<i64>,
+    days: BTreeMap<NaiveDate, DayState>,
+}
+
+/// What became of one day of a repeat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DayState {
+    Done,
+    /// Deleted, the other days are not.
+    Skipped,
+}
+
+impl Item {
+    pub fn falls_on(&self, day: NaiveDate) -> bool {
+        match self.repeat {
+            None => day == self.day,
+            Some(repeat) => !self.skips(day) && repeat.falls_on(self.day, day),
+        }
+    }
+
+    fn skips(&self, day: NaiveDate) -> bool {
+        self.days.get(&day) == Some(&DayState::Skipped)
+    }
+
+    pub fn is_done(&self, day: NaiveDate) -> bool {
+        self.done || self.days.get(&day) == Some(&DayState::Done)
+    }
+
+    /// As it would be typed, to edit it (see `Draft::line`).
+    pub fn draft(&self) -> Draft {
+        Draft {
+            title: self.title.clone(),
+            day: self.day,
+            time: self.time,
+            repeat: self.repeat,
+            day_named: true,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Planner {
+    /// By id.
+    items: Vec<Item>,
+    /// Ids are not used again while rn runs: a notification may still be
+    /// about an item that is deleted.
+    last_id: i64,
+}
+
+impl Planner {
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    pub fn get(&self, id: i64) -> Option<&Item> {
+        let i = self.items.binary_search_by_key(&id, |item| item.id).ok()?;
+        Some(&self.items[i])
+    }
+
+    /// The items of `day`: the reminders by time, then the notes.
+    pub fn on(&self, day: NaiveDate) -> Vec<&Item> {
+        let mut items: Vec<&Item> = self.items.iter().filter(|i| i.falls_on(day)).collect();
+        items.sort_by_key(|item| (item.time.is_none(), item.time, item.id));
+        items
+    }
+
+    /// Which of the `N` days from `first` have items.
+    pub fn marks<const N: usize>(&self, first: NaiveDate) -> [bool; N] {
+        let mut marks = [false; N];
+        let index = |day: NaiveDate| {
+            let index = usize::try_from((day - first).num_days()).ok()?;
+            (index < N).then_some(index)
+        };
+        for item in &self.items {
+            let Some(repeat) = item.repeat else {
+                if let Some(i) = index(item.day) {
+                    marks[i] = true;
+                }
+                continue;
+            };
+            let mut from = first;
+            while let Some(day) = repeat.next(item.day, from)
+                && let Some(i) = index(day)
+                && let Some(after) = day.succ_opt()
+            {
+                marks[i] |= !item.skips(day);
+                from = after;
+            }
+        }
+        marks
+    }
+
+    /// Adds `draft` at `now`, in unix seconds; its id.
+    pub fn add(&mut self, draft: Draft, now: i64) -> i64 {
+        self.last_id += 1;
+        self.items.push(Item {
+            id: self.last_id,
+            title: draft.title,
+            details: String::new(),
+            day: draft.day,
+            time: draft.time,
+            repeat: draft.repeat,
+            done: false,
+            handled_until: now,
+            snoozed_until: None,
+            days: BTreeMap::new(),
+        });
+        self.last_id
+    }
+
+    /// Makes item `id` what `draft` says. At another time it is due again,
+    /// from `now` on.
+    pub fn edit(&mut self, id: i64, draft: Draft, now: i64) {
+        self.change(id, |item| {
+            let moved = (draft.day, draft.repeat) != (item.day, item.repeat);
+            if moved {
+                item.days.clear();
+            }
+            if moved || draft.time != item.time {
+                (item.done, item.handled_until, item.snoozed_until) = (false, now, None);
+            }
+            item.title = draft.title;
+            (item.day, item.time, item.repeat) = (draft.day, draft.time, draft.repeat);
+        });
+    }
+
+    pub fn set_details(&mut self, id: i64, details: &str) {
+        self.change(id, |item| item.details = details.into());
+    }
+
+    /// Ticks item `id` off, or not; of a repeat only its `day`.
+    pub fn set_done(&mut self, id: i64, day: NaiveDate, done: bool) {
+        self.change(id, |item| {
+            item.snoozed_until = None;
+            match item.repeat {
+                None => item.done = done,
+                Some(_) if done => drop(item.days.insert(day, DayState::Done)),
+                Some(_) => drop(item.days.remove(&day)),
+            }
+        });
+    }
+
+    /// Leaves out one `day` of repeat `id`.
+    pub fn skip(&mut self, id: i64, day: NaiveDate) {
+        self.change(id, |item| {
+            item.snoozed_until = None;
+            item.days.insert(day, DayState::Skipped);
+        });
+    }
+
+    pub fn delete(&mut self, id: i64) {
+        self.items.retain(|item| item.id != id);
+    }
+
+    /// Changes item `id`, if it is still there.
+    fn change(&mut self, id: i64, change: impl FnOnce(&mut Item)) {
+        if let Ok(i) = self.items.binary_search_by_key(&id, |item| item.id) {
+            change(&mut self.items[i]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
