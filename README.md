@@ -340,7 +340,18 @@ bindsym $mod+c exec rn toggle clipboard
 
 Type a view prefix in root to switch. Backspace on an empty field goes back.
 The `!` command stays in the root field until you run it.
-The engines and their prefixes are `[web]` in the config.
+
+These are the defaults. Set your own in the config, `""` for none:
+
+```toml
+[views.clipboard]
+prefix = "v"
+```
+
+A prefix you set wins over another view's default, and one you free can go
+to a script (`@prefix`) or a web engine (`[web]`). `=` works without a colon, and `!` is reserved for
+commands.
+`rn check` lists every prefix and any conflicts.
 
 ### Keys
 
@@ -571,7 +582,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[clipboard]` | recording, retention, and link favicons |
 | `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the footer's date and the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. `show_date = false` leaves the date out of the footer. |
 | `[window]` | width, full height, compact mode, animations |
-| `[views.<name>]` | `compact` for a single view |
+| `[views.<name>]` | `compact` and `prefix` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[quick]` | the quick action menus |

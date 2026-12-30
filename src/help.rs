@@ -1,7 +1,8 @@
 //! `rn help`: the version, the commands and what the window can do. The
 //! views come from `views::VIEWS`, so a new one is listed by itself.
 
-use crate::{ipc, views};
+use crate::ipc;
+use crate::views::{self, Prefixes};
 use std::fmt::Write;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -102,8 +103,9 @@ fn describe(daemon: Result<String, String>) -> String {
     format!("rn {VERSION}\ndaemon {daemon}\n")
 }
 
-/// `rn help`, `version` being what `version()` says.
-pub fn text(version: &str) -> String {
+/// `rn help`, `version` being what `version()` says and `prefixes` the
+/// views' own.
+pub fn text(version: &str, prefixes: &Prefixes) -> String {
     let mut out = format!(
         "{version}\n\
          A launcher for sway and other wlroots compositors: one search field for\n\
@@ -113,9 +115,10 @@ pub fn text(version: &str) -> String {
 
     let mut typed: Vec<(String, &str)> = views::VIEWS
         .iter()
-        .map(|v| {
-            let prefix = v.typed_prefix().unwrap_or_default();
-            (format!("{prefix:<6}{}", v.name), v.about)
+        .enumerate()
+        .map(|(i, v)| {
+            let prefix = prefixes.typed(i).unwrap_or_default();
+            (format!("{prefix:<5} {}", v.name), v.about)
         })
         .collect();
     typed.extend(TYPED.iter().map(|(p, about)| (p.to_string(), *about)));
@@ -153,10 +156,11 @@ mod tests {
 
     #[test]
     fn help_lists_every_view_and_fits_a_terminal() {
-        let help = text(&describe(Ok(VERSION.into())));
+        let prefixes = Prefixes::default();
+        let help = text(&describe(Ok(VERSION.into())), &prefixes);
         assert!(help.starts_with(&format!("rn {VERSION}\ndaemon {VERSION}, running\n")));
-        for view in views::VIEWS {
-            let prefix = view.typed_prefix().unwrap_or_default();
+        for (i, view) in views::VIEWS.iter().enumerate() {
+            let prefix = prefixes.typed(i).unwrap_or_default();
             let line = format!("  {prefix:<6}{} ", view.name);
             assert!(
                 help.lines()

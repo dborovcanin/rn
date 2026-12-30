@@ -38,16 +38,18 @@ pub struct ViewInfo {
 
 /// The views a search can name, then each web search engine.
 pub fn views(config: &Config) -> Vec<ViewInfo> {
+    let (view_prefixes, _) = config.prefixes();
     let built_in = VIEWS
         .iter()
+        .enumerate()
         // A translation would have to be fetched.
-        .filter(|v| !matches!(v.kind, Kind::Ai | Kind::Scripts | Kind::Translate))
-        .map(|v| ViewInfo {
+        .filter(|(_, v)| !matches!(v.kind, Kind::Ai | Kind::Scripts | Kind::Translate))
+        .map(|(i, v)| ViewInfo {
             name: v.name.into(),
             title: v.title.into(),
-            prefix: v.prefix.map(Into::into),
+            prefix: view_prefixes.get(i).map(Into::into),
         });
-    let (prefixes, _) = web::prefixes(&config.web);
+    let (prefixes, _) = web::prefixes(&config.web, &view_prefixes);
     let engines = prefixes.into_iter().map(|(prefix, i)| ViewInfo {
         name: prefix.clone(),
         title: config.web.engines[i].name.clone(),
@@ -65,11 +67,12 @@ pub fn search(
     query: &str,
     limit: usize,
 ) -> Result<Vec<Item>, String> {
-    let (prefixes, _) = web::prefixes(&config.web);
+    let (view_prefixes, _) = config.prefixes();
+    let (prefixes, _) = web::prefixes(&config.web, &view_prefixes);
     let engine = |name: &str| prefixes.iter().find(|(p, _)| p == name).map(|(_, i)| *i);
     let (mut view, mut query) = (view.to_string(), query);
     if view == views::ROOT {
-        if let Some((i, rest)) = views::split_prefix(query) {
+        if let Some((i, rest)) = view_prefixes.split(query) {
             (view, query) = (VIEWS[i].name.into(), rest);
         } else if let Some((prefix, rest)) = query.split_once(':')
             && engine(prefix).is_some()

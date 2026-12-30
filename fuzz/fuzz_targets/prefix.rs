@@ -4,9 +4,10 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|query: &str| {
-    if let Some((view, rest)) = rn::views::split_prefix(query) {
-        let prefix = rn::views::VIEWS[view].prefix.expect("a view with a prefix");
-        assert!(query.starts_with(&format!("{prefix}:")));
+    let prefixes = rn::views::Prefixes::default();
+    if let Some((view, rest)) = prefixes.split(query) {
+        let prefix = prefixes.typed(view).expect("a view with a prefix");
+        assert!(query.starts_with(&prefix));
         assert!(query.ends_with(rest));
     }
 });

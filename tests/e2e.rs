@@ -2023,6 +2023,42 @@ fn a_script_prefix_opens_its_view_from_root() {
 }
 
 #[test]
+fn view_prefixes_follow_the_config_and_free_ones_go_to_scripts() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    add_script(
+        &session,
+        "cities",
+        "#!/bin/sh\n# @title Cities\n# @mode list\n# @prefix e\nprintf 'Belgrade\\nParis\\n'\n",
+    );
+    session.rn(&["toggle"]);
+    // The default: e: is the emoji view's, not the script's.
+    session.rn(&["type", "e: rocket"]);
+    session.wait_titles("e: rocket", |t| t.iter().any(|t| t.contains("ocket")));
+
+    let config = session.path("config").join("rn/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "[views.emoji]\nprefix = \"em\"\n").unwrap();
+    session.rn(&["reload"]);
+    session.rn(&["toggle", "root"]);
+    session.rn(&["type", ":"]);
+    let rows = session.rows();
+    for (title, prefix) in [("Emoji", "em:"), ("Cities", "e:"), ("Files", "f:")] {
+        assert!(
+            rows.iter()
+                .any(|r| r[0] == title && r[1].starts_with(prefix)),
+            "{title} {prefix} in {rows:?}"
+        );
+    }
+    session.rn(&["type", "em: rocket"]);
+    session.wait_titles("em: rocket", |t| t.iter().any(|t| t.contains("ocket")));
+    session.rn(&["toggle", "root"]);
+    session.rn(&["type", "e: par"]);
+    session.wait_titles("e: par", |t| t == ["Paris"]);
+}
+
+#[test]
 fn every_scripts_run_when_the_daemon_starts() {
     let Some(session) = Session::try_start() else {
         return;

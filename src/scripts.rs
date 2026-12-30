@@ -13,7 +13,7 @@
 //! from a key binding, `<prefix>:` from the window.
 
 use crate::rank::Item;
-use crate::views;
+use crate::views::{self, Prefixes};
 use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -318,11 +318,6 @@ pub fn stamp(dir: &Path) -> u64 {
     hasher.finish()
 }
 
-/// A prefix can be typed as `<prefix>:` and read back.
-fn valid_prefix(prefix: &str) -> bool {
-    !prefix.is_empty() && !prefix.contains(|c: char| c == ':' || c == '=' || c.is_whitespace())
-}
-
 /// The scripts of a folder, by name, and what was wrong with them.
 #[derive(Debug, Default)]
 pub struct Scripts {
@@ -334,7 +329,7 @@ pub struct Scripts {
 impl Scripts {
     /// Every script in `dir`. A second script of the same name is left
     /// out; a prefix taken by a view or another script is dropped.
-    pub fn scan(dir: &Path) -> Self {
+    pub fn scan(dir: &Path, views: &Prefixes) -> Self {
         let mut found: Vec<Script> = std::fs::read_dir(dir)
             .into_iter()
             .flatten()
@@ -342,10 +337,10 @@ impl Scripts {
             .filter_map(|entry| Script::load(&entry.path()))
             .collect();
         found.sort_by(|a, b| a.name.cmp(&b.name).then(a.path.cmp(&b.path)));
-        Self::from_list(found)
+        Self::from_list(found, views)
     }
 
-    pub fn from_list(found: Vec<Script>) -> Self {
+    pub fn from_list(found: Vec<Script>, views: &Prefixes) -> Self {
         let mut scripts = Self::default();
         for mut script in found {
             if script.file_action {
@@ -369,9 +364,8 @@ impl Scripts {
                 continue;
             }
             if let Some(prefix) = script.prefix.take() {
-                let taken_by = views::VIEWS
-                    .iter()
-                    .find(|v| v.prefix == Some(prefix.as_str()))
+                let taken_by = views
+                    .owner(&prefix)
                     .map(|v| format!("the {} view", v.name))
                     .or_else(|| {
                         scripts
@@ -381,7 +375,7 @@ impl Scripts {
                             .map(|s| format!("the script {}", s.name))
                     });
                 match taken_by {
-                    _ if !valid_prefix(&prefix) => scripts.warnings.push(format!(
+                    _ if !views::typeable(&prefix) => scripts.warnings.push(format!(
                         "{}: prefix {prefix:?} cannot be typed; it is ignored",
                         script.name
                     )),
@@ -603,20 +597,22 @@ mod tests {
 
     #[test]
     fn taken_and_untypeable_prefixes_are_dropped() {
-        let scripts = Scripts::from_list(vec![
+        let found = vec![
             script("apps-too", "# @prefix a\n"),
             script("bad", "# @prefix x y\n"),
+            script("bash", "# @prefix !\n"),
             script("weather", "# @prefix ci\n"),
             script("weather2", "# @prefix ci\n"),
             script("weather", "# @title Duplicate\n"),
-        ]);
+        ];
+        let scripts = Scripts::from_list(found, &Prefixes::default());
         let names: Vec<_> = scripts.list.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["apps-too", "bad", "weather", "weather2"]);
+        assert_eq!(names, ["apps-too", "bad", "bash", "weather", "weather2"]);
         let prefixes: Vec<_> = scripts.list.iter().map(|s| s.prefix.as_deref()).collect();
-        assert_eq!(prefixes, [None, None, Some("ci"), None]);
-        assert_eq!(scripts.warnings.len(), 4, "{:?}", scripts.warnings);
-        assert_eq!(scripts.split_prefix("ci: belgrade"), Some((2, "belgrade")));
-        assert_eq!(scripts.split_prefix("ci:"), Some((2, "")));
+        assert_eq!(prefixes, [None, None, None, Some("ci"), None]);
+        assert_eq!(scripts.warnings.len(), 5, "{:?}", scripts.warnings);
+        assert_eq!(scripts.split_prefix("ci: belgrade"), Some((3, "belgrade")));
+        assert_eq!(scripts.split_prefix("ci:"), Some((3, "")));
         assert_eq!(scripts.split_prefix("x: y"), None);
     }
 
@@ -634,7 +630,7 @@ mod tests {
         write(".hidden", 0o755);
         write("weather.sh~", 0o755);
         std::fs::create_dir_all(dir.join("lib")).unwrap();
-        let scripts = Scripts::scan(&dir);
+        let scripts = Scripts::scan(&dir, &Prefixes::default());
         std::fs::remove_dir_all(&dir).unwrap();
         let names: Vec<_> = scripts.list.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["weather"]);

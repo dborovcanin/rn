@@ -39,7 +39,7 @@ use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
 use rn::theme::Color;
 use rn::translate::{self, Language, Translated};
-use rn::views::{self, Kind, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
+use rn::views::{self, Kind, Prefixes, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
 use rn::weather::{self, Forecast, Place};
 use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -190,6 +190,8 @@ pub struct Launcher {
     view: Cell<usize>,
     /// Which of `VIEWS` are the field alone until something is typed.
     compact: Cell<[bool; VIEWS.len()]>,
+    /// The prefixes that open `VIEWS`.
+    prefixes: RefCell<Prefixes>,
     window_size: Cell<(i32, i32)>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
@@ -406,6 +408,7 @@ impl Launcher {
         let config = apply_config(&footer, &[&loader, &chat_loader]);
         preview.set_sizes_kept(config.files.folder_sizes);
         let compact = config.compact();
+        let prefixes = view_prefixes(&config);
         window.set_default_size(
             config.window.width,
             if compact[0] { 1 } else { config.window.height },
@@ -488,6 +491,7 @@ impl Launcher {
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
             script: RefCell::default(),
+            prefixes: RefCell::new(prefixes),
             engines: RefCell::default(),
             engine_prefixes: RefCell::default(),
             engine: Cell::new(None),
@@ -779,6 +783,11 @@ impl Launcher {
                 self.update_calendar(&self.entry.text());
             }
         }
+        let prefixes = view_prefixes(&config);
+        if self.prefixes.replace(prefixes.clone()) != prefixes {
+            // Read again below: a script may now have the prefix a view had.
+            self.scripts_stamp.set(0);
+        }
         self.set_engines(config.web);
         self.set_quick_menus(&config.quick);
         *self.terminal.borrow_mut() = config.files.terminal;
@@ -833,9 +842,16 @@ impl Launcher {
         }
     }
 
+    /// What opens the view `name` when typed in root; empty without a prefix.
+    fn typed_prefix(&self, name: &str) -> String {
+        let view = views::index(name);
+        view.and_then(|i| self.prefixes.borrow().typed(i))
+            .unwrap_or_default()
+    }
+
     /// Takes `[web]`'s engines; a view showing one goes back to root.
     fn set_engines(&self, web: rn::config::Web) {
-        let (prefixes, warnings) = rn::web::prefixes(&web);
+        let (prefixes, warnings) = rn::web::prefixes(&web, &self.prefixes.borrow());
         for warning in &warnings {
             eprintln!("rn: {warning}");
         }
@@ -1512,7 +1528,7 @@ impl Launcher {
         let stamp = rn::scripts::stamp(&dir);
         if stamp != self.scripts_stamp.get() {
             self.scripts_stamp.set(stamp);
-            let scripts = Scripts::scan(&dir);
+            let scripts = Scripts::scan(&dir, &self.prefixes.borrow());
             for warning in &scripts.warnings {
                 eprintln!("rn: {warning}");
             }
@@ -2958,7 +2974,7 @@ impl Launcher {
         }
         let text = self.entry.text();
         if self.kind() == Kind::Root
-            && let Some((view, rest)) = views::split_prefix(&text)
+            && let Some((view, rest)) = self.prefixes.borrow().split(&text)
         {
             // Not from inside the field's own signal.
             let (this, rest) = (self.clone(), rest.to_string());
@@ -3089,6 +3105,7 @@ impl Launcher {
             Kind::Root if text == ":" => {
                 self.files.cancel(generation);
                 let rows = view_rows(
+                    &self.prefixes.borrow(),
                     &self.scripts.borrow(),
                     &self.engines.borrow(),
                     &self.engine_prefixes.borrow(),
@@ -4966,12 +4983,26 @@ fn script_row(script: &Script, root: bool) -> Row {
     }
 }
 
+/// The views' prefixes as configured; what is wrong with them is logged.
+fn view_prefixes(config: &rn::config::Config) -> Prefixes {
+    let (prefixes, warnings) = config.prefixes();
+    for warning in &warnings {
+        eprintln!("rn: {warning}");
+    }
+    prefixes
+}
+
 /// Every view, web search engine and script with a prefix, for `:`.
-fn view_rows(scripts: &Scripts, engines: &[Engine], prefixes: &[(String, usize)]) -> Vec<Row> {
-    let views = VIEWS.iter().enumerate().filter_map(|(i, view)| {
+fn view_rows(
+    views: &Prefixes,
+    scripts: &Scripts,
+    engines: &[Engine],
+    prefixes: &[(String, usize)],
+) -> Vec<Row> {
+    let rows = VIEWS.iter().enumerate().filter_map(|(i, view)| {
         Some(Row {
             title: view.title.into(),
-            subtitle: format!("{}   rn toggle {}", view.typed_prefix()?, view.name),
+            subtitle: format!("{}   rn toggle {}", views.typed(i)?, view.name),
             icon: Icon::Name("view-list-symbolic".into()),
             accessory: String::new(),
             action: Action::OpenView(i),
@@ -4995,7 +5026,7 @@ fn view_rows(scripts: &Scripts, engines: &[Engine], prefixes: &[(String, usize)]
         action: Action::OpenEngine(*i),
         card: None,
     });
-    views.chain(engines).chain(scripts).collect()
+    rows.chain(engines).chain(scripts).collect()
 }
 
 /// What a run of `script` with `args` and `query` is given: `args`, or
@@ -5100,7 +5131,7 @@ impl RootItem<'_> {
                 title: "Calendar".into(),
                 subtitle: calendar::today().format("%A, %B %-d, %Y").to_string(),
                 icon: Icon::Name(calendar::ICON.into()),
-                accessory: "cal:".into(),
+                accessory: launcher.typed_prefix("calendar"),
                 action: Action::OpenView(views::index("calendar").expect("calendar view")),
                 card: None,
             }),
@@ -5108,7 +5139,7 @@ impl RootItem<'_> {
                 title: "Emoji".into(),
                 subtitle: "Copy an emoji by name".into(),
                 icon: Icon::Glyph("😀".into()),
-                accessory: "e:".into(),
+                accessory: launcher.typed_prefix("emoji"),
                 action: Action::OpenView(views::index("emoji").expect("emoji view")),
                 card: None,
             }),
@@ -5119,7 +5150,7 @@ impl RootItem<'_> {
                     names => format!("To {names}"),
                 },
                 icon: Icon::Name(translate::ICON.into()),
-                accessory: "l:".into(),
+                accessory: launcher.typed_prefix("translate"),
                 action: Action::OpenView(views::index("translate").expect("translate view")),
                 card: None,
             }),
@@ -5127,7 +5158,7 @@ impl RootItem<'_> {
                 title: "Search Files".into(),
                 subtitle: "Files and folders only".into(),
                 icon: Icon::Name("system-search".into()),
-                accessory: "f:".into(),
+                accessory: launcher.typed_prefix("files"),
                 action: Action::OpenView(views::index("files").expect("files view")),
                 card: None,
             }),

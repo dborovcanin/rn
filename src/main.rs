@@ -13,7 +13,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let request = match args.as_slice() {
-        ["help" | "--help" | "-h"] => return print(&rn::help::text(&rn::help::version())),
+        ["help" | "--help" | "-h"] => {
+            let (prefixes, _) = rn::config::load().prefixes();
+            return print(&rn::help::text(&rn::help::version(), &prefixes));
+        }
         ["version" | "--version" | "-V"] => return print(&rn::help::version()),
         ["daemon"] => return ipc::exec_daemon(),
         ["complete", words @ ..] => return print(&rn::complete::text(words)),
@@ -279,16 +282,17 @@ fn index() -> ExitCode {
 /// `rn check`: the views, web search engines and scripts with their
 /// prefixes, and what is wrong with them; fails when anything is.
 fn check() -> ExitCode {
+    let config = rn::config::load();
+    let (view_prefixes, mut warnings) = config.prefixes();
     println!("views");
-    for view in views::VIEWS {
-        let prefix = view.typed_prefix().unwrap_or_default();
+    for (i, view) in views::VIEWS.iter().enumerate() {
+        let prefix = view_prefixes.typed(i).unwrap_or_default();
         println!("  {:<12} {prefix:<6} rn toggle {}", view.name, view.name);
     }
-    let config = rn::config::load();
-    let mut warnings = config.view_warnings();
+    warnings.append(&mut config.view_warnings());
     warnings.append(&mut rn::translate::configured(&config.translate.languages).1);
     let rn::config::Config { web, quick, .. } = config;
-    let (prefixes, mut wrong) = rn::web::prefixes(&web);
+    let (prefixes, mut wrong) = rn::web::prefixes(&web, &view_prefixes);
     warnings.append(&mut wrong);
     println!("web search");
     for (prefix, i) in &prefixes {
@@ -301,7 +305,7 @@ fn check() -> ExitCode {
         );
     }
     let dir = rn::scripts::dir();
-    let mut scripts = rn::scripts::Scripts::scan(&dir);
+    let mut scripts = rn::scripts::Scripts::scan(&dir, &view_prefixes);
     warnings.append(&mut scripts.warnings);
     for script in &scripts.list {
         if let Some((prefix, i)) = prefixes

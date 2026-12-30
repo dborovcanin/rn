@@ -66,8 +66,14 @@ animations = true
 # view opens as the search field alone and lists once something is typed;
 # false: it opens full. Without it root does as [window] compact says, calc
 # and translate are compact and the others open full. calendar and ai are always full.
+#
+# prefix = "app": "app:" typed in root opens the view, in place of its default
+# prefix, which a script or a web engine can then have; "" for none. "=" is
+# typed without the colon, and "!" stays the shell command's. A script's prefix is its own "# @prefix" line, a web
+# engine's is below. "rn check" lists them all, and any taken twice.
 #   [views.apps]
 #   compact = true
+#   prefix = "app"
 [views]
 
 [weather]

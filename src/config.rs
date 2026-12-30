@@ -2,7 +2,7 @@
 //! file is optional and holds only what differs. Sections rn does not know
 //! yet are ignored, so the config can run ahead of the binary.
 
-use crate::views::{Kind, VIEWS};
+use crate::views::{Kind, Prefixes, VIEWS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -40,7 +40,13 @@ impl Config {
         })
     }
 
-    /// What `[views]` asks for that rn does not do, for `rn check`.
+    /// The prefix of each view, as `[views.<name>] prefix` says or its
+    /// default, and what is wrong with those set.
+    pub fn prefixes(&self) -> (Prefixes, Vec<String>) {
+        Prefixes::configured(|name| self.views.get(name)?.prefix.as_deref())
+    }
+
+    /// What else `[views]` asks for that rn does not do, for `rn check`.
     pub fn view_warnings(&self) -> Vec<String> {
         self.views
             .iter()
@@ -229,6 +235,10 @@ pub struct View {
     /// without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub compact: Option<bool>,
+    /// Typed as `<prefix>:` in root to open the view, "" for none; the
+    /// view's default without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -423,6 +433,16 @@ mod tests {
                 "views.calendar: always opens full; compact is ignored"
             ]
         );
+    }
+
+    #[test]
+    fn view_prefixes_are_read() {
+        let config = parse("[views.apps]\nprefix = \"app\"\n[views.emoji]\nprefix = \"\"\n");
+        let (prefixes, warnings) = config.unwrap().prefixes();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(prefixes.owner("app").unwrap().name, "apps");
+        assert!(prefixes.owner("a").is_none() && prefixes.owner("e").is_none());
+        assert_eq!(parse("").unwrap().prefixes().0, Prefixes::default());
     }
 
     #[test]

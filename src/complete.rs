@@ -24,7 +24,7 @@ fn candidates(words: &[&str]) -> Vec<Candidate> {
             .iter()
             .map(|v| own((v.name, v.about)))
             .collect(),
-        ["run"] => scripts::Scripts::scan(&scripts::dir())
+        ["run"] => scripts::Scripts::scan(&scripts::dir(), &Default::default())
             .list
             .into_iter()
             .map(|s| (s.name, s.title))

@@ -3,7 +3,7 @@
 //! page for the query in the browser.
 
 use crate::config::{Engine, Web};
-use crate::views::VIEWS;
+use crate::views::{self, Prefixes};
 
 /// Opens the default engine.
 pub const DEFAULT_PREFIX: &str = "web";
@@ -30,7 +30,7 @@ pub fn encode(text: &str) -> String {
 /// Each prefix that opens an engine, by index into `web.engines`: `web` for
 /// the default engine, then each engine's own. A prefix a view or an
 /// earlier engine has, or that cannot be typed, is dropped with a warning.
-pub fn prefixes(web: &Web) -> (Vec<(String, usize)>, Vec<String>) {
+pub fn prefixes(web: &Web, views: &Prefixes) -> (Vec<(String, usize)>, Vec<String>) {
     let default = web.engines.iter().position(|e| e.id == web.default);
     let mut warnings = Vec::new();
     if default.is_none() && !web.engines.is_empty() {
@@ -51,13 +51,11 @@ pub fn prefixes(web: &Web) -> (Vec<(String, usize)>, Vec<String>) {
     let mut found: Vec<(String, usize)> = Vec::new();
     for (prefix, i) in wanted {
         let name = &web.engines[i].name;
-        let typeable = !prefix.is_empty()
-            && !prefix.contains(|c: char| c == ':' || c == '=' || c.is_whitespace());
-        if !typeable {
+        if !views::typeable(&prefix) {
             warnings.push(format!(
                 "{name}: prefix {prefix:?} cannot be typed; it is ignored"
             ));
-        } else if let Some(view) = VIEWS.iter().find(|v| v.prefix == Some(prefix.as_str())) {
+        } else if let Some(view) = views.owner(&prefix) {
             warnings.push(format!(
                 "{name}: prefix {prefix}: belongs to the {} view; it is ignored",
                 view.name
@@ -101,7 +99,8 @@ mod tests {
         let mut web = Web::default();
         web.engines[2].prefix = Some("a".into()); // the apps view's
         web.engines[3].prefix = Some("gh".into()); // GitHub's
-        let (prefixes, warnings) = prefixes(&web);
+        let views = Prefixes::default();
+        let (prefixes, warnings) = prefixes(&web, &views);
         assert_eq!(prefixes, [("web".to_string(), 0), ("gh".to_string(), 1)]);
         assert_eq!(warnings.len(), 2, "{warnings:?}");
         assert_eq!(
@@ -112,7 +111,7 @@ mod tests {
         assert_eq!(split_prefix(&prefixes, "aw: sway"), None);
 
         web.default = "none".into();
-        let (prefixes, warnings) = super::prefixes(&web);
+        let (prefixes, warnings) = super::prefixes(&web, &views);
         assert_eq!(prefixes, [("gh".to_string(), 1)]);
         assert!(warnings[0].contains("no engine"), "{warnings:?}");
     }
