@@ -196,11 +196,17 @@ impl When<'_> {
         }
         let words = after("from", after("on", words));
         // A short name is one only before its time: `sun cream` is no Sunday.
+        // `next` is read along, or it would be left in the title.
+        let named = after("next", words);
         if self.time.is_none()
-            && let [name, rest @ ..] = words
+            && let [name, rest @ ..] = named
             && let (Ok(name), Some(time)) = (bare(name).parse::<Weekday>(), time(rest))
         {
-            self.day = calendar::upcoming(name, self.now.date_naive());
+            let today = self.now.date_naive();
+            self.day = match named.len() == words.len() {
+                true => calendar::upcoming(name, today),
+                false => calendar::in_next_week(name, today),
+            };
             (self.time, self.weekday) = (Some(time), true);
             return self.day.is_some();
         }
@@ -302,6 +308,10 @@ mod tests {
             ("Friday 14:00: send invoice", "01-01 14:00 send invoice"),
             ("friday, 2pm - send invoice", "01-01 14:00 send invoice"),
             ("next friday lunch", "01-08 lunch"),
+            ("call next friday at 9am", "01-08 09:00 call"),
+            ("next friday, 9 am call", "01-08 09:00 call"),
+            ("call on next fri 9am", "01-08 09:00 call"),
+            ("what is next 9am", "12-31 09:00 what is next"),
             ("31 dec party", "12-31 party"),
             ("party on 31. December 2026. at 20:00", "12-31 20:00 party"),
             ("2027-01-04 dentist", "01-04 dentist"),

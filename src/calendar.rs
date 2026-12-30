@@ -148,9 +148,13 @@ fn weekday(query: &str, today: NaiveDate) -> Option<NaiveDate> {
     let next = query.strip_prefix("next ");
     let name = next.unwrap_or(query).trim_start();
     let day = name.parse().ok().filter(|_| name.len() > 3)?;
-    if next.is_none() {
-        return upcoming(day, today);
+    match next {
+        None => upcoming(day, today),
+        Some(_) => in_next_week(day, today),
     }
+}
+
+pub(crate) fn in_next_week(day: Weekday, today: NaiveDate) -> Option<NaiveDate> {
     let monday = today.week(Weekday::Mon).last_day().succ_opt()?;
     upcoming(day, monday)
 }
