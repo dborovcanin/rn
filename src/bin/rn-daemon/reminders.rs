@@ -292,7 +292,9 @@ impl Notice {
         let output = self.run(&args)?.stdout_pipe()?;
         let output = gio::DataInputStream::new(&output);
         let id = output.read_line_utf8_future(glib::Priority::DEFAULT).await;
-        id.ok().flatten().map(|_| output)
+        // It prints an id of 0 too, when nothing shows notifications yet.
+        let id: u32 = id.ok()??.trim().parse().ok()?;
+        (id != 0).then_some(output)
     }
 
     /// Without actions, for a `notify-send` that has none; whether it is up.

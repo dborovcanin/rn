@@ -9,7 +9,8 @@ use rn::planner::{Draft, Planner};
 use std::time::{Duration, Instant};
 
 /// Has `notify-send` add a line with its arguments to `~/notified`. It fails
-/// while there is a `~/down`, and answers with what `~/answer` says.
+/// while there is a `~/down`, as the real one does without a service, and
+/// answers with what `~/answer` says.
 fn fake_notify_send(session: &mut Session) {
     use std::os::unix::fs::PermissionsExt;
     let bin = session.path("bin");
@@ -18,7 +19,10 @@ fn fake_notify_send(session: &mut Session) {
     let script = r#"#!/bin/sh
 line=$(printf '%s|' "$@" | tr '\n' '~')
 echo "$line" >> "$HOME/notified"
-[ -e "$HOME/down" ] && exit 1
+if [ -e "$HOME/down" ]; then
+    case "$line" in *--print-id*) echo 0 ;; esac
+    exit 1
+fi
 echo 7
 [ -e "$HOME/answer" ] && cat "$HOME/answer"
 exit 0
