@@ -80,8 +80,9 @@ Usable day to day:
   while the clock at the left of the footer still shows 17:54. Click a date to
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
   month, Shift changes the year, Ctrl+C copies the selected ISO date, and
-  Enter opens the day (see Planner). Click Today or press Ctrl+Home to return
-  to today.
+  Enter opens the day (see Planner). In the date below the grid, click the day,
+  the month or the year to pick another from a list, or scroll over it. Click
+  Today or press Ctrl+Home to return to today.
   Date arithmetic such as `today + 30 days` or `2024-03-31 - 1 month` selects
   the resulting date. `week 42` selects Monday of that ISO week in the current
   ISO week-year. Other queries show results instead of the grid. Use Up and

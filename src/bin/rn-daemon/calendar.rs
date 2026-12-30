@@ -7,6 +7,8 @@ use rn::calendar::{self, GRID_DAYS};
 use std::cell::Cell;
 use std::rc::Rc;
 
+mod pick;
+
 /// The most the month takes beside the day's list, at the default text size:
 /// what its days need at their largest.
 const MOST_BESIDE: f32 = 420.0;
@@ -17,11 +19,12 @@ pub enum Move {
     Days(i64),
     Months(i32),
     Pick(usize),
+    To(NaiveDate),
 }
 
 pub struct Calendar {
     pub root: gtk::Box,
-    date: Cell<NaiveDate>,
+    date: Rc<Cell<NaiveDate>>,
     heading: gtk::Button,
     month: gtk::Label,
     selected_date: gtk::Label,
@@ -35,8 +38,14 @@ pub struct Calendar {
 }
 
 impl Calendar {
-    pub fn new(navigate: impl Fn(Move) + 'static, add: impl Fn() + 'static) -> Self {
-        let navigate = Rc::new(navigate);
+    /// `date_format` is how the selected date is written.
+    pub fn new(
+        navigate: impl Fn(Move) + 'static,
+        add: impl Fn() + 'static,
+        date_format: impl Fn() -> String + 'static,
+    ) -> Self {
+        let navigate: Rc<dyn Fn(Move)> = Rc::new(navigate);
+        let date = Rc::new(Cell::new(calendar::today()));
         let button = |text: &str, name: &str, movement| {
             let button = gtk::Button::with_label(text);
             button.set_focusable(false);
@@ -56,6 +65,7 @@ impl Calendar {
         selected_date.set_ellipsize(pango::EllipsizeMode::End);
         selected_date.set_max_width_chars(1);
         selected_date.add_css_class("calendar-selected-date");
+        pick::Picker::attach(&selected_date, date.clone(), date_format, navigate.clone());
         let today = button("Today", "Go to today", Move::Today);
         today.add_css_class("calendar-today-button");
         let selection = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -146,7 +156,7 @@ impl Calendar {
         root.append(&panel);
         Self {
             root,
-            date: Cell::new(calendar::today()),
+            date,
             heading,
             month,
             selected_date,
@@ -214,6 +224,7 @@ impl Calendar {
         let date = self.date();
         match direction {
             Move::Today => Some(calendar::today()),
+            Move::To(date) => Some(date).filter(|date| calendar::supported(*date)),
             Move::Days(days) => date.checked_add_signed(chrono::Duration::days(days)),
             Move::Months(months) if months < 0 => {
                 date.checked_sub_months(chrono::Months::new(months.unsigned_abs()))

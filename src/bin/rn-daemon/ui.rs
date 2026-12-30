@@ -3158,7 +3158,12 @@ impl Launcher {
                     this.new_item(this.calendar().date());
                 }
             };
-            let calendar = Calendar::new(navigate, add);
+            let me = self.me.clone();
+            let date_format = move || match me.upgrade() {
+                Some(this) => this.footer.date_format().to_string(),
+                None => String::new(),
+            };
+            let calendar = Calendar::new(navigate, add, date_format);
             let me = self.me.clone();
             self.footer.on_clock_tick(move || {
                 if let Some(this) = me.upgrade()
