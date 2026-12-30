@@ -20,6 +20,7 @@ mod mem;
 mod output;
 mod prefault;
 mod preview;
+mod reminders;
 mod rows;
 mod search;
 mod ui;

@@ -17,6 +17,7 @@ use crate::loader::Loader;
 use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
+use crate::reminders::Reminders;
 use crate::rows::{Action, Card, Headings, Icon, PINNED_STAR, Row, RowList};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
@@ -311,6 +312,7 @@ pub struct Launcher {
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
+    reminders: OnceCell<Rc<Reminders>>,
 }
 
 /// A key that acts on the selected row.
@@ -572,6 +574,7 @@ impl Launcher {
             favicons: RefCell::default(),
             favicon_wait: RefCell::default(),
             background: RefCell::default(),
+            reminders: OnceCell::new(),
         });
         overlay.add_overlay(&launcher.dialog.root);
         launcher.connect();
@@ -589,6 +592,9 @@ impl Launcher {
                 this.reload_scripts_if_changed();
                 this.run_due_scripts();
                 this.refresh_weather_if_due();
+                if let Some(reminders) = this.reminders.get() {
+                    reminders.check();
+                }
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -738,6 +744,10 @@ impl Launcher {
 
     pub fn set_background(&self, background: Rc<Background>) {
         *self.background.borrow_mut() = Some(background);
+    }
+
+    pub fn set_reminders(&self, reminders: Rc<Reminders>) {
+        let _ = self.reminders.set(reminders);
     }
 
     fn clip_state(&self) -> ClipState {

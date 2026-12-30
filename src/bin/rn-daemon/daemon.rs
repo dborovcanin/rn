@@ -3,7 +3,7 @@
 
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 use crate::mem;
-use crate::{background::Background, prefault, ui};
+use crate::{background::Background, prefault, reminders::Reminders, ui};
 use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
@@ -89,6 +89,8 @@ pub fn run() -> ExitCode {
         }
     });
     launcher.set_background(background.clone());
+    let reminders = Reminders::start();
+    launcher.set_reminders(reminders.clone());
     let exiting = launcher.clone();
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
@@ -125,6 +127,7 @@ pub fn run() -> ExitCode {
     main_loop.run();
     background.stop();
     exiting.finish_writes();
+    reminders.close();
     let _ = std::fs::remove_file(&path);
     drop(lock);
     // Only now: a command run after `rn quit` returns must neither reach
