@@ -224,18 +224,35 @@ fn starts_word(text: &str, word: &[char]) -> bool {
             c == wanted || normalize(c) == wanted
         }
     };
-    let Some((first, rest)) = word.split_first() else {
+    let Some(first) = word.first() else {
         return true;
     };
-    let mut before = ' ';
-    text.char_indices().any(|(at, c)| {
-        let last = std::mem::replace(&mut before, c);
-        same(c, *first) && (!last.is_alphanumeric() || last.is_lowercase() && c.is_uppercase()) && {
-            let mut after = text[at..].chars().skip(1);
-            rest.iter()
-                .all(|w| after.next().is_some_and(|c| same(c, *w)))
-        }
-    })
+    let starts = |at: usize| {
+        // Whether a word starts there is told faster than which letter it is.
+        let last = text[..at].chars().next_back();
+        let mut chars = text[at..].chars();
+        last.is_none_or(|last| {
+            let upper = || text[at..].starts_with(char::is_uppercase);
+            !last.is_alphanumeric() || last.is_lowercase() && upper()
+        }) && word
+            .iter()
+            .all(|w| chars.next().is_some_and(|c| same(c, *w)))
+    };
+    // Only bytes that a letter like the first can start with are looked at;
+    // no text has the byte 255.
+    let first = if first.is_ascii() {
+        *first as u8
+    } else {
+        u8::MAX
+    };
+    if text.is_ascii() {
+        let upper = first.to_ascii_uppercase();
+        return memchr::memchr2_iter(first, upper, text.as_bytes()).any(starts);
+    }
+    let bytes = text.bytes().enumerate();
+    bytes
+        .filter(|(_, b)| b.to_ascii_lowercase() == first || *b >= 0xC0)
+        .any(|(at, _)| starts(at))
 }
 
 /// A word of the query this long may match inside a word of the text.
@@ -463,6 +480,9 @@ mod tests {
             ("zurka sutra", false),
             // Only the first letters of words.
             ("zpa", false),
+            // One byte, as Unicode counts, but two in the text.
+            ("«", false),
+            ("ž«", false),
         ] {
             let found = if found { vec![0] } else { Vec::new() };
             assert_eq!(ranker.find(&[It("x", text)], query), found, "{query}");
