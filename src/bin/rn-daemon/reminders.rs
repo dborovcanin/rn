@@ -21,6 +21,11 @@ const LATE: i64 = 90;
 /// What could not be shown is tried again after 2, 4, 8, 16 and 32 seconds,
 /// then every minute with the launcher's tick.
 const RETRIES: u32 = 5;
+/// So many notifications are put up at a time: each takes a program, whose
+/// start holds the window.
+const AT_ONCE: usize = 2;
+/// For how long those that are up are gathered, to note them together.
+const GATHER: Duration = Duration::from_millis(50);
 /// Reminders listed in the one notification for several missed, and lines of
 /// the details of one.
 const LISTED: usize = 6;
@@ -32,8 +37,12 @@ pub struct Reminders {
     /// Else why there is none.
     planner: RefCell<Result<Planner, String>>,
     timer: Option<Timer>,
-    /// The items in a notification that is not up yet.
+    /// The items in a notification that is not up yet, or not noted.
     pending: RefCell<HashSet<i64>>,
+    /// Notifications that are not up yet.
+    sending: Cell<usize>,
+    /// What is up, to be noted.
+    shown: RefCell<Vec<Due>>,
     /// An error to tell the user of.
     untold: RefCell<Option<String>>,
     retries: Cell<u32>,
@@ -72,6 +81,8 @@ impl Reminders {
             planner: RefCell::new(Err("the planner is still being read".into())),
             timer,
             pending: RefCell::default(),
+            sending: Cell::new(0),
+            shown: RefCell::default(),
             untold: RefCell::default(),
             retries: Cell::new(0),
             open: Box::new(open),
@@ -121,6 +132,7 @@ impl Reminders {
 
     /// Waits for the changes so far to be stored; later ones are refused.
     pub fn close(&self) {
+        self.note_shown();
         let _ = self.planner.replace(Err("rn is closing".into()));
     }
 
@@ -174,7 +186,9 @@ impl Reminders {
                 let about = late.iter().map(|(due, _)| *due).collect();
                 notices.push((several(&late), about));
             }
-            for (due, item) in on_time.iter().filter_map(found) {
+            // The others follow once these are noted.
+            let room = AT_ONCE.saturating_sub(self.sending.get() + notices.len());
+            for (due, item) in on_time.iter().filter_map(found).take(room) {
                 let time = item.time.map(|time| time.format("%H:%M").to_string());
                 notices.push((one(item, &time.unwrap_or_default()), vec![due]));
             }
@@ -192,30 +206,56 @@ impl Reminders {
     fn show(&self, notice: Notice, about: Vec<Due>, error: Option<String>) {
         let ids: Vec<i64> = about.iter().map(|due| due.id).collect();
         self.pending.borrow_mut().extend(&ids);
+        self.sending.set(self.sending.get() + 1);
         let me = self.me.clone();
         glib::spawn_future_local(async move {
             let answer = notice.send().await;
             let shown = answer.is_some() || notice.send_plain().await;
             let Some(this) = me.upgrade() else { return };
-            this.pending.borrow_mut().retain(|id| !ids.contains(id));
+            this.sending.set(this.sending.get() - 1);
             if !shown {
+                this.pending.borrow_mut().retain(|id| !ids.contains(id));
                 if this.untold.borrow().is_none() {
                     this.untold.replace(error);
                 }
                 return this.retry();
             }
             this.retries.set(0);
-            let shown = |planner: &mut Planner| about.iter().for_each(|due| planner.shown(*due));
-            let _ = this.change(shown);
+            this.gather(&about);
             // It can be up for days.
             drop(this);
             let Some(answer) = answer else { return };
             let answer = answer.read_line_utf8_future(glib::Priority::DEFAULT).await;
             if let (Ok(Some(answer)), Some(this), Some(due)) = (answer, me.upgrade(), about.first())
             {
+                this.note_shown();
                 this.answered(&answer, due, about.len() > 1);
             }
         });
+    }
+
+    /// `about` is up: to be noted soon, with what comes up meanwhile.
+    fn gather(&self, about: &[Due]) {
+        if self.shown.borrow().is_empty() {
+            let me = self.me.clone();
+            glib::timeout_add_local_once(GATHER, move || {
+                if let Some(this) = me.upgrade() {
+                    this.note_shown();
+                }
+            });
+        }
+        self.shown.borrow_mut().extend(about);
+    }
+
+    /// Notes what is up, which is not due again then.
+    fn note_shown(&self) {
+        let shown = self.shown.take();
+        if shown.is_empty() {
+            return;
+        }
+        let ids: HashSet<i64> = shown.iter().map(|due| due.id).collect();
+        self.pending.borrow_mut().retain(|id| !ids.contains(id));
+        let _ = self.change(|planner| shown.iter().for_each(|due| planner.shown(*due)));
     }
 
     fn retry(&self) {

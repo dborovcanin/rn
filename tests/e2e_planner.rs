@@ -145,6 +145,34 @@ fn a_reminder_is_shown_once_and_at_its_time() {
     notified(&session, 1);
 }
 
+#[test]
+fn many_reminders_at_once_are_each_shown_once() {
+    let Some(mut session) = Session::try_start() else {
+        return;
+    };
+    fake_notify_send(&mut session);
+    // Up until the end.
+    std::fs::write(session.path("home/wait"), "").unwrap();
+    let mut prepared = planner(&session);
+    let mut titles: Vec<String> = (0..30).map(|i| format!("|call {i}|")).collect();
+    add(&mut prepared, "call 0", 2);
+    for i in 1..titles.len() {
+        let draft = prepared.get(1).unwrap().draft();
+        let title = format!("call {i}");
+        prepared.add(Draft { title, ..draft }, 0);
+    }
+    drop(prepared);
+    start_daemon(&session);
+    for line in notified(&session, titles.len()) {
+        titles.retain(|title| !line.contains(title));
+    }
+    assert!(titles.is_empty(), "{titles:?}");
+    quit(&session);
+    std::fs::write(session.path("home/answer"), "").unwrap();
+    let due = planner(&session).due(rn::clipboard::now());
+    assert_eq!(due, []);
+}
+
 /// No program can be given an argument as long as these.
 #[test]
 fn a_reminder_with_a_long_title_and_details_is_shown() {
