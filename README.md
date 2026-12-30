@@ -124,9 +124,10 @@ Usable day to day:
   use 10 digits for seconds or 13 for milliseconds. For other lengths use
   `to date` or `ms to date`.
 - **Planner**: reminders and notes on the calendar's days, kept by rn. Beside
-  the month, `cal:` lists what is on the selected day, and days with items
-  have a dot. In a narrow window the list takes the month's place once you open
-  the day. Type what to add, with the day and the time first or last:
+  the month, `cal:` lists what is on the selected day, then what is overdue and
+  to come on others, as much as fits. Days with items have a dot. In a narrow
+  window the day's list takes the month's place once you open the day. Type
+  what to add, with the day and the time first or last:
 
   | After `cal:` | Adds |
   | --- | --- |

@@ -317,6 +317,16 @@ fn shown(session: &Session) -> Vec<String> {
     rows
 }
 
+/// `rows` without those of other days, whose day is named: overdue or to come.
+fn of_day(mut rows: Vec<String>) -> Vec<String> {
+    rows.retain(|row| {
+        let when = row.rsplit('|').next().unwrap().trim_start_matches('*');
+        let time = when.len() == 5 && when.as_bytes()[2] == b':';
+        !row.contains('|') || time || ["", "Add", "Save", "Copy"].contains(&when)
+    });
+    rows
+}
+
 #[test]
 fn a_day_lists_its_items_beside_the_month() {
     let Some(session) = Session::try_start() else {
@@ -339,13 +349,13 @@ fn a_day_lists_its_items_beside_the_month() {
     ];
     // Under the row for the date typed.
     wait_rows(&session, |rows| rows.len() == 5);
-    let rows = shown(&session);
+    let rows = of_day(shown(&session));
     assert!(rows[1].starts_with("Mon 4 Jan 2027|"), "{rows:?}");
     assert_eq!(rows[2..], day[1..]);
 
     let press = |key: &str| {
         session.rn(&["press", key]);
-        shown(&session)
+        of_day(shown(&session))
     };
     // Into the list, and through it.
     assert_eq!(press("Return")[1], "standup|every weekday|*09:30");
@@ -368,18 +378,54 @@ fn a_day_lists_its_items_beside_the_month() {
     assert_eq!(press("Right")[1], "standup|every weekday|*09:30");
     // An emptied field shows the day selected, not today.
     session.rn(&["type", "2024-02-29"]);
-    assert_eq!(shown(&session)[0], "2024-02-29");
+    assert_eq!(of_day(shown(&session))[0], "2024-02-29");
     session.rn(&["type", ""]);
-    assert_eq!(shown(&session), day);
+    assert_eq!(of_day(shown(&session)), day);
     session.rn(&["type", "3pm GMT to CET"]);
     wait_rows(&session, |rows| rows[0].ends_with("*Copy"));
     session.rn(&["type", ""]);
-    assert_eq!(shown(&session), day);
+    assert_eq!(of_day(shown(&session)), day);
 
     session.rn(&["press", "Return"]);
     session.rn(&["press", "ctrl+c"]);
     let copied = session.command("wl-paste").arg("-n").output().unwrap();
     assert_eq!(copied.stdout, b"2027-01-04");
+}
+
+#[test]
+fn what_is_overdue_and_to_come_is_below_the_day() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    let day = 24 * 3600;
+    add(&mut prepared, "call Ana", -2 * day);
+    let (_, at) = add(&mut prepared, "send invoice", 2 * day);
+    add_text(&mut prepared, "every day 23:59 stretch");
+    drop(prepared);
+    let titles = || -> Vec<String> {
+        let rows = session.rows();
+        rows[1..].iter().map(|r| r[0].clone()).collect()
+    };
+    let headings = |expected: &str| {
+        let (mem, _) = session.rn(&["mem"]);
+        assert!(mem.trim_end().ends_with(expected), "{mem}");
+    };
+    session.rn(&["open", "calendar"]);
+    assert_eq!(titles(), ["stretch", "call Ana", "send invoice"]);
+    headings("headings Overdue | To come");
+    // On its own day it is only there, and a repeat is not told of twice.
+    session.rn(&["open", "calendar", &at.date().to_string()]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(titles(), ["send invoice", "stretch", "call Ana"]);
+    headings("headings Overdue");
+    // Another day selects one of its own, not what took the row's place.
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "Right"]);
+    assert_eq!(session.rows()[1][2], "*23:59");
+    assert_eq!(titles()[0], "stretch");
 }
 
 #[test]
@@ -432,7 +478,7 @@ fn typing_adds_to_the_selected_day() {
     open_monday(&session);
     let row = |text: &str| {
         session.rn(&["type", text]);
-        let rows = shown(&session);
+        let rows = of_day(shown(&session));
         // The month stays, with one row for what is typed.
         assert_eq!(rows.len(), 2, "{text}: {rows:?}");
         assert_eq!(rows[0], "2030-01-07", "{text}");
@@ -450,26 +496,26 @@ fn typing_adds_to_the_selected_day() {
     assert_eq!(row(text), format!("call Ana|{when}|*Add"));
     session.rn(&["press", "Return"]);
     assert_eq!(status(&session), format!("Added: {when}"));
-    assert_eq!(shown(&session), ["2030-01-07", "call Ana||09:30"]);
+    assert_eq!(of_day(shown(&session)), ["2030-01-07", "call Ana||09:30"]);
 
     // Emptied, the field adds to the same day.
     session.rn(&["type", "buy milk"]);
     let note = "buy milk|Mon 7 Jan 2030|*Add";
-    assert_eq!(shown(&session)[1..], [note, "call Ana||09:30"]);
+    assert_eq!(of_day(shown(&session))[1..], [note, "call Ana||09:30"]);
     session.rn(&["press", "Return"]);
     // And a day in the text is where it goes.
     session.rn(&["type", "every monday from 2030-01-08 10:00 standup"]);
     let standup = "standup|Mon 14 Jan 2030 10:00, every monday|*Add";
-    assert_eq!(shown(&session), ["2030-01-14", standup]);
+    assert_eq!(of_day(shown(&session)), ["2030-01-14", standup]);
     session.rn(&["press", "Return"]);
     let monday = ["2030-01-14", "standup|every monday|10:00"];
-    assert_eq!(shown(&session), monday);
+    assert_eq!(of_day(shown(&session)), monday);
 
     // What the calendar answers is no item.
     session.rn(&["type", "9am GMT to UTC"]);
     wait_rows(&session, |rows| rows[0].ends_with("*Copy"));
     session.rn(&["type", ""]);
-    assert_eq!(shown(&session), monday);
+    assert_eq!(of_day(shown(&session)), monday);
 
     quit(&session);
     let items = planner(&session);
@@ -520,7 +566,7 @@ fn an_item_is_edited_in_the_field() {
     drop(prepared);
     let press = |key: &str| {
         session.rn(&["press", key]);
-        shown(&session)
+        of_day(shown(&session))
     };
     session.rn(&["open", "calendar", "2030-01-07"]);
     press("Return");
@@ -531,7 +577,7 @@ fn an_item_is_edited_in_the_field() {
     assert_eq!(press("Return"), ["2030-01-07", edited, standup]);
     session.rn(&["type", "2030-01-08 15:00 call Ana"]);
     let edited = "call Ana|Tue 8 Jan 2030 15:00|*Save";
-    assert_eq!(shown(&session), ["2030-01-08", edited, standup]);
+    assert_eq!(of_day(shown(&session)), ["2030-01-08", edited, standup]);
     // Cancelled, then saved.
     let before = "call to CET|About the invoice|*14:00";
     assert_eq!(press("Escape"), ["2030-01-07", standup, before]);
@@ -551,7 +597,7 @@ fn an_item_is_edited_in_the_field() {
     press("Return");
     session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["type", "9:30 new"]);
-    assert!(shown(&session)[1].ends_with("|*Add"));
+    assert!(of_day(shown(&session))[1].ends_with("|*Add"));
 
     quit(&session);
     let items = planner(&session);
@@ -626,7 +672,13 @@ fn items_are_ticked_off_and_deleted_in_the_list() {
     let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
     let press = |key: &str| {
         session.rn(&["press", key]);
-        rows()
+        // The actions are no items.
+        let rows = rows();
+        if key == "alt+Return" {
+            rows
+        } else {
+            of_day(rows)
+        }
     };
     session.rn(&["open", "calendar", "2030-01-07"]);
     press("Return");

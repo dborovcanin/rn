@@ -7,6 +7,10 @@ use rn::calendar::{self, GRID_DAYS};
 use std::cell::Cell;
 use std::rc::Rc;
 
+/// The most the month takes beside the day's list, at the default text size:
+/// what its days need at their largest.
+const MOST_BESIDE: f32 = 420.0;
+
 #[derive(Clone, Copy)]
 pub enum Move {
     Today,
@@ -23,6 +27,8 @@ pub struct Calendar {
     selected_date: gtk::Label,
     selection: gtk::Box,
     pub clock: gtk::Label,
+    /// Whether the date has room beside it for no more than a time asked for.
+    pub tight: Cell<bool>,
     days: [gtk::Button; GRID_DAYS],
     /// What the grid has: the date selected, today, and the days with items.
     shown: Cell<Option<(NaiveDate, NaiveDate, [bool; GRID_DAYS])>>,
@@ -140,6 +146,7 @@ impl Calendar {
             selected_date,
             selection,
             clock,
+            tight: Cell::new(false),
             days,
             shown: Cell::new(None),
         }
@@ -161,7 +168,13 @@ impl Calendar {
     /// Sizes the grid for a window this large, with text `scale` times its
     /// default size, and with the day's list `beside` it or not.
     pub fn fit_window(&self, (width, height): (i32, i32), scale: f32, beside: bool) {
-        let width = if beside { width * 11 / 20 } else { width };
+        // The day's list has the rest, which grows with the window.
+        let most = (MOST_BESIDE * scale) as i32;
+        let width = if beside {
+            (width * 9 / 20).min(most)
+        } else {
+            width
+        };
         self.root.set_width_request(if beside { width } else { -1 });
         self.root.set_hexpand(!beside);
         if beside {
@@ -171,15 +184,23 @@ impl Calendar {
         }
         self.selection.set_width_request((width - 48).clamp(0, 430));
         let [width, height] = [width, height].map(|side| (side as f32 / scale) as i32);
-        if width < 380 || height < 460 {
+        if width < if beside { 280 } else { 380 } || height < 460 {
             self.root.add_css_class("calendar-compact");
         } else {
             self.root.remove_css_class("calendar-compact");
         }
-        if width >= if beside { 430 } else { 610 } && height >= 565 {
+        let (tall, large) = (height >= 565, if beside { 400 } else { 610 });
+        if beside && tall && width < large {
+            self.root.add_css_class("calendar-medium");
+        } else {
+            self.root.remove_css_class("calendar-medium");
+        }
+        if tall && width >= large {
             self.root.add_css_class("calendar-large");
+            self.tight.set(false);
         } else {
             self.root.remove_css_class("calendar-large");
+            self.tight.set(beside);
         }
     }
 

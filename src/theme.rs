@@ -260,6 +260,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-compact .calendar-panel .calendar-today-button {{ min-height: 1.35em; }}
 .calendar-compact .calendar-header button:not(.calendar-heading) {{ min-width: 1.5em; }}
 .calendar-compact .calendar-panel .calendar-day {{ min-width: 1.6em; min-height: 1.6em; }}
+.calendar-beside:not(.calendar-large) .calendar-heading label {{ font-size: 1em; }}
+.calendar-medium .calendar-panel .calendar-day {{ min-height: 2.6em; min-width: 2.4em; }}
 .calendar-large .calendar-selection {{ margin-top: 4px; }}
 .calendar-large .calendar-selected-date {{ font-size: {entry}; }}
 .calendar-large .calendar-panel .calendar-day {{ min-width: 3em; min-height: 3em; }}

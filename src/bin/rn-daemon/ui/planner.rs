@@ -4,10 +4,14 @@
 use super::*;
 use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
-use rn::planner::{Draft, Item, agenda, when};
+use rn::planner::{Draft, Item, Listed, agenda, when};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
+/// The least height of a row, and of all around the list, at the default text
+/// size.
+const ROW_HEIGHT: f32 = 35.0;
+const AROUND_ROWS: f32 = 110.0;
 
 /// What the calendar's field says.
 enum Typed {
@@ -196,10 +200,7 @@ impl Launcher {
                 let ranker = &mut self.ranker.borrow_mut();
                 let listed = agenda(planner.items(), &text, now, ranker);
                 let overdue = listed.iter().filter(|l| l.overdue).count();
-                let rows = listed.iter().map(|l| Row {
-                    accessory: l.when(),
-                    ..item_row(l.item, l.day, l.about(now))
-                });
+                let rows = listed.iter().map(|l| agenda_row(l, now));
                 (rows.collect::<Vec<_>>(), overdue)
             })
         });
@@ -452,6 +453,12 @@ impl Launcher {
         focused.then_some(glib::Propagation::Stop)
     }
 
+    /// How many rows are seen without scrolling: more of them take time.
+    fn rows_in_sight(&self) -> usize {
+        let height = self.window_size.get().1 as f32 / self.text_scale.get();
+        ((height - AROUND_ROWS) / ROW_HEIGHT) as usize
+    }
+
     fn list_beside_month(&self) -> bool {
         let (width, _) = self.window_size.get();
         width as f32 / self.text_scale.get() >= BESIDE_FROM
@@ -484,13 +491,27 @@ impl Launcher {
         let calendar = self.calendar();
         let first = calendar::grid(day)[0];
         let (typed, editing) = (self.typed(), self.editing.get().map(|(id, _)| id));
+        let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
+        let mut overdue = 0;
+        let now = clipboard::now();
+        self.day_items.set(0);
         let planned = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
-                let items = planner.on(day).into_iter();
-                let items = items.filter(|item| Some(item.id) != editing);
-                let now = clipboard::now();
-                let row = |item: &Item| item_row(item, day, item.about(day, now));
-                let rows: Vec<Row> = items.map(row).collect();
+                let items = planner.on(day);
+                let on_day: Vec<i64> = items.iter().map(|item| item.id).collect();
+                let items = items.iter().filter(|item| Some(item.id) != editing);
+                let row = |item: &&Item| item_row(item, day, item.about(day, now));
+                let mut rows: Vec<Row> = items.map(row).collect();
+                self.day_items.set(rows.len());
+                if beside {
+                    let ranker = &mut self.ranker.borrow_mut();
+                    let mut others = agenda(planner.items(), "", now, ranker);
+                    // A repeat is not told of twice.
+                    others.retain(|l| l.day != day && !on_day.contains(&l.item.id));
+                    others.truncate(self.rows_in_sight().saturating_sub(rows.len()));
+                    overdue = others.iter().filter(|l| l.overdue).count();
+                    rows.extend(others.iter().map(|l| agenda_row(l, now)));
+                }
                 (rows, planner.marks(first))
             })
         });
@@ -505,19 +526,22 @@ impl Launcher {
             }
             None => (Vec::new(), [false; GRID_DAYS]),
         };
+        let same_day = calendar.date() == day;
         calendar.show(day, marks);
-        let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
         let details = self.details_open();
         calendar.root.set_visible(!details && (beside || !in_day));
         self.rows.scroller.set_visible(beside || in_day && !details);
         if let Some(typed) = &typed {
             rows.insert(0, self.typed_row(typed));
         }
-        let last = rows.len().checked_sub(1);
+        let own = self.day_items.get() + usize::from(typed.is_some());
+        self.rows.set_headings(Headings::Agenda(own, overdue));
+        // On another day not an item of a third one, which a key would change.
+        let last = if same_day { rows.len() } else { own }.checked_sub(1);
         let selected = self.rows.selected().zip(last).map(|(i, last)| i.min(last));
         self.rows.set(rows, in_day);
         if in_day {
-            self.rows.select(selected.or(last.and(Some(0))));
+            self.rows.select(selected.or((own > 0).then_some(0)));
         } else if typed.is_none() {
             self.rows.select(None);
         }
@@ -549,7 +573,7 @@ impl Launcher {
             _ => false,
         };
         let count = self.rows.len();
-        if count == 0 {
+        if self.day_items.get() == 0 {
             self.leave_day();
             let broken = self.reminders.get().and_then(|r| r.read(|_| ()).err());
             self.footer.set_status(&match broken {
@@ -605,7 +629,7 @@ impl Launcher {
                 return true;
             }
             // The list's own, as in every view.
-            if (up || down || enter) && self.rows.len() > 0 {
+            if (up || down || enter) && self.rows.selected().is_some() {
                 return false;
             }
             if up || down {
@@ -714,7 +738,7 @@ impl Launcher {
                 return hints;
             }
             Some(Typed::Day(_)) => hints.push(hint("Open day", &["↵"])),
-            None if self.rows.len() > 0 => hints.push(hint("Open day", &["↵"])),
+            None if self.day_items.get() > 0 => hints.push(hint("Open day", &["↵"])),
             _ => {}
         }
         hints.push(hint("Copy date", &["Ctrl", "C"]));
@@ -751,6 +775,14 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
         (true, _) => "object-select-symbolic",
         (false, true) => "alarm-symbolic",
         (false, false) => "text-x-generic-symbolic",
+    }
+}
+
+/// An item listed with its day.
+fn agenda_row(listed: &Listed, now: i64) -> Row {
+    Row {
+        accessory: listed.when(),
+        ..item_row(listed.item, listed.day, listed.about(now))
     }
 }
 

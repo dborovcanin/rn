@@ -188,6 +188,8 @@ pub struct Launcher {
     calendar: OnceCell<Calendar>,
     /// The day last selected in it, shown again once the field is empty.
     calendar_day: Cell<chrono::NaiveDate>,
+    /// How many of the rows are items of the day shown.
+    day_items: Cell<usize>,
     /// The keys are for the list of that day's items, not for the month.
     in_day: Cell<bool>,
     /// The planner's item being edited in the field, and the day it was
@@ -512,6 +514,7 @@ impl Launcher {
             preview,
             calendar: OnceCell::new(),
             calendar_day: Cell::new(calendar::today()),
+            day_items: Cell::new(0),
             in_day: Cell::new(false),
             editing: Cell::new(None),
             asked_item: Cell::new(None),
@@ -3189,7 +3192,9 @@ impl Launcher {
         let target = calendar::relative_time(&self.entry.text(), now);
         let shown = target.or_else(|| self.typed_time());
         let time = self.footer.local_time(shown.unwrap_or(now));
-        calendar.clock.set_visible(!time.is_empty());
+        // The footer has the time of day.
+        let wanted = shown.is_some() || !calendar.tight.get();
+        calendar.clock.set_visible(wanted && !time.is_empty());
         calendar.clock.set_text(&time);
         if shown.is_some() {
             calendar.clock.add_css_class("calculated");
