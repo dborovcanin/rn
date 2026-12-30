@@ -16,7 +16,7 @@ jobs:
           apt-get update -qq
           apt-get install -y -qq --no-install-recommends build-essential pkg-config \
             curl ca-certificates git libgtk-4-dev libgtk4-layer-shell-dev \
-            sway wl-clipboard fonts-dejavu-core
+            sway wl-clipboard fonts-dejavu-core fish zsh
       - uses: actions/checkout@v7
       - name: Install Rust
         run: |

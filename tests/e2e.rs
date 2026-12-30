@@ -3442,8 +3442,18 @@ fn bash_requires_activation_and_streams_output() {
     panic!("silent command did not run");
 }
 
-/// A session whose login shell is fish, with `commands` in its history.
+fn installed(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
+}
+
+/// A session whose login shell is fish, with `commands` in its history; none
+/// without fish, which runs those picked.
 fn session_with_history(commands: &[&str]) -> Option<Session> {
+    if !installed("fish") {
+        eprintln!("skipped: fish is not installed");
+        return None;
+    }
     let mut session = Session::try_start()?;
     session.set_env("SHELL", "/usr/bin/fish");
     let dir = session.path("data/fish");
@@ -3514,10 +3524,6 @@ fn commands_run_in_the_shell_set_with_its_config() {
     std::fs::write(session.path("home/.bashrc"), greet).unwrap();
     std::fs::write(session.path("home/.zshrc"), greet).unwrap();
     session.rn(&["toggle"]);
-    let installed = |shell: &str| {
-        std::env::var_os("PATH")
-            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(shell).is_file()))
-    };
     for (shell, name, line) in [
         (
             "fish",

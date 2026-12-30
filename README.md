@@ -336,6 +336,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
 | `l:` | Translate | the text typed in each of `[translate] languages`; `l: thanks to French` for another |
+| `e:` | Emoji | every emoji, by name, shortcode or group; the ones you pick first |
 | `cal:` | Calendar | a month grid, date arithmetic, timezones and Unix timestamps |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
@@ -397,11 +398,12 @@ to load, `config = false` leaves out what only an interactive shell reads.
 
 While you type, the newest matching command of your shell's history appears
 in grey after the cursor; Right or End takes it. Ctrl+R searches the history
-for the words typed, newest first, and pressed again goes to the next result. Return puts the
-selected command in the field without running it, and Escape goes back. The
-commands you run in rn are not added to the history, and `rn query` and
-`rn api` do not list it. Of a long history, the newest 20,000 commands in its
-last 4 MB are used. `[shell] history = false` turns both off.
+for the words typed, in any order, newest first, and pressed again goes to
+the next result. Return puts the selected command in the field without
+running it, and Escape goes back. The commands you run in rn are not added to
+the history, and `rn query` and `rn api` do not list it. Of a long history,
+the newest 20,000 commands in its last 4 MB are used. `[shell] history =
+false` turns both off.
 
 ### Actions on a result
 
@@ -601,6 +603,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[window]` | width, full height, compact mode, animations |
 | `[views.<name>]` | `compact` and `prefix` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
+| `[translate]` | the languages a text is translated into |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[quick]` | the quick action menus |
 | `[shell]` | the shell `!` commands run in, and whether with its config and history |
@@ -616,7 +619,8 @@ use most, then your other apps. Typing replaces them in place with Results and
 Files, each with its number, so the window and the first row do not move.
 
 `[window] compact` is for the root search. Other views open full, except
-`calc`; to open one as the search field alone, set it by name:
+`calc` and `translate`, which list nothing until you type. Set any of them
+by name:
 
 ```toml
 [views.apps]
@@ -684,7 +688,7 @@ make fuzz             # every fuzz target for FUZZ_TIME seconds (nightly, cargo-
 The end-to-end tests run the real daemon in a private headless sway, with
 its own home, clipboard and data directories: they never show a window on
 your screen or touch your clipboard. They are skipped when sway is not
-installed. CI runs rustfmt, clippy and every test on Debian trixie for each
+installed, and those of the shell history when fish is not. CI runs rustfmt, clippy and every test on Debian trixie for each
 push and pull request.
 
 `rn rows`, `rn footer`, and `rn mem` are available in debug builds.
@@ -700,6 +704,7 @@ set:
 | Show or hide, client included | 1.1 ms | 10 ms |
 | A key typed in root or apps | 1.2 ms | 10 ms |
 | A key typed in a 2000-entry clipboard history | 1.3 ms | 10 ms |
+| A key searching a 20,000-command shell history, worst | 0.4 ms | 3 ms |
 | File search, 1M paths | 10 ms | 30 ms |
 | A key typed into a calculation, worst | 0.3 ms | 1 ms |
 | A runaway calculation (`2^100000000`) given up | 100 ms | 150 ms |
