@@ -54,9 +54,10 @@ pub enum Icon {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    Bash,
+    /// Runs the `!` command typed.
+    Command,
     /// The `!` command typed, in a terminal.
-    BashTerminal,
+    CommandTerminal,
     Terminal(String),
     RunOnFile {
         script: std::path::PathBuf,

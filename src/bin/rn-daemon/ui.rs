@@ -37,6 +37,7 @@ use rn::process::{self, Event, Input, Limit, Outcome, Phase, Running};
 use rn::quick;
 use rn::rank::{self, Ranker, Weights};
 use rn::scripts::{ArgMemory, Mode, Script, ScriptRow, Scripts};
+use rn::shell::Shell;
 use rn::theme::Color;
 use rn::translate::{self, Language, Translated};
 use rn::views::{self, Kind, Prefixes, ROOT_APP_CANDIDATES, ROOT_FILES_FROM, VIEWS};
@@ -66,8 +67,6 @@ const SCRIPT_ROWS: usize = 2000;
 /// How long Return and Ctrl+C are ignored on a row that took the selection
 /// from a countdown that ended: they were meant for the one before.
 const MOVED_GRACE: Duration = Duration::from_millis(500);
-/// The `bash` a `!` command runs in, standing for its script.
-const BASH: &str = "bash";
 /// How often `@every` scripts are checked for being due.
 const EVERY_TICK: Duration = Duration::from_secs(60);
 /// A live script runs this long after the last key.
@@ -190,6 +189,9 @@ pub struct Launcher {
     view: Cell<usize>,
     /// Which of `VIEWS` are the field alone until something is typed.
     compact: Cell<[bool; VIEWS.len()]>,
+    /// `[shell]`: what runs `!` commands.
+    shell: Cell<Shell>,
+    shell_config: RefCell<rn::config::Shell>,
     /// The prefixes that open `VIEWS`.
     prefixes: RefCell<Prefixes>,
     window_size: Cell<(i32, i32)>,
@@ -409,6 +411,7 @@ impl Launcher {
         preview.set_sizes_kept(config.files.folder_sizes);
         let compact = config.compact();
         let prefixes = view_prefixes(&config);
+        let shell = configured_shell(&config.shell);
         window.set_default_size(
             config.window.width,
             if compact[0] { 1 } else { config.window.height },
@@ -491,6 +494,8 @@ impl Launcher {
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
             script: RefCell::default(),
+            shell: Cell::new(shell),
+            shell_config: RefCell::new(config.shell),
             prefixes: RefCell::new(prefixes),
             engines: RefCell::default(),
             engine_prefixes: RefCell::default(),
@@ -788,6 +793,8 @@ impl Launcher {
             // Read again below: a script may now have the prefix a view had.
             self.scripts_stamp.set(0);
         }
+        self.shell.set(configured_shell(&config.shell));
+        *self.shell_config.borrow_mut() = config.shell;
         self.set_engines(config.web);
         self.set_quick_menus(&config.quick);
         *self.terminal.borrow_mut() = config.files.terminal;
@@ -2479,11 +2486,11 @@ impl Launcher {
         self.hide();
     }
 
-    fn run_bash(self: &Rc<Self>, silent: bool, terminal: bool) {
+    fn run_command_line(self: &Rc<Self>, silent: bool, terminal: bool) {
         let text = self.entry.text();
         let line = match text.strip_prefix('!') {
             // In the output of one, what is typed is the next command.
-            None if self.bash_output_shown() => text.trim(),
+            None if self.command_output_shown() => text.trim(),
             Some(line) => line.trim_start(),
             None => return,
         };
@@ -2491,11 +2498,12 @@ impl Launcher {
             return;
         }
         // Running the next one would stop it, unasked.
-        if self.bash_output_shown() && self.running.borrow().is_some() {
+        if self.command_output_shown() && self.running.borrow().is_some() {
             self.footer.set_status("Still running · Esc stops it");
             return;
         }
-        let args = vec!["-c".into(), "--".into(), line.into()];
+        let shell = self.shell.get();
+        let args = shell.args(line, self.shell_config.borrow().config);
         if terminal {
             let mut argv: Vec<_> = self
                 .terminal
@@ -2507,7 +2515,7 @@ impl Launcher {
                 self.footer.set_status("Configure a terminal first");
                 return;
             }
-            argv.extend(["-e".into(), "bash".into()]);
+            argv.extend(["-e".into(), shell.program().into()]);
             argv.extend(args);
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
             match apps::spawn_detached_in(&argv, unset_for_children(), home.as_deref()) {
@@ -2516,7 +2524,7 @@ impl Launcher {
             }
             return;
         }
-        let script = Script::parse("Bash", std::path::Path::new(BASH), "# @mode output");
+        let script = Script::parse(shell.name(), shell.program().as_ref(), "# @mode output");
         let input = script_input(&script, args, &[], "");
         if silent {
             drop(process::run_silent(script, Phase::Run, input));
@@ -2530,13 +2538,13 @@ impl Launcher {
     }
 
     /// Whether the window shows the output of a `!` command.
-    fn bash_output_shown(&self) -> bool {
+    fn command_output_shown(&self) -> bool {
         self.output.root.get_visible()
             && self
                 .script
                 .borrow()
                 .as_ref()
-                .is_some_and(|s| s.path.as_os_str() == BASH)
+                .is_some_and(|s| Shell::runs(&s.path))
     }
 
     /// Runs `script` with its output shown; `drain` as in `Limit`.
@@ -3085,17 +3093,17 @@ impl Launcher {
                 self.rows.set(
                     vec![Row {
                         title: if line.is_empty() {
-                            "Enter a Bash command".into()
+                            format!("Enter a {} command", self.shell.get().name())
                         } else {
                             line.into()
                         },
-                        subtitle: "Bash · Home directory".into(),
+                        subtitle: format!("{} · Home directory", self.shell.get().name()),
                         icon: Icon::Name("utilities-terminal".into()),
                         accessory: "Run".into(),
                         action: if line.is_empty() {
                             Action::Nothing
                         } else {
-                            Action::Bash
+                            Action::Command
                         },
                         card: None,
                     }],
@@ -3946,8 +3954,8 @@ impl Launcher {
     /// What Return and Alt+Return act on: the selected row, or the next
     /// `!` command typed over the last one's output.
     fn current_action(&self) -> Option<Action> {
-        if self.bash_output_shown() && !self.entry.text().trim().is_empty() {
-            return Some(Action::Bash);
+        if self.command_output_shown() && !self.entry.text().trim().is_empty() {
+            return Some(Action::Command);
         }
         let listed = self.rows.scroller.get_visible();
         let selected = self.rows.selected().filter(|_| listed)?;
@@ -3965,7 +3973,7 @@ impl Launcher {
             return;
         }
         let title = match &action {
-            Some(Action::Bash) => {
+            Some(Action::Command) => {
                 let text = self.entry.text();
                 Some(text.strip_prefix('!').unwrap_or(&text).trim().to_string())
             }
@@ -4049,11 +4057,16 @@ impl Launcher {
                 add("Open in browser", "web-browser-symbolic", "↵", open.clone());
                 add("Copy URL", COPY, "", copy(url.clone()));
             }
-            Some(run @ Action::Bash) => {
+            Some(run @ Action::Command) => {
                 add("Run", "system-run-symbolic", "↵", run.clone());
                 let icon = "audio-volume-muted-symbolic";
                 add("Run silently", icon, "Ctrl+↵", second(run));
-                add("Run in terminal", TERMINAL, "Shift+↵", Action::BashTerminal);
+                add(
+                    "Run in terminal",
+                    TERMINAL,
+                    "Shift+↵",
+                    Action::CommandTerminal,
+                );
             }
             Some(entry @ Action::Clip(id)) => {
                 add("Copy", COPY, "↵", entry.clone());
@@ -4162,7 +4175,7 @@ impl Launcher {
         }
         if state.contains(gdk::ModifierType::ALT_MASK)
             && matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
-            && (self.rows.scroller.get_visible() || self.bash_output_shown())
+            && (self.rows.scroller.get_visible() || self.command_output_shown())
         {
             if self.awaits_first_row() {
                 self.first_pick.set(Some(Pick::Actions));
@@ -4228,9 +4241,9 @@ impl Launcher {
             self.rows.step(-1);
         } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
             && (self.kind() == Kind::Root && self.entry.text().starts_with('!')
-                || self.bash_output_shown() && !self.entry.text().trim().is_empty())
+                || self.command_output_shown() && !self.entry.text().trim().is_empty())
         {
-            self.run_bash(ctrl, shift);
+            self.run_command_line(ctrl, shift);
         } else if self.kind() == Kind::Script
             && self.output.root.get_visible()
             && (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
@@ -4490,8 +4503,8 @@ impl Launcher {
                 self.entry.set_position(-1);
             }
             Action::MoreFiles => self.more_files(),
-            Action::Bash => self.run_bash(second, false),
-            Action::BashTerminal => self.run_bash(false, true),
+            Action::Command => self.run_command_line(second, false),
+            Action::CommandTerminal => self.run_command_line(false, true),
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
             Action::Unavailable | Action::Nothing => {}
@@ -4920,7 +4933,7 @@ fn first_hint(action: &Action) -> Option<Hint> {
         Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
         Action::Launch(_) | Action::OpenPath { .. } => "Open",
         Action::Copy { .. } | Action::Emoji(_) | Action::Translation(_) | Action::Clip(_) => "Copy",
-        Action::Bash | Action::Quick(_) => "Run",
+        Action::Command | Action::Quick(_) => "Run",
         Action::Script(_) => "Run script",
         Action::Select(_) => "Select",
         Action::Countdown(_) => return Some(hint("Cancel timer", &["Ctrl", "C"])),
@@ -4981,6 +4994,15 @@ fn script_row(script: &Script, root: bool) -> Row {
         action: Action::Script(script.name.clone()),
         card: None,
     }
+}
+
+/// The shell for `!`; what is wrong with the setting is logged.
+fn configured_shell(config: &rn::config::Shell) -> Shell {
+    let (shell, warning) = Shell::configured(&config.program);
+    if let Some(warning) = warning {
+        eprintln!("rn: {warning}");
+    }
+    shell
 }
 
 /// The views' prefixes as configured; what is wrong with them is logged.

@@ -269,7 +269,7 @@ fn shift_return_opens_a_terminal_in_the_folder() {
     assert_eq!(
         wait_file(&session, "started"),
         format!(
-            "{} --hold -e bash -c -- printf '%s' 'two words'\n",
+            "{} --hold -e bash -i -c -- printf '%s' 'two words'\n",
             home.display()
         )
     );
@@ -3431,6 +3431,61 @@ fn bash_requires_activation_and_streams_output() {
         std::thread::sleep(Duration::from_millis(20));
     }
     panic!("silent command did not run");
+}
+
+#[test]
+fn commands_run_in_the_shell_set_with_its_config() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = session.path("config/rn/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    // Each shell's own config, syntax and way to tell itself.
+    let greet = "alias greet='echo hello'\n";
+    std::fs::create_dir_all(session.path("config/fish")).unwrap();
+    let fish = format!("if status is-interactive\n{greet}end\n");
+    std::fs::write(session.path("config/fish/config.fish"), fish).unwrap();
+    std::fs::write(session.path("home/.bashrc"), greet).unwrap();
+    std::fs::write(session.path("home/.zshrc"), greet).unwrap();
+    session.rn(&["toggle"]);
+    let installed = |shell: &str| {
+        std::env::var_os("PATH")
+            .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(shell).is_file()))
+    };
+    for (shell, name, line) in [
+        (
+            "fish",
+            "fish",
+            "greet; set v $FISH_VERSION; string length -q $v; and echo ok",
+        ),
+        ("bash", "Bash", "greet; echo ${BASH_VERSION:+ok}"),
+        ("zsh", "Zsh", "greet; echo ${ZSH_VERSION:+ok}"),
+    ] {
+        if !installed(shell) {
+            eprintln!("skipped: {shell} is not installed");
+            continue;
+        }
+        std::fs::write(&config, format!("[shell]\nprogram = \"{shell}\"\n")).unwrap();
+        session.rn(&["reload"]);
+        session.rn(&["open", "root", &format!("! {line}")]);
+        assert_eq!(session.rows()[0][1], format!("{name} · Home directory"));
+        session.rn(&["press", "Return"]);
+        session.wait_titles(shell, |t| t == ["hello", "ok"]);
+        // What is typed over the output runs in it too.
+        session.rn(&["type", "greet"]);
+        session.rn(&["press", "Return"]);
+        session.wait_titles("the next command", |t| t == ["hello"]);
+
+        let off = format!("[shell]\nprogram = \"{shell}\"\nconfig = false\n");
+        std::fs::write(&config, off).unwrap();
+        session.rn(&["reload"]);
+        session.rn(&["open", "root", "! greet"]);
+        session.rn(&["press", "Return"]);
+        session.wait_titles("no config", |t| {
+            t.iter()
+                .any(|l| l.contains("not found") || l.contains("Unknown command"))
+        });
+    }
 }
 
 #[test]

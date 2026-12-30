@@ -55,7 +55,7 @@ pub fn commands() -> impl Iterator<Item = (&'static str, &'static str)> {
 /// What root takes besides the views' prefixes.
 const TYPED: &[(&str, &str)] = &[
     ("web:", "search the web; gh:, aw:, rs: and your own engines"),
-    ("!", "run a Bash command and show its output"),
+    ("!", "run a command in your shell and show its output"),
     (":", "list every prefix, those of your scripts too"),
 ];
 

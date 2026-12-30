@@ -82,7 +82,7 @@ pub fn has_actions(action: &Action) -> bool {
         | Action::OpenPath { .. }
         | Action::OpenUrl(_)
         | Action::Clip(_)
-        | Action::Bash => true,
+        | Action::Command => true,
         Action::Copy { alt, .. } => !alt.is_empty(),
         _ => false,
     }

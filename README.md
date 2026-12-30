@@ -54,7 +54,7 @@ Usable day to day:
   anything.
   Color inputs such as `#ff5733`, `#f00`, `rgb(255, 87, 51)` and
   `hsl(11, 100%, 60%)` show a swatch and three copyable formats.
-- **Bash** from root with `! command`. Return runs the command and displays
+- **Shell commands** from root with `! command`, in your login shell. Return runs the command and displays
   its output. Ctrl+Return runs silently and Shift+Return opens a terminal.
 - **Weather** from Open-Meteo, no key needed, for the places you list by
   name or coordinates: the first, home, by the clock and as a Weather row
@@ -215,7 +215,7 @@ Used when present, each for one feature:
 | Tool | For |
 |---|---|
 | `curl` | weather, translation |
-| `bash` | `!` commands |
+| `bash`, `fish` or `zsh` | `!` commands, in the one you use |
 | `notify-send` | a script's failure |
 | `foot`, or `[files] terminal` | Open terminal on a file or folder |
 | `codex`, `claude` | the AI chat, signed in with your own account |
@@ -329,7 +329,7 @@ bindsym $mod+c exec rn toggle clipboard
 | `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |
 | `=` | Calculator | calculations and conversions alone |
-| `!` | Bash in root | run a command on activation |
+| `!` | your shell, in root | run a command on activation |
 | `s:` | Scripts | the scripts in `~/.config/rn/scripts` |
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
 | `l:` | Translate | the text typed in each of `[translate] languages`; `l: thanks to French` for another |
@@ -349,9 +349,9 @@ prefix = "v"
 ```
 
 A prefix you set wins over another view's default, and one you free can go
-to a script (`@prefix`) or a web engine (`[web]`). `=` works without a colon, and `!` is reserved for
-commands.
-`rn check` lists every prefix and any conflicts.
+to a script (`@prefix`) or a web engine (`[web]`). `=` works without a colon,
+and `!` is reserved for commands. `rn check` lists every prefix and any
+conflicts.
 
 ### Keys
 
@@ -371,11 +371,11 @@ commands.
 | Return | in the chat: send; with the input empty, stop the reply |
 | Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 
-### Bash commands
+### Shell commands
 
 Type `! printf 'hello' | tr a-z A-Z` in root. Nothing runs while you type
-or through the read-only API. Return or a click on the row starts a
-non-interactive `bash -c` in your home directory. The output view streams
+or through the read-only API. Return or a click on the row runs the command
+in your home directory, with your login shell. The output view streams
 stdout and shows the end of stderr on failure. Escape closes the view and
 stops a running command. Return copies output. Ctrl+C also copies finished
 output when no text is selected. Output past 2000 lines or 1 MB is not
@@ -383,8 +383,12 @@ shown, but the command goes on.
 
 Ctrl+Return hides rn and runs silently, reporting failures by notification.
 Both modes use the normal script timeout of 30 seconds. For interactive or
-long-running commands, Shift+Return passes `-e bash -c` and the command to
-the terminal configured under `[files]`. rn keeps no command history.
+long-running commands, Shift+Return passes `-e`, the shell and the command to
+the terminal configured under `[files]`.
+
+`[shell] program` picks another shell: `bash`, `fish` or `zsh`. Commands run
+with that shell's own config, so aliases and functions work. If yours is slow
+to load, `config = false` leaves out what only an interactive shell reads.
 
 ### Actions on a result
 
@@ -586,6 +590,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[weather]` | on or off, the places (the first is home), units |
 | `[web]` | the default engine and each engine's URL and prefix |
 | `[quick]` | the quick action menus |
+| `[shell]` | the shell `!` commands run in, and whether with its config |
 | `[ai]` | the default AI tool, and each one's model and effort |
 
 Set `[window]` `width` and `height` in logical pixels. The defaults are

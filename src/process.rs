@@ -402,7 +402,10 @@ fn run_to_end(
     let kept = captured.lock().unwrap();
     Outcome::Failed {
         code: status.code(),
-        stderr: last_lines(&String::from_utf8_lossy(&kept), STDERR_LINES),
+        stderr: last_lines(
+            &crate::shell::own_words(&script.path, &String::from_utf8_lossy(&kept)),
+            STDERR_LINES,
+        ),
     }
 }
 

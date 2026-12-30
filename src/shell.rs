@@ -129,6 +129,20 @@ impl Shell {
     }
 }
 
+/// The `stderr` of a run of `program`, without what an interactive Bash adds:
+/// that it has no terminal, and "exit" when told to.
+pub fn own_words(program: &Path, stderr: &str) -> String {
+    let mut lines: Vec<&str> = stderr.lines().collect();
+    if program == Path::new(Shell::Bash.program()) {
+        lines.pop_if(|last| *last == "exit");
+        lines.retain(|line| {
+            !line.starts_with("bash: cannot set terminal process group")
+                && *line != "bash: no job control in this shell"
+        });
+    }
+    lines.join("\n")
+}
+
 /// One a line; with `HISTTIMEFORMAT`, after a line `#<time>`.
 fn bash(text: &str) -> Vec<String> {
     let time = |line: &str| {
@@ -318,5 +332,17 @@ mod tests {
         assert_eq!(Shell::Zsh.args("ll", true), ["-i", "-c", "--", "ll"]);
         assert_eq!(Shell::Fish.args("ll", true), ["-i", "-c", "ll"]);
         assert!(Shell::runs(Path::new("fish")) && !Shell::runs(Path::new("/usr/bin/fish")));
+    }
+
+    #[test]
+    fn only_bashs_own_words_are_left_out_of_stderr() {
+        let stderr = "bash: cannot set terminal process group (-1): Inappropriate ioctl for device\n\
+                      bash: no job control in this shell\nbash: x: command not found\nexit\n";
+        assert_eq!(
+            own_words(Path::new("bash"), stderr),
+            "bash: x: command not found"
+        );
+        let script = Path::new("/home/me/scripts/bash");
+        assert_eq!(own_words(script, stderr), stderr.trim_end());
     }
 }
