@@ -23,8 +23,12 @@ fuzz_target!(|input: (u16, u16, &str)| {
     }
     text.lines().for_each(|line| assert!(!source::plain(line).contains('\n')));
     let made = |text: &str, edit: Edit| {
+        let mut whole = text.to_string();
+        whole.replace_range(edit.range.clone(), &edit.insert);
+        let edit = edit.shortened(text);
         let mut text = text.to_string();
         text.replace_range(edit.range, &edit.insert);
+        assert_eq!(text, whole);
         assert!(text.get(edit.select.clone()).is_some(), "{:?} of {text:?}", edit.select);
         (text, edit.select)
     };

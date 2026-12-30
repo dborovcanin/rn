@@ -7,8 +7,11 @@ use std::ops::Range;
 /// Text longer than this is left plain: the window would not keep up with
 /// typing, at 1 ms for each 1,000 characters.
 const MOST_STYLED: usize = 16 << 10;
+/// Bold and such parts of one line past these are left plain: GTK takes twice
+/// as long for each when there are twice as many.
+const MOST_IN_LINE: usize = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Look {
     Quote,
     /// Of the first level, the second, any other.
@@ -35,10 +38,18 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
     }
     let line_end = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
     let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let (mut line, mut in_line) = (line_end(0), 0);
     for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
         let part = &text[range.clone()];
         // `markers` characters of markup at both ends.
         let mut inline = |look, markers: usize| {
+            if range.start > line {
+                (line, in_line) = (line_end(range.start), 0);
+            }
+            in_line += 1;
+            if in_line > MOST_IN_LINE {
+                return;
+            }
             looks.push((range.clone(), look));
             looks.push((range.start..range.start + markers, Look::Edge));
             looks.push((range.end - markers..range.end, Look::Edge));

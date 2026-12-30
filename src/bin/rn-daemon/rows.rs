@@ -1227,6 +1227,7 @@ mod tests {
         reusing_a_hidden_calculator_slot_restores_the_line();
         headings_follow_the_groups_without_being_rows();
         scrolling_near_the_end_adds_a_page();
+        crate::details::styles::tests::an_edited_text_looks_like_a_new_one();
     }
 
     fn headings_follow_the_groups_without_being_rows() {

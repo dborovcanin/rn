@@ -67,6 +67,9 @@ fn lists_quotes_and_code_blocks_have_their_markers() {
         assert!(looks(text).is_empty(), "{text:?}");
     }
     assert!(looks(&"**a** ".repeat(20_000)).is_empty());
+    let dense = "**a** ".repeat(500) + "\n*b*\n*c*";
+    assert_eq!(parts(&dense, Look::Bold).len(), MOST_IN_LINE);
+    assert_eq!(parts(&dense, Look::Italic), ["*b*", "*c*"]);
 }
 
 #[test]

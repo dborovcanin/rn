@@ -1,10 +1,12 @@
 //! How the details look while they are typed: tags for what their Markdown
-//! says.
+//! says. GTK takes long to change many, so an edit changes only those that are
+//! not right any more.
 
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib, pango};
 use rn::markdown::source::{self, Look};
 use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -28,26 +30,227 @@ const LOOKS: [Look; 11] = [
 /// next letter inside of it.
 const HIDDEN: &str = "Hidden";
 
-/// Styles the text of `view` from now on.
-pub fn follow(view: &gtk::TextView) -> Rc<Edges> {
-    for look in LOOKS {
-        view.buffer().tag_table().add(&tag(look));
+/// Where something looks other than plain, in characters.
+type Part = (i32, i32, Look);
+
+/// Markup around a part of a line, and all it belongs to, in characters.
+struct Edge {
+    at: Range<i32>,
+    whole: Range<i32>,
+    hidden: bool,
+}
+
+/// What of a text of `len` characters no edit has touched: so many from its
+/// start, and so many up to its end.
+#[derive(Clone, Copy)]
+struct Untouched {
+    head: i32,
+    tail: i32,
+    len: i32,
+}
+
+impl Untouched {
+    /// Where `start..end` is once the text has `len` characters. An end of it
+    /// that was edited is at that end of the edit.
+    fn moved(self, start: i32, end: i32, len: i32) -> (i32, i32) {
+        let tail = self.len - self.tail;
+        let by = len - self.len;
+        let start = match start >= tail {
+            true => start + by,
+            false => start.min(self.head),
+        };
+        let end = match end <= self.head {
+            true => end,
+            false => end.max(tail) + by,
+        };
+        (start, end)
     }
-    let hidden = gtk::TextTag::builder().name(HIDDEN).scale(0.001).build();
-    hidden.set_foreground_rgba(Some(&gdk::RGBA::TRANSPARENT));
-    view.buffer().tag_table().add(&hidden);
-    let edges = Rc::new(Edges::default());
-    let styled = edges.clone();
-    view.buffer()
-        .connect_changed(move |buffer| style(buffer, &styled));
-    let near = edges.clone();
-    view.buffer().connect_cursor_position_notify(move |buffer| {
-        if !near.held.get() {
-            near.show(buffer);
+}
+
+#[derive(Default)]
+pub struct Styles {
+    /// What the tags say, in order.
+    parts: RefCell<Vec<Part>>,
+    /// The edges of bold, italic, struck out text and code, hidden unless the
+    /// cursor or the selection touches that text.
+    edges: RefCell<Vec<Edge>>,
+    /// Since the tags were right.
+    untouched: Cell<Option<Untouched>>,
+    /// During an edit that can have more than one part.
+    editing: Cell<bool>,
+    /// While the mouse selects, nothing may move under it.
+    held: Cell<bool>,
+    presses: Cell<u32>,
+}
+
+impl Styles {
+    /// Styles the text of `view` from now on.
+    pub fn follow(view: &gtk::TextView) -> Rc<Self> {
+        let (this, buffer) = (Rc::new(Self::default()), view.buffer());
+        this.follow_buffer(&buffer);
+        view.add_controller(holds(view, &this));
+        this
+    }
+
+    fn follow_buffer(self: &Rc<Self>, buffer: &gtk::TextBuffer) {
+        for look in LOOKS {
+            buffer.tag_table().add(&tag(look));
         }
-    });
-    view.add_controller(holds(view, &edges));
-    edges
+        let hidden = gtk::TextTag::builder().name(HIDDEN).scale(0.001).build();
+        hidden.set_foreground_rgba(Some(&gdk::RGBA::TRANSPARENT));
+        buffer.tag_table().add(&hidden);
+        let this = self.clone();
+        buffer.connect_insert_text(move |buffer, at, _| {
+            this.touch(buffer, at.offset(), at.offset());
+        });
+        let this = self.clone();
+        buffer.connect_delete_range(move |buffer, from, to| {
+            this.touch(buffer, from.offset(), to.offset());
+        });
+        let this = self.clone();
+        buffer.connect_begin_user_action(move |_| this.editing.set(true));
+        let this = self.clone();
+        buffer.connect_end_user_action(move |buffer| {
+            this.editing.set(false);
+            this.style(buffer);
+        });
+        let this = self.clone();
+        buffer.connect_changed(move |buffer| {
+            if !this.editing.get() {
+                this.style(buffer);
+            }
+        });
+        let this = self.clone();
+        buffer.connect_cursor_position_notify(move |buffer| {
+            if !this.held.get() && this.untouched.get().is_none() {
+                this.show_edges(buffer);
+            }
+        });
+    }
+
+    /// `from..to` is about to be edited.
+    fn touch(&self, buffer: &gtk::TextBuffer, from: i32, to: i32) {
+        let len = buffer.char_count();
+        let whole = Untouched {
+            head: len,
+            tail: len,
+            len,
+        };
+        let before = self.untouched.get().unwrap_or(whole);
+        self.untouched.set(Some(Untouched {
+            head: before.head.min(from),
+            tail: before.tail.min(len - to),
+            len: before.len,
+        }));
+    }
+
+    /// Has every part of the text look like what it says.
+    fn style(&self, buffer: &gtk::TextBuffer) {
+        let Some(untouched) = self.untouched.take() else {
+            return;
+        };
+        let (start, end) = buffer.bounds();
+        let text = buffer.text(&start, &end, true);
+        let looks = source::looks(&text);
+        // GTK counts characters.
+        let mut at = vec![0; text.len() + 1];
+        let mut len = 0;
+        for (byte, _) in text.char_indices() {
+            at[byte] = len;
+            len += 1;
+        }
+        at[text.len()] = len;
+        let mut parts: Vec<Part> = looks
+            .iter()
+            .map(|(range, look)| (at[range.start], at[range.end], *look))
+            .collect();
+        parts.sort_unstable();
+        let mut before = self.parts.take();
+        for (start, end, _) in &mut before {
+            (*start, *end) = untouched.moved(*start, *end, len);
+        }
+        before.sort_unstable();
+        let edited = untouched.head..len - untouched.tail;
+        let stale = stale(edited, &before, &parts);
+
+        let iter = |at| buffer.iter_at_offset(at);
+        buffer.remove_all_tags(&iter(stale.start), &iter(stale.end));
+        for (start, end, look) in &parts {
+            let (start, end) = (*start.max(&stale.start), *end.min(&stale.end));
+            if start < end {
+                buffer.apply_tag_by_name(&format!("{look:?}"), &iter(start), &iter(end));
+            }
+        }
+        let hidden = self.edges.take().into_iter().filter(|edge| edge.hidden);
+        let hidden = hidden.map(|edge| untouched.moved(edge.at.start, edge.at.end, len));
+        let hidden: HashSet<(i32, i32)> = hidden.collect();
+        let edges = source::edges(&looks).into_iter().map(|(edge, whole)| {
+            let edge = at[edge.start]..at[edge.end];
+            let mut hidden = hidden.contains(&(edge.start, edge.end));
+            if hidden && edge.start < stale.end && stale.start < edge.end {
+                buffer.remove_tag_by_name(HIDDEN, &iter(edge.start), &iter(edge.end));
+                hidden = false;
+            }
+            Edge {
+                at: edge,
+                whole: at[whole.start]..at[whole.end],
+                hidden,
+            }
+        });
+        self.edges.replace(edges.collect());
+        self.parts.replace(parts);
+        self.show_edges(buffer);
+    }
+
+    fn show_edges(&self, buffer: &gtk::TextBuffer) {
+        let cursor = buffer.cursor_position();
+        let selected = buffer.selection_bounds();
+        let (from, to) =
+            selected.map_or((cursor, cursor), |(from, to)| (from.offset(), to.offset()));
+        for edge in self.edges.borrow_mut().iter_mut() {
+            let hide = edge.whole.end < from || to < edge.whole.start;
+            if hide == edge.hidden {
+                continue;
+            }
+            edge.hidden = hide;
+            let start = buffer.iter_at_offset(edge.at.start);
+            let end = buffer.iter_at_offset(edge.at.end);
+            match hide {
+                true => buffer.apply_tag_by_name(HIDDEN, &start, &end),
+                false => buffer.remove_tag_by_name(HIDDEN, &start, &end),
+            }
+        }
+    }
+
+    /// The mouse is done.
+    pub fn release(&self, buffer: &gtk::TextBuffer) {
+        if self.held.replace(false) {
+            self.show_edges(buffer);
+        }
+    }
+}
+
+/// `edited`, and with it every part that is only in one of `before` and `now`,
+/// both in order: outside of it the tags are right.
+fn stale(edited: Range<i32>, before: &[Part], now: &[Part]) -> Range<i32> {
+    let (mut before, mut now) = (before.iter().peekable(), now.iter().peekable());
+    let mut stale = edited;
+    loop {
+        let changed = match (before.peek(), now.peek()) {
+            (Some(old), Some(new)) if old == new => {
+                before.next();
+                now.next();
+                continue;
+            }
+            (Some(old), Some(new)) if old > new => now.next(),
+            (Some(_), _) => before.next(),
+            (None, _) => now.next(),
+        };
+        let Some((start, end, _)) = changed else {
+            return stale;
+        };
+        stale = stale.start.min(*start)..stale.end.max(*end);
+    }
 }
 
 /// Has the faint parts of `view` go with the color of its text.
@@ -82,70 +285,25 @@ fn tag(look: Look) -> gtk::TextTag {
     tag
 }
 
-/// Markup around a part of a line, and all it belongs to, in characters.
-struct Edge {
-    at: Range<i32>,
-    whole: Range<i32>,
-    hidden: bool,
-}
-
-/// The edges of bold, italic, struck out text and code, hidden unless the
-/// cursor or the selection touches that text.
-#[derive(Default)]
-pub struct Edges {
-    all: RefCell<Vec<Edge>>,
-    /// While the mouse selects, nothing may move under it.
-    held: Cell<bool>,
-    presses: Cell<u32>,
-}
-
-impl Edges {
-    fn show(&self, buffer: &gtk::TextBuffer) {
-        let cursor = buffer.cursor_position();
-        let selected = buffer.selection_bounds();
-        let (from, to) =
-            selected.map_or((cursor, cursor), |(from, to)| (from.offset(), to.offset()));
-        for edge in self.all.borrow_mut().iter_mut() {
-            let hide = edge.whole.end < from || to < edge.whole.start;
-            if hide == edge.hidden {
-                continue;
-            }
-            edge.hidden = hide;
-            let start = buffer.iter_at_offset(edge.at.start);
-            let end = buffer.iter_at_offset(edge.at.end);
-            match hide {
-                true => buffer.apply_tag_by_name(HIDDEN, &start, &end),
-                false => buffer.remove_tag_by_name(HIDDEN, &start, &end),
-            }
-        }
-    }
-
-    /// The mouse is done.
-    pub fn release(&self, buffer: &gtk::TextBuffer) {
-        if self.held.replace(false) {
-            self.show(buffer);
-        }
-    }
-}
-
 /// Holds the edges from a press of the mouse until no second one can follow:
 /// it has to find the word where the first one did.
-fn holds(view: &gtk::TextView, edges: &Rc<Edges>) -> gtk::EventControllerLegacy {
+fn holds(view: &gtk::TextView, styles: &Rc<Styles>) -> gtk::EventControllerLegacy {
     let events = gtk::EventControllerLegacy::new();
     events.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let (buffer, edges) = (view.buffer(), edges.clone());
+    let (buffer, styles) = (view.buffer(), styles.clone());
     let wait = view.settings().gtk_double_click_time().max(0) as u64;
     events.connect_event(move |_, event| {
         match event.event_type() {
             gdk::EventType::ButtonPress => {
-                edges.held.set(true);
-                edges.presses.set(edges.presses.get() + 1);
+                styles.held.set(true);
+                styles.presses.set(styles.presses.get() + 1);
             }
             gdk::EventType::ButtonRelease => {
-                let (buffer, edges, press) = (buffer.clone(), edges.clone(), edges.presses.get());
+                let (buffer, styles, press) =
+                    (buffer.clone(), styles.clone(), styles.presses.get());
                 glib::timeout_add_local_once(Duration::from_millis(wait), move || {
-                    if edges.presses.get() == press {
-                        edges.release(&buffer);
+                    if styles.presses.get() == press {
+                        styles.release(&buffer);
                     }
                 });
             }
@@ -156,34 +314,75 @@ fn holds(view: &gtk::TextView, edges: &Rc<Edges>) -> gtk::EventControllerLegacy 
     events
 }
 
-/// Has every part of the text look like what it says.
-fn style(buffer: &gtk::TextBuffer, edges: &Edges) {
-    let (start, end) = buffer.bounds();
-    buffer.remove_all_tags(&start, &end);
-    let text = buffer.text(&start, &end, true);
-    let looks = source::looks(&text);
-    edges.all.borrow_mut().clear();
-    if looks.is_empty() {
-        return;
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// The names of the tags on each character.
+    fn tags(buffer: &gtk::TextBuffer) -> Vec<Vec<String>> {
+        let tags = |at| {
+            let tags = buffer.iter_at_offset(at).tags().into_iter();
+            let mut names: Vec<String> = tags.map(|tag| tag.name().unwrap().into()).collect();
+            names.sort();
+            names
+        };
+        (0..buffer.char_count()).map(tags).collect()
     }
-    // GTK counts characters.
-    let mut at = vec![0; text.len() + 1];
-    let mut count = 0;
-    for (byte, _) in text.char_indices() {
-        at[byte] = count;
-        count += 1;
+
+    /// Any edits leave the tags of a text that was never edited. For the one
+    /// test that has GTK (see `rows`).
+    pub fn an_edited_text_looks_like_a_new_one() {
+        const TYPED: [&str; 18] = [
+            "a", " ", "*", "**", "`", "~~", "\n", "\n\n", "- [x] ", "- ", "# ", "> ", "ž", "```\n",
+            "**b**", "*c d*", "`e`", "***",
+        ];
+        let mut seed: u32 = 7;
+        let mut random = move |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % below
+        };
+        let edited = gtk::TextBuffer::new(None);
+        let styles = Rc::new(Styles::default());
+        styles.follow_buffer(&edited);
+        for step in 0..2500 {
+            let len = edited.char_count() as usize;
+            let mut at = || random(len + 1) as i32;
+            let (mut from, to, cursor, bound) = (at(), at(), at(), at());
+            if random(2) == 0 {
+                from = edited.cursor_position();
+            }
+            let near = from + random(4) as i32;
+            let to = if len > 120 { to } else { near };
+            let (mut start, mut end) = (edited.iter_at_offset(from), edited.iter_at_offset(to));
+            start.order(&mut end);
+            let together = random(2) == 0;
+            if together {
+                edited.begin_user_action();
+            }
+            if random(3) == 0 || len > 120 {
+                edited.delete(&mut start, &mut end);
+            }
+            if random(4) > 0 {
+                edited.insert(&mut start, TYPED[random(TYPED.len())]);
+            }
+            if together {
+                edited.end_user_action();
+            }
+            let bound = if random(3) == 0 { bound } else { cursor };
+            let select = |buffer: &gtk::TextBuffer| {
+                buffer.select_range(
+                    &buffer.iter_at_offset(cursor),
+                    &buffer.iter_at_offset(bound),
+                );
+            };
+            select(&edited);
+            let (start, end) = edited.bounds();
+            let text = edited.text(&start, &end, true);
+            let new = gtk::TextBuffer::new(None);
+            Rc::new(Styles::default()).follow_buffer(&new);
+            new.set_text(&text);
+            select(&new);
+            assert_eq!(tags(&edited), tags(&new), "step {step}: {text:?}");
+        }
     }
-    at[text.len()] = count;
-    for (range, look) in &looks {
-        let iter = |byte: usize| buffer.iter_at_offset(at[byte]);
-        buffer.apply_tag_by_name(&format!("{look:?}"), &iter(range.start), &iter(range.end));
-    }
-    let chars = |range: Range<usize>| at[range.start]..at[range.end];
-    let all = source::edges(&looks).into_iter().map(|(at, whole)| Edge {
-        at: chars(at),
-        whole: chars(whole),
-        hidden: false,
-    });
-    edges.all.replace(all.collect());
-    edges.show(buffer);
 }

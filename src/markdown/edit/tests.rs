@@ -10,9 +10,15 @@ fn read(marked: &str) -> (String, Range<usize>) {
     (text, from..to - 2)
 }
 
-fn shown(text: &str, edit: Edit) -> String {
-    let mut text = text.to_string();
-    text.replace_range(edit.range, &edit.insert);
+fn shown(before: &str, edit: Edit) -> String {
+    let made = |edit: &Edit| {
+        let mut text = before.to_string();
+        text.replace_range(edit.range.clone(), &edit.insert);
+        text
+    };
+    let mut text = made(&edit);
+    let edit = edit.shortened(before);
+    assert_eq!(made(&edit), text);
     if edit.select.is_empty() {
         text.insert(edit.select.start, '|');
     } else {
@@ -118,4 +124,14 @@ fn return_and_tab_follow_a_list() {
     let both = tabbed("[[- a\ntext\n- b]]", false);
     assert_eq!(both.as_deref(), Some("  [[- a\ntext\n  - b]]"));
     assert_eq!(tabbed("te|xt", false), None);
+}
+
+#[test]
+fn an_edit_is_shortened_to_what_it_changes() {
+    let short = |text: &str| {
+        let edit = toggle_task(text, 0..0).shortened(text);
+        (edit.range, edit.insert)
+    };
+    assert_eq!(short("- [ ] žuti **a**"), (3..4, "x".into()));
+    assert_eq!(short("žuti"), (0..0, "- [ ] ".into()));
 }

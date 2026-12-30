@@ -12,6 +12,23 @@ pub struct Edit {
     pub select: Range<usize>,
 }
 
+impl Edit {
+    /// The same edit of `text`, without what it only replaces with itself.
+    pub fn shortened(mut self, text: &str) -> Self {
+        let same = |(old, new): &(char, char)| old == new;
+        let size = |chars: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            chars.take_while(same).map(|(c, _)| c.len_utf8()).sum()
+        };
+        let old = &text[self.range.clone()];
+        let head = size(&mut old.chars().zip(self.insert.chars()));
+        let (old, new) = (&old[head..], &self.insert[head..]);
+        let tail = size(&mut old.chars().rev().zip(new.chars().rev()));
+        self.insert = new[..new.len() - tail].into();
+        self.range = self.range.start + head..self.range.end - tail;
+        self
+    }
+}
+
 /// Puts `marker` (`**`, `*`, `~~` or a backtick) around what is `selected`, or
 /// takes it away.
 pub fn toggle_style(text: &str, selected: Range<usize>, marker: &str) -> Edit {

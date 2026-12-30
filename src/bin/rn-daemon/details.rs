@@ -8,9 +8,9 @@ use rn::markdown::edit::{self, Edit};
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-use styles::Edges;
+use styles::Styles;
 
-mod styles;
+pub mod styles;
 
 #[derive(Clone, Copy)]
 enum Format {
@@ -56,7 +56,7 @@ pub struct Details {
     title: gtk::Label,
     when: gtk::Label,
     text: gtk::TextView,
-    edges: Rc<Edges>,
+    styles: Rc<Styles>,
     /// The item shown.
     item: Cell<Option<i64>>,
 }
@@ -77,7 +77,7 @@ impl Details {
         let text = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
             .build();
-        let edges = styles::follow(&text);
+        let styles = Styles::follow(&text);
         text.add_controller(ticks(&text));
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -109,7 +109,7 @@ impl Details {
             title,
             when,
             text,
-            edges,
+            styles,
             item: Cell::new(None),
         }
     }
@@ -150,13 +150,20 @@ impl Details {
 
     /// A key that edits more than a letter; `false` leaves it to the text.
     pub fn key(&self, key: gdk::Key, state: gdk::ModifierType) -> bool {
-        self.edges.release(&self.text.buffer());
+        self.styles.release(&self.text.buffer());
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         if state.contains(gdk::ModifierType::CONTROL_MASK) {
             let key = key.to_lower();
             let button = BUTTONS.iter().find(|b| (b.3, b.4) == (key, shift));
             button.inspect(|b| apply(&self.text, b.0)).is_some()
         } else {
+            use gdk::Key;
+            if !matches!(
+                key,
+                Key::Return | Key::KP_Enter | Key::Tab | Key::ISO_Left_Tab
+            ) {
+                return false;
+            }
             let (text, selected) = selection(&self.text);
             let edit = match key {
                 gdk::Key::Return | gdk::Key::KP_Enter if selected.is_empty() => {
@@ -209,6 +216,7 @@ fn apply(view: &gtk::TextView, format: Format) {
 /// Makes `edit` to `text`, the view's, as one step to undo.
 fn change(view: &gtk::TextView, text: &str, edit: Edit) {
     let buffer = view.buffer();
+    let edit = edit.shortened(text);
     let iter = |text: &str, byte: usize| {
         let chars = text[..byte].chars().count();
         buffer.iter_at_offset(chars as i32)
