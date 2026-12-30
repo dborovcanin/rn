@@ -14,7 +14,7 @@ BINS := rn rn-daemon
 # The logo at each size, from assets/icon.svg: hicolor/<size>/apps/rn.png.
 ICONS := $(patsubst assets/icons/hicolor/%,%,$(wildcard assets/icons/hicolor/*/apps/rn.*))
 FUZZ_TARGETS := $(basename $(notdir $(wildcard fuzz/fuzz_targets/*.rs)))
-PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard --test perf_calc --test perf_shell
+PERF_TESTS := --test perf_e2e --test perf_rank --test perf_files --test perf_clipboard --test perf_calc --test perf_shell --test perf_planner
 
 .PHONY: all build debug test perf fuzz lint fmt install uninstall aur aur-check clean
 
