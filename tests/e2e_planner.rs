@@ -579,6 +579,15 @@ fn adding_works_in_a_narrow_window_and_is_refused_without_a_store() {
     // The month stays, with the time in place of the clock.
     assert_eq!(session.rows(), [["2030-01-07", "09:30", ""]]);
     assert!(session.rn(&["footer"]).0.contains("Add reminder"));
+    // What the row would say, where there is none.
+    session.rn(&["type", "every monday 9:30 call Ana"]);
+    assert_eq!(session.rows(), [["every monday", "09:30", ""]]);
+    session.rn(&["type", "2026-01-05 9:30 call Ana"]);
+    assert_eq!(session.rows()[0][0], "2026-01-05");
+    assert!(session.rn(&["footer"]).0.contains("Add past reminder"));
+    session.rn(&["type", ""]);
+    session.rn(&["press", "Left"]);
+    session.rn(&["type", "2030-01-07 9:30 call Ana"]);
     session.rn(&["press", "Return"]);
     session.rn(&["press", "Return"]);
     assert_eq!(shown(&session), ["2030-01-07", "call Ana||*09:30"]);

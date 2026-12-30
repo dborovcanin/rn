@@ -65,6 +65,15 @@ impl Launcher {
         }
     }
 
+    /// How what is typed repeats, where there is no room for its row. The
+    /// month has its first day.
+    pub(super) fn typed_repeat_hidden(&self) -> Option<String> {
+        match self.typed()? {
+            Typed::Item(draft) if !self.list_beside_month() => Some(draft.repeat?.to_string()),
+            _ => None,
+        }
+    }
+
     /// The day to show for `draft`: a repeat stays on the one it is edited on.
     fn draft_day(&self, draft: &Draft) -> NaiveDate {
         let day = self.calendar_day.get();
@@ -715,18 +724,24 @@ impl Launcher {
 
 fn add_hint(draft: &Draft) -> Hint {
     let label = match draft.time {
+        Some(_) if is_past(draft) => "Add past reminder",
         Some(_) => "Add reminder",
         None => "Add note",
     };
     hint(label, &["↵"])
 }
 
+/// Whether nothing will tell of it any more.
+fn is_past(draft: &Draft) -> bool {
+    let past = |time| draft.day.and_time(time) <= Local::now().naive_local();
+    draft.repeat.is_none() && draft.time.is_some_and(past)
+}
+
 /// `Mon 4 Jan 10:00, every monday`.
 fn describe(draft: &Draft) -> String {
-    let past = |time| draft.day.and_time(time) <= Local::now().naive_local();
     match draft.repeat {
         Some(repeat) => format!("{}, {repeat}", when(draft.day, draft.time)),
-        None if draft.time.is_some_and(past) => format!("{}, past", when(draft.day, draft.time)),
+        None if is_past(draft) => format!("{}, past", when(draft.day, draft.time)),
         None => when(draft.day, draft.time),
     }
 }

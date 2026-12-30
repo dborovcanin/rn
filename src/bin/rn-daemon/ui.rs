@@ -3156,6 +3156,9 @@ impl Launcher {
         if label.is_empty() {
             label = date.to_string();
         }
+        if let Some(repeat) = self.typed_repeat_hidden() {
+            label = repeat;
+        }
         calendar.set_date_label(&label);
         self.footer.set_status(if valid {
             ""
