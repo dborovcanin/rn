@@ -130,7 +130,7 @@ pub enum Action {
         done: bool,
     },
     /// Edits the longer text of this item.
-    ItemDetails(i64),
+    ItemDetails(i64, chrono::NaiveDate),
     ChangeItem {
         id: i64,
         day: chrono::NaiveDate,
@@ -208,6 +208,8 @@ pub enum Headings {
     All(&'static str),
     /// Root's: calculations, then "Results" and "Files" with their numbers.
     Results,
+    /// So many rows without one, then so many overdue, then what is to come.
+    Agenda(usize, usize),
 }
 
 impl Headings {
@@ -223,6 +225,13 @@ impl Headings {
             _ if rows.is_empty() => Vec::new(),
             Self::None => Vec::new(),
             Self::All(name) => vec![(0, name.into())],
+            Self::Agenda(first, overdue) => {
+                let to_come = first + overdue;
+                let mut sections = vec![(first, "Overdue".into()), (to_come, "To come".into())];
+                sections.retain(|(start, _)| *start < rows.len());
+                sections.dedup_by_key(|(start, _)| *start);
+                sections
+            }
             Self::Results => {
                 let mut sections = Vec::new();
                 let mut start = 0;
@@ -701,6 +710,11 @@ impl RowList {
             if slot.title.lines() != lines {
                 slot.title.set_wrap(lines > 0);
                 slot.title.set_lines(lines);
+                // When an item is due is worth more than the rest of its text.
+                slot.accessory.set_ellipsize(match lines {
+                    ITEM_LINES => pango::EllipsizeMode::None,
+                    _ => pango::EllipsizeMode::End,
+                });
             }
             let small = self.menu || lines == ITEM_LINES;
             slot.icon

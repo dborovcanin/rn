@@ -94,7 +94,7 @@ pub fn run() -> ExitCode {
     let reminders = Reminders::start(
         move |day| {
             if let Some(launcher) = open.upgrade() {
-                launcher.open_day(day);
+                launcher.open_day(day, None);
             }
         },
         move || {

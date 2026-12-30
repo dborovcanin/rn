@@ -665,3 +665,82 @@ fn details_are_stored_whichever_way_they_close() {
     let details: Vec<&str> = planner.items().iter().map(|i| i.details.as_str()).collect();
     assert_eq!(details, ["Four", "Three"]);
 }
+
+#[test]
+fn reminders_to_come_are_listed_found_and_added() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    let day = 24 * 3600;
+    let (ana, at) = add(&mut prepared, "call Ana", -2 * day);
+    add(&mut prepared, "older", -9 * day);
+    add(&mut prepared, "send invoice", 2 * day);
+    let (rent, _) = add(&mut prepared, "pay rent", 3 * day);
+    prepared.set_details(rent, "To the new account");
+    for due in prepared.due(rn::clipboard::now()) {
+        prepared.shown(due);
+    }
+    drop(prepared);
+    // Without a daemon too.
+    let (found, _) = session.rn(&["query", "reminders"]);
+    let lines: Vec<&str> = found.lines().collect();
+    assert_eq!(lines.len(), 3, "{found}");
+    assert!(lines[0].contains("call Ana") && lines[0].contains("Overdue"));
+    let (found, _) = session.rn(&["query", "--json", "root", "rem:account"]);
+    assert!(found.contains("\"pay rent\"") && !found.contains("invoice"));
+
+    session.rn(&["open", "root", ""]);
+    session.rn(&["type", "rem:"]);
+    let all = ["call Ana", "send invoice", "pay rent"];
+    session.wait_titles("what is to come", |rows| rows == all);
+    let headings = session.rn(&["mem"]).0;
+    assert!(headings.contains("Overdue") && headings.contains("To come"));
+    let titles = |command: &str, text: &str| -> Vec<String> {
+        session.rn(&[command, text]);
+        session.rows().iter().map(|row| row[0].clone()).collect()
+    };
+    assert_eq!(titles("type", "account"), ["pay rent"]);
+    // A space is text here, not a tick.
+    assert_eq!(titles("press", "space"), ["pay rent"]);
+    assert_eq!(titles("type", "zebra"), [""; 0]);
+
+    // With a time it is something to add, and not before it has a title.
+    let day = (Local::now() + TimeDelta::days(1)).date_naive();
+    session.rn(&["type", &format!("{day} 9:00")]);
+    session.rn(&["press", "Return"]);
+    assert_eq!(session.rows()[0][1], "Type what it is");
+    session.rn(&["type", &format!("{day} 9:00 dentist")]);
+    let typed = &session.rows()[0];
+    assert_eq!((typed[0].as_str(), typed[2].as_str()), ("dentist", "*Add"));
+    let all = ["call Ana", "dentist", "send invoice", "pay rent"];
+    assert_eq!(titles("press", "Return"), all);
+    assert!(status(&session).starts_with("Added: "));
+    assert_eq!(session.rows()[1][2], "Tomorrow 09:00");
+
+    // Return opens the day, with the item selected.
+    session.rn(&["press", "Return"]);
+    let rows = shown(&session);
+    assert_eq!(rows[0], at.date().to_string());
+    assert!(rows[1].starts_with("call Ana|") && rows[1].contains('*'));
+
+    // What is ticked off goes, and the next one is selected.
+    session.rn(&["open", "reminders", ""]);
+    assert_eq!(titles("press", "space"), all[1..]);
+    assert!(session.rows()[0][2].starts_with('*'));
+    session.rn(&["press", "Down"]);
+    assert_eq!(titles("press", "Delete")[0], "Are you sure?");
+    session.rn(&["press", "Right"]);
+    assert_eq!(titles("press", "Return"), ["dentist", "pay rent"]);
+    assert!(session.rows()[1][2].starts_with('*'));
+    let actions = ["Open day", "Edit details", "Done", "Delete"];
+    assert_eq!(titles("press", "alt+Return"), actions);
+    session.rn(&["press", "Tab"]);
+    assert!(session.rows()[0][2].ends_with("To the new account"));
+    quit(&session);
+    let planner = planner(&session);
+    let now = rn::clipboard::now();
+    assert!(planner.get(ana).unwrap().is_done(at.date()) && planner.due(now).is_empty());
+    assert_eq!(planner.items().len(), 4);
+}

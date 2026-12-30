@@ -2,9 +2,9 @@
 //! beside the month or, in a narrow window, in its place.
 
 use super::*;
-use chrono::{DateTime, Datelike, Local, NaiveDate};
+use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
-use rn::planner::{Draft, Item};
+use rn::planner::{Draft, Item, agenda, when};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
@@ -136,7 +136,8 @@ impl Launcher {
                     let editing = self.editing.get().is_some();
                     row.accessory = if editing { "Save" } else { "Add" }.into();
                 } else {
-                    (row.title, row.subtitle) = (when(draft), "Type what it is".into());
+                    (row.title, row.subtitle) =
+                        (when(draft.day, draft.time), "Type what it is".into());
                 }
             }
             Typed::Day(day) => {
@@ -149,9 +150,76 @@ impl Launcher {
         row
     }
 
+    /// The item typed in `rem:`. It needs a time, or a day and a title: other
+    /// text is looked up.
+    fn typed_in_agenda(&self) -> Option<Draft> {
+        let (text, format) = (self.entry.text(), self.footer.date_format());
+        let draft = rn::planner::parse(&text, calendar::today(), Local::now(), &format)?;
+        let planned = draft.day_named || draft.repeat.is_some();
+        (draft.time.is_some() || planned && draft.is_complete()).then_some(draft)
+    }
+
+    /// Lists what is still to do and found by the text typed. First comes the
+    /// item it says, if it has a time or nothing is found.
+    pub(super) fn show_agenda(&self, keep_selection: bool) {
+        let item_at = |i| match self.rows.action(i) {
+            Some(Action::Item { id, .. }) => Some(id),
+            _ => None,
+        };
+        let selected = self.rows.selected().filter(|_| keep_selection);
+        let id = selected.and_then(item_at);
+        let (text, now) = (self.entry.text(), clipboard::now());
+        let listed = self.reminders.get().map(|reminders| {
+            reminders.read(|planner| {
+                let ranker = &mut self.ranker.borrow_mut();
+                let listed = agenda(planner.items(), &text, now, ranker);
+                let overdue = listed.iter().filter(|l| l.overdue).count();
+                let rows = listed.iter().map(|l| Row {
+                    accessory: l.when(),
+                    ..item_row(l.item, l.day)
+                });
+                (rows.collect::<Vec<_>>(), overdue)
+            })
+        });
+        let (mut rows, overdue) = match listed {
+            Some(Err(error)) => {
+                self.rows.set_empty_text(&format!("No planner: {error}"));
+                (Vec::new(), 0)
+            }
+            listed => {
+                let none = if text.is_empty() {
+                    "Nothing planned"
+                } else {
+                    "Nothing found"
+                };
+                self.rows.set_empty_text(none);
+                listed.and_then(Result::ok).unwrap_or_default()
+            }
+        };
+        let typed = self.typed_in_agenda();
+        let typed = typed.filter(|draft| draft.time.is_some() || rows.is_empty());
+        let first = usize::from(typed.is_some());
+        if let Some(draft) = typed {
+            rows.insert(0, self.typed_row(&Typed::Item(draft)));
+        }
+        self.rows.set_headings(Headings::Agenda(first, overdue));
+        let last = rows.len().checked_sub(1);
+        self.rows.set(rows, keep_selection);
+        if let (Some(before), Some(last)) = (selected, last) {
+            // The same item, or the one now in its place.
+            let same = (0..=last).find(|i| id.is_some() && item_at(*i) == id);
+            self.rows.select(same.or(Some(before.min(last))));
+        }
+    }
+
     /// Return in the month or on what is typed.
     pub(super) fn calendar_return(&self) {
-        match self.typed() {
+        let typed = match self.kind() {
+            Kind::Reminders => self.typed_in_agenda().map(Typed::Item),
+            _ => self.typed(),
+        };
+        match typed {
+            None if self.kind() == Kind::Reminders => {}
             None | Some(Typed::Day(_)) => self.enter_day(self.calendar().date(), None),
             Some(Typed::Item(draft)) if draft.is_complete() => self.save_item(draft),
             _ => {}
@@ -176,7 +244,7 @@ impl Launcher {
         } else {
             self.set_query("");
             self.calendar_day.set(day);
-            self.update_calendar();
+            self.refresh();
             self.footer.set_status(&format!("Added: {added}"));
             self.show_hints();
         }
@@ -198,7 +266,7 @@ impl Launcher {
     /// A click on item `id` in row `i`: its actions.
     pub(super) fn open_item(&self, i: usize, id: i64, day: NaiveDate) {
         // What is typed stays.
-        if self.typed().is_none() {
+        if self.kind() == Kind::Calendar && self.typed().is_none() {
             self.enter_day(day, Some(id));
         } else {
             self.rows.select(Some(i));
@@ -216,14 +284,15 @@ impl Launcher {
             let action = Action::ChangeItem { id, day, change };
             choice(title, named_icon(icon), keys, action)
         };
-        let edit = |title: &str, icon: &str, keys: &str, action| {
-            choice(title, named_icon(icon), keys, action)
+        let (title, icon) = match self.kind() {
+            Kind::Reminders => ("Open day", "x-office-calendar-symbolic"),
+            _ => ("Edit", "document-edit-symbolic"),
         };
         let item = Action::Item { id, day, done };
-        let details = Action::ItemDetails(id);
+        let (details, text) = (Action::ItemDetails(id, day), "text-x-generic-symbolic");
         let mut rows = vec![
-            edit("Edit", "document-edit-symbolic", "↵", item),
-            edit("Edit details", "text-x-generic-symbolic", "Tab", details),
+            choice(title, named_icon(icon), "↵", item),
+            choice("Edit details", named_icon(text), "Tab", details),
         ];
         rows.push(if done {
             let icon = "edit-undo-symbolic";
@@ -291,14 +360,13 @@ impl Launcher {
         self.details.get().is_some_and(Details::is_open)
     }
 
-    /// Edits the longer text of item `id`, in the month's place.
-    pub(super) fn open_details(&self, id: i64) {
-        let day = self.calendar().date();
+    /// Edits the longer text of item `id`, in the month's place on `day`.
+    pub(super) fn open_details(self: &Rc<Self>, id: i64, day: NaiveDate) {
+        if self.kind() == Kind::Reminders {
+            self.open_day(day, Some(id));
+        }
         let read = |item: &Item| {
-            let when = when(&Draft {
-                day,
-                ..item.draft()
-            });
+            let when = when(day, item.time);
             (item.title.clone(), when, item.details.clone())
         };
         let Some((title, when, text)) = self.with_item(id, read) else {
@@ -426,11 +494,15 @@ impl Launcher {
 
     /// The planner changed: a day shown is listed again.
     pub fn planner_changed(&self) {
-        let shown = self.window.is_visible() && self.kind() == Kind::Calendar;
-        if shown && !self.calendar_answers() {
-            self.show_day(self.calendar().date());
-            self.show_hints();
+        if !self.window.is_visible() || !self.body.get_visible() {
+            return;
         }
+        match self.kind() {
+            Kind::Reminders => self.show_agenda(true),
+            Kind::Calendar if !self.calendar_answers() => self.show_day(self.calendar().date()),
+            _ => return,
+        }
+        self.show_hints();
     }
 
     /// Moves into the list of `day`'s items, to item `id` or the first.
@@ -541,14 +613,16 @@ impl Launcher {
         true
     }
 
-    /// The keys for the item selected in the list, but for Return.
-    fn item_key(&self, key: gdk::Key, ctrl: bool) -> bool {
+    /// The keys for the item selected in the list, but for Return. Text in
+    /// the field keeps those that edit it.
+    pub(super) fn item_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool) -> bool {
         let Some(Action::Item { id, day, done }) = self.current_action() else {
             return false;
         };
         match key {
+            _ if key != gdk::Key::Tab && !self.entry.text().is_empty() => return false,
             gdk::Key::space => self.change_item(id, day, ItemChange::Done(!done)),
-            gdk::Key::Tab => self.open_details(id),
+            gdk::Key::Tab => self.open_details(id, day),
             gdk::Key::Delete | gdk::Key::KP_Delete => {
                 let all = ctrl.then_some(ItemChange::Delete);
                 self.ask_item(id, day, all.unwrap_or(ItemChange::Skip));
@@ -556,6 +630,23 @@ impl Launcher {
             _ => return false,
         }
         true
+    }
+
+    pub(super) fn agenda_hints(&self) -> Vec<Hint> {
+        match self.current_action() {
+            Some(Action::Item { .. }) => {
+                let mut hints = vec![hint("Open day", &["↵"])];
+                if self.list_beside_month() && self.entry.text().is_empty() {
+                    hints.push(hint("Done", &["Space"]));
+                }
+                hints
+            }
+            Some(Action::Typed) => {
+                let draft = self.typed_in_agenda().filter(Draft::is_complete);
+                draft.iter().map(add_hint).collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     pub(super) fn calendar_hints(&self) -> Vec<Hint> {
@@ -579,12 +670,8 @@ impl Launcher {
             Some(Typed::Item(draft)) => {
                 let editing = self.editing.get().is_some();
                 if draft.is_complete() {
-                    let label = match draft.time {
-                        _ if editing => "Save",
-                        Some(_) => "Add reminder",
-                        None => "Add note",
-                    };
-                    hints.push(hint(label, &["↵"]));
+                    let save = hint("Save", &["↵"]);
+                    hints.push(if editing { save } else { add_hint(&draft) });
                 }
                 if editing {
                     hints.push(hint("Cancel", &["Esc"]));
@@ -600,25 +687,21 @@ impl Launcher {
     }
 }
 
-/// `Thu 31 Dec 09:00`: short, to fit beside the month.
-fn when(draft: &Draft) -> String {
-    let mut text = draft.day.format("%a %-d %b").to_string();
-    if draft.day.year() != calendar::today().year() {
-        text += &format!(" {}", draft.day.year());
-    }
-    if let Some(time) = draft.time {
-        text += &time.format(" %H:%M").to_string();
-    }
-    text
+fn add_hint(draft: &Draft) -> Hint {
+    let label = match draft.time {
+        Some(_) => "Add reminder",
+        None => "Add note",
+    };
+    hint(label, &["↵"])
 }
 
 /// `Mon 4 Jan 10:00, every monday`.
 fn describe(draft: &Draft) -> String {
     let past = |time| draft.day.and_time(time) <= Local::now().naive_local();
     match draft.repeat {
-        Some(repeat) => format!("{}, {repeat}", when(draft)),
-        None if draft.time.is_some_and(past) => format!("{}, past", when(draft)),
-        None => when(draft),
+        Some(repeat) => format!("{}, {repeat}", when(draft.day, draft.time)),
+        None if draft.time.is_some_and(past) => format!("{}, past", when(draft.day, draft.time)),
+        None => when(draft.day, draft.time),
     }
 }
 
@@ -633,16 +716,9 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
 /// `item` as listed on `day`.
 fn item_row(item: &Item, day: NaiveDate) -> Row {
     let done = item.is_done(day);
-    let repeat = item.repeat.map(|repeat| repeat.to_string());
-    let snoozed = item
-        .snoozed(day, clipboard::now())
-        .map(|until| until.format("snoozed until %H:%M").to_string());
-    let details = item.details.lines().map(str::trim).find(|l| !l.is_empty());
-    let about = [snoozed.as_deref(), repeat.as_deref(), details];
-    let about: Vec<&str> = about.into_iter().flatten().collect();
     Row {
         title: item.title.clone(),
-        subtitle: about.join(" · "),
+        subtitle: item.about(day, clipboard::now()),
         icon: Icon::Name(item_icon(done, item.time.is_some()).into()),
         accessory: item
             .time

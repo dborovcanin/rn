@@ -26,6 +26,8 @@ pub enum Kind {
     /// The text typed, in other languages.
     Translate,
     Calendar,
+    /// The planner's items still to do.
+    Reminders,
     /// The emoji picker.
     Emoji,
     /// The AI chat, in place of the search field and the list.
@@ -126,6 +128,14 @@ pub const VIEWS: &[View] = &[
         lists_when_empty: true,
         kind: Kind::Calendar,
         about: "a month, date arithmetic, time zones, Unix time",
+    },
+    View {
+        name: "reminders",
+        title: "Reminders",
+        prefix: Some("rem"),
+        lists_when_empty: true,
+        kind: Kind::Reminders,
+        about: "reminders and notes to come; `9am call Ana` adds one",
     },
     View {
         name: "emoji",

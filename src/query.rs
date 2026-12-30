@@ -7,6 +7,7 @@ use crate::clipboard::{self, Store};
 use crate::config::Config;
 use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
+use crate::planner::{self, Planner};
 use crate::rank::{self, Ranker, Weights};
 use crate::views::{self, Kind, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use crate::{apps, calc, calendar, emoji, weather, web};
@@ -20,11 +21,12 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub icon: String,
-    /// `app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web` or
-    /// `clipboard`.
+    /// `app`, `file`, `calc`, `weather`, `calendar`, `reminder`, `note`,
+    /// `emoji`, `web` or `clipboard`.
     pub kind: &'static str,
     /// What to act on: a desktop-entry id, an absolute path, a result, a
-    /// reading, an emoji, a URL, or a clipboard entry's id.
+    /// reading, a planner item's local day and time, an emoji, a URL, or a
+    /// clipboard entry's id.
     pub value: String,
 }
 
@@ -116,6 +118,7 @@ pub fn search(
         Some(Kind::Calc) => search.calc(true),
         Some(Kind::Weather) => search.weather(),
         Some(Kind::Calendar) => search.calendar(),
+        Some(Kind::Reminders) => search.reminders()?,
         Some(Kind::Emoji) => search.emoji(),
         _ => return Err(format!("no view {view:?} to search")),
     }
@@ -302,6 +305,26 @@ impl Search<'_> {
             }
             _ => {}
         }
+    }
+
+    fn reminders(&mut self) -> Result<(), String> {
+        let (items, now) = (Planner::read(self.data)?, clipboard::now());
+        for listed in planner::agenda(&items, self.query, now, &mut self.ranker) {
+            let (item, day) = (listed.item, listed.day);
+            let overdue = if listed.overdue { "Overdue" } else { "" };
+            let mut subtitle = vec![overdue.into(), listed.when(), item.about(day, now)];
+            subtitle.retain(|text| !text.is_empty());
+            let (kind, icon, value) = match item.time {
+                Some(time) => {
+                    let at = day.and_time(time).format("%Y-%m-%d %H:%M");
+                    ("reminder", "alarm-symbolic", at.to_string())
+                }
+                None => ("note", "text-x-generic-symbolic", day.to_string()),
+            };
+            let parts = [item.title.clone(), subtitle.join(" · "), icon.into(), value];
+            self.push("planner", kind, parts);
+        }
+        Ok(())
     }
 
     fn emoji(&mut self) {

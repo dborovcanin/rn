@@ -771,10 +771,10 @@ impl Launcher {
         let _ = self.reminders.set(reminders);
     }
 
-    /// Shows the calendar on `day`.
-    pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate) {
+    /// Shows the calendar on `day`, and there item `id` or the first.
+    pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate, id: Option<i64>) {
         self.open(views::index("calendar").expect("a calendar view"), "");
-        self.enter_day(day, None);
+        self.enter_day(day, id);
     }
 
     fn clip_state(&self) -> ClipState {
@@ -2897,7 +2897,7 @@ impl Launcher {
         // used rows can change while hidden.
         let stale = !shown
             && match VIEWS[view].kind {
-                Kind::Clipboard | Kind::Calendar | Kind::Emoji => true,
+                Kind::Clipboard | Kind::Calendar | Kind::Reminders | Kind::Emoji => true,
                 Kind::Root => query.is_empty() && !self.compact.get()[view],
                 _ => false,
             };
@@ -3023,6 +3023,7 @@ impl Launcher {
         self.entry.set_placeholder_text(Some(match kind {
             Kind::Weather => "Another place",
             Kind::Translate => "Text, or “text to German”",
+            Kind::Reminders => "Search, or “9am call Ana”",
             _ => "Search",
         }));
         self.footer.set_status("");
@@ -3062,6 +3063,7 @@ impl Launcher {
             Kind::Weather if self.weather.borrow().enabled => RootItem::Weather,
             Kind::Translate => RootItem::Translate,
             Kind::Calendar => RootItem::Calendar,
+            Kind::Reminders => RootItem::Reminders,
             Kind::Emoji => RootItem::Emoji,
             Kind::Files => RootItem::Files,
             _ => return,
@@ -3348,6 +3350,10 @@ impl Launcher {
             Kind::Calendar => {
                 self.files.cancel(generation);
                 self.update_calendar();
+            }
+            Kind::Reminders => {
+                self.files.cancel(generation);
+                self.show_agenda(keep_selection);
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -3808,6 +3814,7 @@ impl Launcher {
             .chain([
                 RootItem::Files,
                 RootItem::Calendar,
+                RootItem::Reminders,
                 RootItem::Emoji,
                 RootItem::Translate,
             ])
@@ -4465,6 +4472,7 @@ impl Launcher {
             self.select(value, false);
         } else if self.kind() == Kind::Quick && self.quick_key(key, state)
             || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
+            || self.kind() == Kind::Reminders && self.item_key(key, ctrl)
         {
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && self.kind() == Kind::Root
@@ -4720,8 +4728,11 @@ impl Launcher {
             }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
+            Action::Item { id, day, .. } if self.kind() == Kind::Reminders => {
+                self.open_day(day, Some(id));
+            }
             Action::Item { id, .. } => self.edit_item(id),
-            Action::ItemDetails(id) => self.open_details(id),
+            Action::ItemDetails(id, day) => self.open_details(id, day),
             Action::ChangeItem { id, day, change } => match change {
                 ItemChange::Skip | ItemChange::Delete => self.ask_item(id, day, change),
                 _ => self.change_item(id, day, change),
@@ -4865,6 +4876,7 @@ impl Launcher {
         let action = self.current_action();
         let mut hints = match self.kind() {
             Kind::Calendar if !self.calendar_answers() => self.calendar_hints(),
+            Kind::Reminders => self.agenda_hints(),
             Kind::Script if self.output.root.get_visible() && action.is_none() => {
                 vec![hint("Copy output", &["↵"])]
             }
@@ -5366,6 +5378,7 @@ enum RootItem<'a> {
     Script(&'a Script),
     Weather,
     Calendar,
+    Reminders,
     Emoji,
     Translate,
     /// The files view, for files without apps and the rest around them.
@@ -5380,6 +5393,7 @@ impl RootItem<'_> {
             Self::Script(script) => Cow::Owned(script.key()),
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
+            Self::Reminders => Cow::Borrowed("view:reminders"),
             Self::Emoji => Cow::Borrowed("view:emoji"),
             Self::Translate => Cow::Borrowed("view:translate"),
             Self::Files => Cow::Borrowed("view:files"),
@@ -5412,6 +5426,14 @@ impl RootItem<'_> {
                 icon: Icon::Name(calendar::ICON.into()),
                 accessory: launcher.typed_prefix("calendar"),
                 action: Action::OpenView(views::index("calendar").expect("calendar view")),
+                card: None,
+            }),
+            Self::Reminders => Some(Row {
+                title: "Reminders".into(),
+                subtitle: "What is overdue and to come".into(),
+                icon: Icon::Name("alarm-symbolic".into()),
+                accessory: launcher.typed_prefix("reminders"),
+                action: Action::OpenView(views::index("reminders").expect("reminders view")),
                 card: None,
             }),
             Self::Emoji => Some(Row {
@@ -5453,6 +5475,7 @@ impl rank::Item for RootItem<'_> {
             Self::Script(script) => rank::Item::name(*script),
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
+            Self::Reminders => "Reminders",
             Self::Emoji => "Emoji",
             Self::Translate => "Translate",
             Self::Files => "Search Files",
@@ -5466,6 +5489,7 @@ impl rank::Item for RootItem<'_> {
             Self::Script(script) => rank::Item::haystack(*script),
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
+            Self::Reminders => "agenda notes planner todo",
             Self::Emoji => "emoticon smiley symbol picker",
             Self::Translate => "translation language dictionary",
             Self::Files => "find folders documents",
