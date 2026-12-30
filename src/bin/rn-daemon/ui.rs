@@ -52,6 +52,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+mod planner;
+
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
 /// The list's width beside the preview.
@@ -183,6 +185,8 @@ pub struct Launcher {
     actions: Actions,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
+    /// The day last selected in it, shown again once the field is empty.
+    calendar_day: Cell<chrono::NaiveDate>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -490,6 +494,7 @@ impl Launcher {
             actions,
             preview,
             calendar: OnceCell::new(),
+            calendar_day: Cell::new(calendar::today()),
             output,
             footer,
             dialog: {
@@ -703,7 +708,8 @@ impl Launcher {
     fn apply_window_size(&self) {
         let (width, height) = self.window_size.get();
         if let Some(calendar) = self.calendar.get() {
-            calendar.fit_window((width, height), self.text_scale.get());
+            self.fit_calendar(calendar);
+            self.planner_changed();
         }
         let height = if self.body.get_visible() { height } else { 1 };
         self.window.set_default_size(width, height);
@@ -818,7 +824,7 @@ impl Launcher {
         let (color, scale) = apply_theme(&self.css);
         self.text_scale.set(scale);
         if let Some(calendar) = self.calendar.get() {
-            calendar.fit_window(self.window_size.get(), scale);
+            self.fit_calendar(calendar);
         }
         self.rows.reload_icons();
         if self.clipboard_match.replace(color) != color {
@@ -831,11 +837,7 @@ impl Launcher {
         let compact = config.compact();
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
-            if self.entry.text().is_empty() {
-                self.update_calendar_date_text(true);
-            } else {
-                self.update_calendar(&self.entry.text());
-            }
+            self.update_calendar(&self.entry.text());
         }
         let prefixes = view_prefixes(&config);
         if self.prefixes.replace(prefixes.clone()) != prefixes {
@@ -3017,7 +3019,9 @@ impl Launcher {
             self.cancel_favicons();
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
+        self.rows.set_empty_text("");
         if kind == Kind::Calendar {
+            self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
             self.calendar().root.set_visible(true);
         } else if let Some(calendar) = self.calendar.get() {
@@ -3056,9 +3060,8 @@ impl Launcher {
                     this.update_calendar_clock();
                 }
             });
-            calendar.fit_window(self.window_size.get(), self.text_scale.get());
-            calendar.show(calendar.date());
-            self.body.append(&calendar.root);
+            self.fit_calendar(&calendar);
+            self.body.prepend(&calendar.root);
             calendar
         })
     }
@@ -3101,7 +3104,7 @@ impl Launcher {
         if let Some(target) = target
             && calendar.date() != target.date_naive()
         {
-            calendar.show(target.date_naive());
+            self.show_day(target.date_naive());
             self.update_calendar_date_text(true);
         }
     }
@@ -3109,12 +3112,11 @@ impl Launcher {
     fn update_calendar_date_text(&self, valid: bool) {
         let calendar = self.calendar();
         let date = calendar.date();
-        let formatted = self.footer.format_date(date);
-        if formatted.is_empty() {
-            calendar.set_date_label(&date.to_string());
-        } else {
-            calendar.set_date_label(&formatted);
+        let mut label = self.footer.format_date(date);
+        if label.is_empty() {
+            label = date.to_string();
         }
+        calendar.set_date_label(&label);
         self.footer.set_status(if valid {
             ""
         } else {
@@ -3123,19 +3125,24 @@ impl Launcher {
     }
 
     fn update_calendar(&self, text: &str) {
-        let result = calendar::evaluate(text, chrono::Local::now(), &self.footer.date_format());
+        let empty = text.trim().is_empty();
+        let result = if empty {
+            Some(calendar::ResultView::Date(self.calendar_day.get()))
+        } else {
+            calendar::evaluate(text, chrono::Local::now(), &self.footer.date_format())
+        };
         let grid = !matches!(result, Some(calendar::ResultView::Rows(_)));
-        self.calendar().root.set_visible(grid);
-        self.rows.scroller.set_visible(!grid);
         if grid {
-            self.rows.set(Vec::new(), false);
+            self.show_day(match result {
+                Some(calendar::ResultView::Date(day)) => day,
+                _ => self.calendar().date(),
+            });
         }
         match result {
-            Some(calendar::ResultView::Date(day)) => {
-                self.calendar().show(day);
-                self.update_calendar_date_text(true);
-            }
+            Some(calendar::ResultView::Date(_)) => self.update_calendar_date_text(true),
             Some(calendar::ResultView::Rows(answers)) => {
+                self.calendar().root.set_visible(false);
+                self.rows.scroller.set_visible(true);
                 self.footer.set_status("");
                 self.rows
                     .set(answers.into_iter().map(calendar_row).collect(), false);
@@ -3153,7 +3160,8 @@ impl Launcher {
     fn move_calendar(&self, direction: CalendarMove) {
         if let Some(date) = self.calendar().destination(direction) {
             self.set_query("");
-            self.calendar().show(date);
+            self.calendar_day.set(date);
+            self.show_day(date);
             self.update_calendar_date_text(true);
             self.update_calendar_clock();
         }
@@ -4554,23 +4562,24 @@ impl Launcher {
     }
 
     fn calendar_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
-        if !self.calendar().root.get_visible() {
+        if self.calendar_answers() {
             if ctrl && key == gdk::Key::Home {
-                self.set_query("");
-                self.update_calendar("");
+                self.move_calendar(CalendarMove::Today);
                 return true;
             }
             return false;
         }
         let month_step = if shift { 12 } else { 1 };
+        let up = key == gdk::Key::Up || ctrl && matches!(key, gdk::Key::k | gdk::Key::p);
+        let down = key == gdk::Key::Down || ctrl && matches!(key, gdk::Key::j | gdk::Key::n);
         let direction = match key {
+            _ if up => CalendarMove::Days(-7),
+            _ if down => CalendarMove::Days(7),
             gdk::Key::Page_Up => CalendarMove::Months(-month_step),
             gdk::Key::Page_Down => CalendarMove::Months(month_step),
             gdk::Key::Home if ctrl => CalendarMove::Today,
             gdk::Key::Left if self.entry.text().is_empty() && !shift => CalendarMove::Days(-1),
             gdk::Key::Right if self.entry.text().is_empty() && !shift => CalendarMove::Days(1),
-            gdk::Key::Up => CalendarMove::Days(-7),
-            gdk::Key::Down => CalendarMove::Days(7),
             gdk::Key::Return | gdk::Key::KP_Enter => {
                 if matches!(
                     calendar::evaluate(
@@ -4746,7 +4755,7 @@ impl Launcher {
             }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
-            Action::Unavailable | Action::Nothing => {}
+            Action::Unavailable | Action::Item { .. } | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
     }
@@ -4879,7 +4888,7 @@ impl Launcher {
         }
         let action = self.current_action();
         let mut hints = match self.kind() {
-            Kind::Calendar if self.calendar().root.get_visible() => vec![hint("Copy date", &["↵"])],
+            Kind::Calendar if !self.calendar_answers() => vec![hint("Copy date", &["↵"])],
             Kind::Script if self.output.root.get_visible() && action.is_none() => {
                 vec![hint("Copy output", &["↵"])]
             }
@@ -4955,9 +4964,6 @@ impl Launcher {
         if self.dialog.is_open() {
             return self.dialog.texts();
         }
-        if self.kind() == Kind::Calendar && self.calendar().root.get_visible() {
-            return vec![self.calendar().selection_texts()];
-        }
         if self.kind() == Kind::Ai {
             return self.chat.texts();
         }
@@ -4971,6 +4977,12 @@ impl Launcher {
         let mut rows = self.rows.texts();
         if let Some(row) = self.rows.selected().and_then(|i| rows.get_mut(i)) {
             row[2].insert(0, '*');
+        }
+        if self.kind() == Kind::Calendar && !self.calendar_answers() {
+            if !self.rows.scroller.get_visible() {
+                rows.clear();
+            }
+            rows.insert(0, self.calendar().selection_texts());
         }
         rows
     }

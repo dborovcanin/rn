@@ -24,6 +24,8 @@ pub struct Calendar {
     selection: gtk::Box,
     pub clock: gtk::Label,
     days: [gtk::Button; GRID_DAYS],
+    /// What the grid has: the date selected, today, and the days with items.
+    shown: Cell<Option<(NaiveDate, NaiveDate, [bool; GRID_DAYS])>>,
 }
 
 impl Calendar {
@@ -139,6 +141,7 @@ impl Calendar {
             selection,
             clock,
             days,
+            shown: Cell::new(None),
         }
     }
 
@@ -156,8 +159,16 @@ impl Calendar {
     }
 
     /// Sizes the grid for a window this large, with text `scale` times its
-    /// default size.
-    pub fn fit_window(&self, (width, height): (i32, i32), scale: f32) {
+    /// default size, and with the day's list `beside` it or not.
+    pub fn fit_window(&self, (width, height): (i32, i32), scale: f32, beside: bool) {
+        let width = if beside { width * 11 / 20 } else { width };
+        self.root.set_width_request(if beside { width } else { -1 });
+        self.root.set_hexpand(!beside);
+        if beside {
+            self.root.add_css_class("calendar-beside");
+        } else {
+            self.root.remove_css_class("calendar-beside");
+        }
         self.selection.set_width_request((width - 48).clamp(0, 430));
         let [width, height] = [width, height].map(|side| (side as f32 / scale) as i32);
         if width < 380 || height < 460 {
@@ -165,7 +176,7 @@ impl Calendar {
         } else {
             self.root.remove_css_class("calendar-compact");
         }
-        if width >= 610 && height >= 565 {
+        if width >= if beside { 430 } else { 610 } && height >= 565 {
             self.root.add_css_class("calendar-large");
         } else {
             self.root.remove_css_class("calendar-large");
@@ -191,25 +202,33 @@ impl Calendar {
         self.selected_date.set_tooltip_text(Some(label));
     }
 
-    pub fn show(&self, date: NaiveDate) {
+    /// Selects `date`; `planned` are the days of its grid with items.
+    pub fn show(&self, date: NaiveDate, planned: [bool; GRID_DAYS]) {
         self.date.set(date);
+        let today = calendar::today();
+        let shown = Some((date, today, planned));
+        if self.shown.replace(shown) == shown {
+            return;
+        }
         let month = date.format("%B %Y").to_string();
         self.month.set_text(&month);
         self.heading
             .update_property(&[accessible::Property::Label(&format!(
                 "{month}, go to today"
             ))]);
-        let today = calendar::today();
-        for (cell, day) in self.days.iter().zip(calendar::grid(date)) {
+        for ((cell, day), planned) in self.days.iter().zip(calendar::grid(date)).zip(planned) {
             cell.set_label(&day.day().to_string());
             cell.set_sensitive(calendar::supported(day));
-            cell.update_property(&[accessible::Property::Label(
-                &day.format("%A, %B %-d, %Y").to_string(),
-            )]);
+            let mut name = day.format("%A, %B %-d, %Y").to_string();
+            if planned {
+                name.push_str(", has items");
+            }
+            cell.update_property(&[accessible::Property::Label(&name)]);
             for (class, enabled) in [
                 ("other-month", day.month() != date.month()),
                 ("today", day == today),
                 ("selected", day == date),
+                ("planned", planned),
             ] {
                 if enabled {
                     cell.add_css_class(class);

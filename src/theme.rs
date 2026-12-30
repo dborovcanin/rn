@@ -269,6 +269,15 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-panel .calendar-day.selected {{
   background: {accent_hex}; color: {on_accent}; font-weight: 600;
 }}
+.calendar-panel .calendar-day.planned {{
+  background-image: radial-gradient(circle, {accent_hex} 2px, transparent 2.6px);
+  background-size: 6px 6px; background-position: 50% 90%; background-repeat: no-repeat;
+}}
+.calendar-panel .calendar-day.planned.selected {{
+  background-image: radial-gradient(circle, {on_accent} 2px, transparent 2.6px);
+}}
+.calendar-beside {{ border-right: 1px solid {line}; margin-right: 10px; }}
+.rows-empty {{ opacity: 0.6; padding: 24px 12px; }}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;
   border-top: 1px solid {line}; background: {footer}; font-size: {small};

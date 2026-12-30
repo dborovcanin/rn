@@ -29,8 +29,10 @@ const RETAINED_SLOTS: usize = 100;
 const PAGE: usize = 24;
 /// The selection this close to the last row with widgets adds a page.
 const PAGE_AHEAD: usize = 8;
-/// Lines a long translation wraps to before it is cut.
+/// Lines a long translation wraps to before it is cut, and an item of the
+/// planner.
 const TRANSLATION_LINES: i32 = 6;
+const ITEM_LINES: i32 = 3;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,6 +120,11 @@ pub enum Action {
     Quick(usize),
     /// A quick action whose app or script is missing.
     Unavailable,
+    /// An item of the planner; a `done` one is dimmed.
+    Item {
+        id: i64,
+        done: bool,
+    },
     /// Shown only, as a calculator error.
     Nothing,
 }
@@ -251,6 +258,8 @@ pub struct RowList {
     menu: bool,
     pub scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
+    /// In place of rows, when there are none.
+    empty: gtk::Label,
     slots: RefCell<Vec<Slot>>,
     rows: RefCell<Vec<Row>>,
     /// How many of `rows`, from the first, have a slot filled.
@@ -283,6 +292,11 @@ impl RowList {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.set_activate_on_single_click(true);
         list.set_valign(gtk::Align::Start);
+        let empty = gtk::Label::new(None);
+        empty.add_css_class("rows-empty");
+        empty.set_wrap(true);
+        empty.set_visible(false);
+        list.set_placeholder(Some(&empty));
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -292,6 +306,7 @@ impl RowList {
             menu,
             scroller,
             list,
+            empty,
             slots: RefCell::default(),
             rows: RefCell::default(),
             filled: Cell::new(0),
@@ -419,6 +434,12 @@ impl RowList {
 
     pub fn len(&self) -> usize {
         self.rows.borrow().len()
+    }
+
+    /// What to say while there are no rows; nothing by default.
+    pub fn set_empty_text(&self, text: &str) {
+        set_text(&self.empty, text);
+        self.empty.set_visible(!text.is_empty());
     }
 
     /// How many files and other results are listed, and whether a row offers
@@ -623,12 +644,10 @@ impl RowList {
             slots.push(slot);
         }
         for (slot, row) in slots.iter().zip(rows).take(end).skip(from) {
-            slot.row
-                .set_opacity(if matches!(row.action, Action::Unavailable) {
-                    0.5
-                } else {
-                    1.0
-                });
+            slot.row.set_opacity(match row.action {
+                Action::Unavailable | Action::Item { done: true, .. } => 0.5,
+                _ => 1.0,
+            });
             if matches!(row.action, Action::Countdown(_)) {
                 slot.row.add_css_class("countdown");
             } else {
@@ -644,13 +663,19 @@ impl RowList {
                 slot.row.set_visible(true);
                 continue;
             }
-            // A translation shows in full, up to a point.
-            let wrap = matches!(row.action, Action::Translation(_));
-            if slot.title.wraps() != wrap {
-                slot.title.set_wrap(wrap);
-                slot.title
-                    .set_lines(if wrap { TRANSLATION_LINES } else { -1 });
+            // These show in full, up to a point.
+            let lines = match row.action {
+                Action::Translation(_) => TRANSLATION_LINES,
+                Action::Item { .. } => ITEM_LINES,
+                _ => -1,
+            };
+            if slot.title.lines() != lines {
+                slot.title.set_wrap(lines > 0);
+                slot.title.set_lines(lines);
             }
+            let small = self.menu || matches!(row.action, Action::Item { .. });
+            slot.icon
+                .set_pixel_size(if small { MENU_ICON_SIZE } else { ICON_SIZE });
             set_text(&slot.title, &row.title);
             if slot.title.attributes().is_some() {
                 slot.title.set_attributes(None);

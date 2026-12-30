@@ -3,7 +3,7 @@
 
 mod common;
 
-use chrono::{Local, NaiveDateTime, TimeDelta, Timelike};
+use chrono::{Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use common::Session;
 use rn::planner::{Draft, Planner};
 use std::time::{Duration, Instant};
@@ -48,6 +48,32 @@ fn add(planner: &mut Planner, title: &str, seconds: i64) -> (i64, NaiveDateTime)
         day_named: true,
     };
     (planner.add(draft, 0), at)
+}
+
+/// Adds what `text` says, as typed on Wednesday, December 30, 2026.
+fn add_text(planner: &mut Planner, text: &str) -> i64 {
+    let now = Local.with_ymd_and_hms(2026, 12, 30, 10, 0, 0).unwrap();
+    let draft = rn::planner::parse(text, now.date_naive(), now, "").unwrap();
+    // Shown already, whenever the test runs.
+    planner.add(draft, i64::MAX)
+}
+
+fn configure(session: &Session, text: &str) {
+    std::fs::create_dir_all(session.path("config/rn")).unwrap();
+    std::fs::write(session.path("config/rn/config.toml"), text).unwrap();
+}
+
+/// The rows once `done` accepts them, each as `title|subtitle|accessory`.
+fn wait_rows(session: &Session, done: impl Fn(&[String]) -> bool) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows: Vec<String> = session.rows().iter().map(|r| r.join("|")).collect();
+        if done(&rows) {
+            return rows;
+        }
+        assert!(Instant::now() < deadline, "{rows:#?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The lines of `~/notified`, once there are `count`.
@@ -191,4 +217,70 @@ fn a_planner_that_cannot_be_read_is_told_of() {
     start_daemon(&session);
     let told = &notified(&session, 1)[0];
     assert!(told.contains("|Planner|There are no reminders: "), "{told}");
+}
+
+/// The day selected, then its rows, with the time of day left out.
+fn shown(session: &Session) -> Vec<String> {
+    let mut rows = wait_rows(session, |rows| !rows.is_empty());
+    let day = rows[0].split('|').next().unwrap().to_string();
+    rows[0] = day;
+    rows
+}
+
+#[test]
+fn a_day_lists_its_items_beside_the_month() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    let call = add_text(&mut prepared, "2027-01-04 14:00 call Ana");
+    prepared.set_details(call, "\nAsk about the invoice\nand more");
+    add_text(&mut prepared, "2027-01-04 buy milk");
+    let standup = add_text(&mut prepared, "every weekday from 2027-01-04 9:30 standup");
+    prepared.set_done(standup, "2027-01-05".parse().unwrap(), true);
+    drop(prepared);
+    session.rn(&["open", "calendar", "2027-01-04"]);
+    let day = [
+        "2027-01-04",
+        "standup|every weekday|09:30",
+        "call Ana|Ask about the invoice|14:00",
+        "buy milk||",
+    ];
+    wait_rows(&session, |rows| rows.len() == 4);
+    assert_eq!(shown(&session), day);
+
+    // The keys are the month's.
+    session.rn(&["press", "Down"]);
+    assert_eq!(shown(&session)[0], "2027-01-11");
+    session.rn(&["press", "ctrl+p"]);
+    assert_eq!(shown(&session), day);
+    // An emptied field shows the day selected, not today.
+    session.rn(&["type", "2024-02-29"]);
+    assert_eq!(shown(&session), ["2024-02-29"]);
+    session.rn(&["type", ""]);
+    assert_eq!(shown(&session), day);
+    session.rn(&["type", "3pm GMT to CET"]);
+    wait_rows(&session, |rows| rows[0].ends_with("*Copy"));
+    session.rn(&["type", ""]);
+    assert_eq!(shown(&session), day);
+}
+
+#[test]
+fn a_narrow_window_shows_the_month_only() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let config = "[footer]\ndate_format = \"%F\"\n";
+    let narrow = format!("{config}[window]\nwidth = 420\nheight = 440\n");
+    configure(&session, &narrow);
+    let mut prepared = planner(&session);
+    add_text(&mut prepared, "2027-01-04 buy milk");
+    drop(prepared);
+    session.rn(&["open", "calendar", "2027-01-04"]);
+    assert_eq!(shown(&session), ["2027-01-04"]);
+    assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
+    configure(&session, config);
+    session.rn(&["reload"]);
+    wait_rows(&session, |rows| rows.len() == 2);
 }

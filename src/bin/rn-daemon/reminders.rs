@@ -33,6 +33,8 @@ pub struct Reminders {
     retries: Cell<u32>,
     /// Shows a day's items.
     open: Box<dyn Fn(chrono::NaiveDate)>,
+    /// Called after each change.
+    changed: Box<dyn Fn()>,
     me: Weak<Self>,
 }
 
@@ -53,7 +55,10 @@ const SEVERAL: &[&str] = &["--action=default=Open"];
 
 impl Reminders {
     /// Reads the planner in the background, then shows what is due.
-    pub fn start(open: impl Fn(chrono::NaiveDate) + 'static) -> Rc<Self> {
+    pub fn start(
+        open: impl Fn(chrono::NaiveDate) + 'static,
+        changed: impl Fn() + 'static,
+    ) -> Rc<Self> {
         let timer = Timer::new()
             .inspect_err(|error| eprintln!("rn: reminders come up to a minute late: {error}"))
             .ok();
@@ -64,6 +69,7 @@ impl Reminders {
             untold: RefCell::default(),
             retries: Cell::new(0),
             open: Box::new(open),
+            changed: Box::new(changed),
             me: me.clone(),
         });
         if let Some(timer) = &this.timer {
@@ -95,6 +101,7 @@ impl Reminders {
                 }
                 let _ = this.planner.replace(planner);
                 this.check();
+                (this.changed)();
             }
             while let (Ok(error), Some(this)) = (failures.recv().await, me.upgrade()) {
                 this.tell(format!("A change could not be stored: {error}"));
@@ -117,7 +124,16 @@ impl Reminders {
             Err(error) => return Err(error.clone()),
         };
         self.check();
+        (self.changed)();
         Ok(changed)
+    }
+
+    /// Looks something up in the planner.
+    pub fn read<T>(&self, read: impl FnOnce(&Planner) -> T) -> Result<T, String> {
+        match &*self.planner.borrow() {
+            Ok(planner) => Ok(read(planner)),
+            Err(error) => Err(error.clone()),
+        }
     }
 
     fn tell(&self, error: String) {
