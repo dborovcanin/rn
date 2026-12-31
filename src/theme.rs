@@ -293,6 +293,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
 }}
 .item-details button:hover {{ background: {hover}; opacity: 1; }}
 .item-details textview {{ caret-color: {accent_hex}; }}
+.item > image {{ margin-top: 2px; }}
+.item .subtitle {{ margin-left: -30px; min-width: 30px; }}
 .row-tools {{ background: {solid}; border: 1px solid {line}; border-radius: {item}px; padding: 1px 4px; }}
 .row-tools button {{
   background: transparent; border: none; box-shadow: none; color: inherit;

@@ -312,7 +312,7 @@ impl Search<'_> {
         for listed in planner::agenda(&items, self.query, now, &mut self.ranker) {
             let (item, day) = (listed.item, listed.day);
             let overdue = if listed.overdue { "Overdue" } else { "" };
-            let mut subtitle = vec![overdue.into(), listed.when(), listed.about(now)];
+            let mut subtitle = vec![overdue.into(), listed.when(), listed.about(now, 1)];
             subtitle.retain(|text| !text.is_empty());
             let (kind, icon, value) = match item.time {
                 Some(time) => {

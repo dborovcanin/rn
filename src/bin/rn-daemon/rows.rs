@@ -644,7 +644,13 @@ impl RowList {
         self.rows
             .borrow()
             .iter()
-            .map(|r| [r.title.clone(), r.subtitle.clone(), r.accessory.clone()])
+            .map(|r| {
+                [
+                    r.title.clone(),
+                    r.subtitle.replace('\n', " / "),
+                    r.accessory.clone(),
+                ]
+            })
             .collect()
     }
 
@@ -748,6 +754,25 @@ impl RowList {
             set_text(&slot.title, &row.title);
             if slot.title.attributes().is_some() {
                 slot.title.set_attributes(None);
+            }
+            // The lines below an item's title start under its icon.
+            let item = lines == ITEM_LINES && !self.menu;
+            let about = match row.subtitle.contains('\n') {
+                _ if !item => -1,
+                // Pango counts them for each paragraph.
+                true => 1,
+                false => 2,
+            };
+            if slot.subtitle.lines() != about {
+                slot.subtitle.set_wrap(item);
+                slot.subtitle.set_lines(about);
+                if item {
+                    slot.icon.set_valign(gtk::Align::Start);
+                    slot.line.add_css_class("item");
+                } else {
+                    slot.icon.set_valign(gtk::Align::Fill);
+                    slot.line.remove_css_class("item");
+                }
             }
             set_text(&slot.subtitle, &row.subtitle);
             // An app without a subtitle is as tall as the others, so rows

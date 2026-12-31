@@ -84,41 +84,52 @@ pub fn search<'a>(
 impl Listed<'_> {
     /// `Today 14:00`, `Mon 4 Jan`.
     pub fn when(&self) -> String {
-        let text = when(self.day, self.item.time);
-        let near = match (self.day - calendar::today()).num_days() {
-            0 => "Today",
-            1 => "Tomorrow",
-            _ => return text,
+        self.when_with(|day| when(day, None))
+    }
+
+    /// As `when`, with other days than the next two as `date` writes them.
+    pub fn when_with(&self, date: impl Fn(NaiveDate) -> String) -> String {
+        let day = match (self.day - calendar::today()).num_days() {
+            0 => "Today".into(),
+            1 => "Tomorrow".into(),
+            _ => date(self.day),
         };
         match self.item.time {
-            Some(time) => format!("{near} {}", time.format("%H:%M")),
-            None => near.into(),
+            Some(time) => format!("{day} {}", time.format("%H:%M")),
+            None => day,
         }
     }
 }
 
 impl Listed<'_> {
-    /// As `Item::about`, with the line of the details that was found.
-    pub fn about(&self, now: i64) -> String {
+    /// As `Item::about`, with the details from the line that was found.
+    pub fn about(&self, now: i64, lines: usize) -> String {
         let details = match self.found {
-            Some(at) => around(&self.item.details, at),
-            None => self.item.start_of_details(),
+            Some(at) => around(&self.item.details, at, lines),
+            None => first_lines(&self.item.details, lines),
         };
         self.item.about_with(self.day, now, details)
     }
 }
 
-/// The line of `text` with what is `at`, from a few words before it on.
-fn around(text: &str, at: usize) -> String {
+/// The first `count` lines of `text` that are not blank, as `shown`.
+fn first_lines(text: &str, count: usize) -> String {
+    let lines = text.lines().map(shown).filter(|line| !line.is_empty());
+    lines.take(count).collect::<Vec<_>>().join("\n")
+}
+
+/// The line of `text` with what is `at`, from a few words before it on, and
+/// those after it: `count` in all.
+fn around(text: &str, at: usize, count: usize) -> String {
     let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
     let before = &text[start..at];
     let Some((cut, _)) = before.char_indices().rev().nth(MOST_BEFORE) else {
-        return shown(&text[start..]);
+        return first_lines(&text[start..], count);
     };
     let word = before[cut..]
         .find(' ')
         .map_or(before.len(), |n| cut + n + 1);
-    format!("…{}", shown(&text[start + word..]))
+    format!("…{}", first_lines(&text[start + word..], count))
 }
 
 /// The first line of `text` without markup, and no more of it than a row can
@@ -176,15 +187,10 @@ impl Item {
         }
     }
 
-    /// More about it on `day`, in a line: until when it is put off, how it
-    /// repeats, and how its details start.
-    pub fn about(&self, day: NaiveDate, now: i64) -> String {
-        self.about_with(day, now, self.start_of_details())
-    }
-
-    fn start_of_details(&self) -> String {
-        let mut lines = self.details.lines().map(shown);
-        lines.find(|line| !line.is_empty()).unwrap_or_default()
+    /// More about it on `day`, in so many `lines`: until when it is put off,
+    /// how it repeats, and how its details start.
+    pub fn about(&self, day: NaiveDate, now: i64, lines: usize) -> String {
+        self.about_with(day, now, first_lines(&self.details, lines))
     }
 
     fn about_with(&self, day: NaiveDate, now: i64, details: String) -> String {
@@ -293,9 +299,14 @@ mod tests {
         assert!(found("dentist").is_empty());
         let item = planner.get(2).unwrap();
         let now = at(10, 0).timestamp();
-        assert_eq!(item.about(item.day, now), "Ask Ana first");
+        assert_eq!(item.about(item.day, now, 1), "Ask Ana first");
+        let both = "Ask Ana first\nand call the bank";
+        assert_eq!(item.about(item.day, now, 2), both);
         planner.set_details(2, &"č".repeat(1000));
-        let about = planner.get(2).unwrap().about(at(10, 0).date_naive(), now);
+        let about = planner
+            .get(2)
+            .unwrap()
+            .about(at(10, 0).date_naive(), now, 1);
         assert_eq!(about, "č".repeat(MOST_SHOWN));
     }
 
@@ -306,12 +317,15 @@ mod tests {
             1,
             "Ask Ana first\n- [ ] then **call** Čeda\n\nand after all of the other things pay the bank",
         );
-        let about = |query| {
+        let lines = |query, lines| {
             let mut ranker = Ranker::default();
             let now = at(10, 0).timestamp();
             let listed = agenda(planner.items(), query, now, &mut ranker);
-            listed[0].about(now)
+            listed[0].about(now, lines)
         };
+        let about = |query| lines(query, 1);
+        assert_eq!(lines("ana", 2), "Ask Ana first\n☐ then call Čeda");
+        assert_eq!(lines("bank ana", 2), "…other things pay the bank");
         assert_eq!(about(""), "Ask Ana first");
         assert_eq!(about("invoice"), "Ask Ana first");
         assert_eq!(about("ana"), "Ask Ana first");

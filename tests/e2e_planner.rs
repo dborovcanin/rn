@@ -345,14 +345,12 @@ fn a_day_lists_its_items_beside_the_month() {
     let day = [
         "2027-01-04",
         "standup|every weekday|09:30",
-        "call Ana|Ask about the invoice|14:00",
+        "call Ana|Ask about the invoice / and more|14:00",
         "buy milk||",
     ];
-    // Under the row for the date typed.
-    wait_rows(&session, |rows| rows.len() == 5);
-    let rows = of_day(shown(&session));
-    assert!(rows[1].starts_with("Mon 4 Jan 2027|"), "{rows:?}");
-    assert_eq!(rows[2..], day[1..]);
+    // A date typed lists what is planned then.
+    wait_rows(&session, |rows| rows.len() == 4);
+    assert_eq!(of_day(shown(&session)), day);
 
     let press = |key: &str| {
         session.rn(&["press", key]);
@@ -360,7 +358,10 @@ fn a_day_lists_its_items_beside_the_month() {
     };
     // Into the list, and through it.
     assert_eq!(press("Return")[1], "standup|every weekday|*09:30");
-    assert_eq!(press("Down")[2], "call Ana|Ask about the invoice|*14:00");
+    assert_eq!(
+        press("Down")[2],
+        "call Ana|Ask about the invoice / and more|*14:00"
+    );
     assert_eq!(press("ctrl+n")[3], "buy milk||*");
     let tuesday = ["2027-01-05", "standup|every weekday|*09:30"];
     assert_eq!(press("Right"), tuesday);
@@ -800,7 +801,10 @@ fn details_are_stored_whichever_way_they_close() {
     let bring = run("type", "call Ana\nBring:\n- the invoice\n");
     assert!(bring[0].ends_with("|call Ana / Bring: / - the invoice"));
     let saved = run("press", "Escape");
-    assert_eq!(saved[1..], ["call Ana|Bring:|*14:00", "buy milk||"]);
+    assert_eq!(
+        saved[1..],
+        ["call Ana|Bring: / • the invoice|*14:00", "buy milk||"]
+    );
     assert!(saved[0].ends_with('|'), "{saved:?}");
     // Back in the list, whose keys work again; the panel opens them too.
     run("press", "Down");
@@ -948,14 +952,14 @@ fn a_slash_searches_every_item() {
     session.rn(&["open", "calendar", ""]);
     // Alone it lists all, the latest first.
     let all = [
-        "buy milk||*Tue 8 Jan 2030",
-        "call Ana|Bring:|Mon 7 Jan 2030 14:00",
-        "old invoice||Mon 2 Mar 2020",
+        "buy milk||*2030-01-08",
+        "call Ana|Bring: / • the invoice|2030-01-07 14:00",
+        "old invoice||2020-03-02",
     ];
     assert_eq!(run("type", "/"), all);
     let found = [
-        "call Ana|• the invoice|*Mon 7 Jan 2030 14:00",
-        "old invoice||Mon 2 Mar 2020",
+        "call Ana|• the invoice|*2030-01-07 14:00",
+        "old invoice||2020-03-02",
     ];
     assert_eq!(run("type", "/invoice"), found);
     assert!(session.rn(&["footer"]).0.contains("Open ↵"));
@@ -964,13 +968,13 @@ fn a_slash_searches_every_item() {
     let text = "call Ana / Bring: / - the **invoice**";
     assert_eq!(open, [format!("2030-01-07|2030-01-07 14:00|{text}")]);
     run("type", "call Ana\nThe invoice, twice");
-    let edited = "call Ana|The invoice, twice|*Mon 7 Jan 2030 14:00";
+    let edited = "call Ana|The invoice, twice|*2030-01-07 14:00";
     assert_eq!(run("press", "Escape")[0], edited);
     // Its actions are at hand, and the list follows them.
     run("press", "alt+Return");
     run("press", "Delete");
     run("press", "Right");
-    assert_eq!(run("press", "Return"), ["old invoice||*Mon 2 Mar 2020"]);
+    assert_eq!(run("press", "Return"), ["old invoice||*2020-03-02"]);
     assert_eq!(run("type", "/zebra"), [""; 0]);
     // Without the text the month is back.
     assert_eq!(run("type", "").len(), 2);
@@ -1026,7 +1030,7 @@ fn details_are_edited_as_markdown() {
     assert_eq!(run("press", "ctrl+t"), ticked);
     // Without its markup beside the day.
     session.rn(&["press", "Escape"]);
-    assert_eq!(shown(&session)[1], "trip|☐ passport, žuti|*");
+    assert_eq!(shown(&session)[1], "trip|☐ passport, žuti / ☑ keys|*");
     quit(&session);
     let details = planner(&session).get(id).unwrap().details.clone();
     assert_eq!(details, ticked.replace(" / ", "\n"));

@@ -13,6 +13,8 @@ const BESIDE_FROM: f32 = 640.0;
 /// size.
 const ROW_HEIGHT: f32 = 35.0;
 const AROUND_ROWS: f32 = 110.0;
+/// Lines about an item below its title.
+const ABOUT_LINES: usize = 2;
 
 /// What the calendar's field says.
 enum Typed {
@@ -118,7 +120,7 @@ impl Launcher {
                 let ranker = &mut self.ranker.borrow_mut();
                 let found = search(planner.items(), query, now, ranker);
                 let at = found.iter().position(|l| Some(l.item.id) == id);
-                let rows = found.iter().map(|l| agenda_row(l, now));
+                let rows = found.iter().map(|l| self.agenda_row(l, now));
                 (rows.collect::<Vec<_>>(), at)
             })
         });
@@ -157,6 +159,14 @@ impl Launcher {
 
     /// The row for what is typed, above the items of `day`. There is always
     /// one, so that these stay in place while it changes.
+    fn agenda_row(&self, listed: &Listed, now: i64) -> Row {
+        let about = listed.about(now, ABOUT_LINES);
+        Row {
+            accessory: listed.when_with(|day| self.footer.format_date(day)),
+            ..item_row(listed.item, listed.day, about)
+        }
+    }
+
     fn typed_row(&self, typed: &Typed) -> Row {
         let text = self.entry.text().trim().to_string();
         let mut row = Row {
@@ -178,12 +188,8 @@ impl Launcher {
                         (when(draft.day, draft.time), "Type what it is".into());
                 }
             }
-            Typed::Day(day) => {
-                row.title = day.format("%a %-d %b %Y").to_string();
-                row.subtitle = "Type on to add an item".into();
-            }
             Typed::InvalidTime => row.subtitle = "Ambiguous or nonexistent time".into(),
-            Typed::Answers(_) | Typed::Search(_) | Typed::Unknown => {}
+            Typed::Answers(_) | Typed::Search(_) | Typed::Day(_) | Typed::Unknown => {}
         }
         row
     }
@@ -214,7 +220,7 @@ impl Launcher {
                 let ranker = &mut self.ranker.borrow_mut();
                 let listed = agenda(planner.items(), &text, now, ranker);
                 let overdue = listed.iter().filter(|l| l.overdue).count();
-                let rows = listed.iter().map(|l| agenda_row(l, now));
+                let rows = listed.iter().map(|l| self.agenda_row(l, now));
                 (rows.collect::<Vec<_>>(), overdue)
             })
         });
@@ -599,7 +605,8 @@ impl Launcher {
     pub(super) fn show_day(&self, day: NaiveDate) {
         let calendar = self.calendar();
         let first = calendar::grid(day)[0];
-        let typed = self.typed();
+        // A date alone shows what is planned then, and nothing more.
+        let typed = self.typed().filter(|typed| !matches!(typed, Typed::Day(_)));
         let (beside, in_day) = (self.list_beside_month(), self.in_day.get());
         let mut overdue = 0;
         let now = clipboard::now();
@@ -608,7 +615,7 @@ impl Launcher {
             reminders.read(|planner| {
                 let items = planner.on(day);
                 let on_day: Vec<i64> = items.iter().map(|item| item.id).collect();
-                let row = |item: &&Item| item_row(item, day, item.about(day, now));
+                let row = |item: &&Item| item_row(item, day, item.about(day, now, ABOUT_LINES));
                 let mut rows: Vec<Row> = items.iter().map(row).collect();
                 self.day_items.set(rows.len());
                 if beside {
@@ -618,7 +625,7 @@ impl Launcher {
                     others.retain(|l| l.day != day && !on_day.contains(&l.item.id));
                     others.truncate(self.rows_in_sight().saturating_sub(rows.len()));
                     overdue = others.iter().filter(|l| l.overdue).count();
-                    rows.extend(others.iter().map(|l| agenda_row(l, now)));
+                    rows.extend(others.iter().map(|l| self.agenda_row(l, now)));
                 }
                 (rows, planner.marks(first))
             })
@@ -906,13 +913,6 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
 }
 
 /// An item listed with its day.
-fn agenda_row(listed: &Listed, now: i64) -> Row {
-    Row {
-        accessory: listed.when(),
-        ..item_row(listed.item, listed.day, listed.about(now))
-    }
-}
-
 /// `item` as listed on `day`, with what there is `about` it.
 fn item_row(item: &Item, day: NaiveDate, about: String) -> Row {
     let done = item.is_done(day);
