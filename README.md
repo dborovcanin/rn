@@ -433,9 +433,11 @@ conflicts.
 | Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
 | Return | in the chat: send; with the input empty, stop the reply |
 | Return, Backspace | in the calendar: open the selected day's list, or the item selected there; go back to the month |
+| Tab | in the calendar: from the field to the list of notes and reminders, and back |
 | Alt+N | in the calendar: write a new note on the selected day |
 | Left, Right | in the calendar: the previous or next day, also in a day's list |
-| Space, Delete, Tab | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one); edit it |
+| Space, Delete | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one) |
+| Tab | on an item in `rem:` or found by a search: edit it |
 | Ctrl+D | in an open item: go to its day and time, and back to the text |
 | Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's text: bold, italic, strikethrough, code, on and off |
 | Ctrl+T | in an item's text: make the line a task, then tick it off and not again |

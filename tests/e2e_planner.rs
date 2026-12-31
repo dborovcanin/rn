@@ -423,6 +423,48 @@ fn a_day_lists_its_items_beside_the_month() {
 }
 
 #[test]
+fn tab_goes_from_the_field_to_the_list_and_back() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    // The least width with room for both.
+    let config = "[footer]\ndate_format = \"%F\"\n[window]\nwidth = 640\nheight = 500\n";
+    configure(&session, config);
+    let mut prepared = planner(&session);
+    add(&mut prepared, "send invoice", 2 * 24 * 3600);
+    add_text(&mut prepared, "2030-01-07 buy milk");
+    drop(prepared);
+    let selected = |command: &str, text: &str| -> Option<String> {
+        session.rn(&[command, text]);
+        let rows = session.rows();
+        let row = rows[1..].iter().find(|row| row[2].starts_with('*'));
+        row.map(|row| row[0].clone())
+    };
+    let some = |title: &str| Some(title.to_string());
+    session.rn(&["open", "calendar", ""]);
+    selected("type", "2030-01-07");
+    assert_eq!(selected("press", "Tab"), some("buy milk"));
+    assert!(session.rn(&["footer"]).0.contains("Month Tab"));
+    assert_eq!(selected("press", "Tab"), None);
+    assert!(session.rn(&["footer"]).0.contains("List Tab"));
+    assert!(session.rn(&["mem"]).0.contains("surface 640x500,"));
+    assert_eq!(selected("press", "shift+ISO_Left_Tab"), some("buy milk"));
+    assert_eq!(selected("press", "ISO_Left_Tab"), None);
+    // The arrows change the day again. Without items of its own, those of
+    // others are listed.
+    selected("press", "Left");
+    assert_eq!(session.rows()[0][0], "2030-01-06");
+    assert_eq!(selected("press", "Tab"), some("send invoice"));
+    selected("press", "Return");
+    assert_eq!(session.rows()[0][2], "send invoice");
+    selected("press", "Escape");
+    // An item being typed is not lost.
+    selected("type", "call Ana");
+    selected("press", "Tab");
+    assert_eq!(session.rows()[1][0], "call Ana");
+}
+
+#[test]
 fn what_is_overdue_and_to_come_is_below_the_day() {
     let Some(session) = Session::try_start() else {
         return;
@@ -475,7 +517,7 @@ fn a_narrow_window_shows_the_month_or_the_list() {
     session.rn(&["press", "Return"]);
     assert_eq!(shown(&session), ["2027-01-04", "buy milk||*"]);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
-    session.rn(&["press", "Tab"]);
+    session.rn(&["press", "Return"]);
     session.rn(&["type", "buy milk\nTwo bottles"]);
     assert_eq!(session.rows().len(), 1);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
@@ -826,7 +868,7 @@ fn details_are_stored_whichever_way_they_close() {
         run("press", "Return")
     };
     open();
-    let editing = run("press", "Tab");
+    let editing = run("press", "Return");
     assert_eq!(editing, ["2030-01-07|2030-01-07 14:00|call Ana / Invoice"]);
     assert!(session.rn(&["footer"]).0.contains("\tSave Esc"));
     // Keys that do something in the list are only text here.
@@ -855,12 +897,12 @@ fn details_are_stored_whichever_way_they_close() {
     );
 
     // Hiding the window stores them, and so does the end of the daemon.
-    run("press", "Tab");
+    run("press", "Return");
     run("type", "buy milk\nThree");
     session.rn(&["toggle"]);
     assert!(rows().is_empty());
     assert_eq!(open()[2], "buy milk|Three|2030-01-07");
-    run("press", "Tab");
+    run("press", "Return");
     run("type", "call Ana\nFour\n\n");
     quit(&session);
     let planner = planner(&session);
@@ -878,7 +920,7 @@ fn details_typed_while_the_store_is_in_use_are_there_after_quitting() {
     drop(prepared);
     session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["press", "Return"]);
-    session.rn(&["press", "Tab"]);
+    session.rn(&["press", "Return"]);
     session.rn(&["type", "trip\nPack the tent"]);
     let other = rusqlite::Connection::open(session.path("data/rn/planner.db")).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -1035,7 +1077,7 @@ fn details_are_edited_as_markdown() {
     drop(prepared);
     session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["press", "Return"]);
-    session.rn(&["press", "Tab"]);
+    session.rn(&["press", "Return"]);
     // The text, its lines joined by ` / `.
     let run = |command: &str, text: &str| {
         let text = match command {

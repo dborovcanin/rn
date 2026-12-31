@@ -719,6 +719,11 @@ impl Launcher {
 
     /// Moves into the list of `day`'s items, to item `id` or the first.
     pub(super) fn enter_day(&self, day: NaiveDate, id: Option<i64>) {
+        self.enter_list(day, id, false);
+    }
+
+    /// The same; with `others`, those of other days will do if it has none.
+    fn enter_list(&self, day: NaiveDate, id: Option<i64>, others: bool) {
         self.close_details();
         self.set_query("");
         self.calendar_day.set(day);
@@ -729,7 +734,7 @@ impl Launcher {
             _ => false,
         };
         let count = self.rows.len();
-        if self.day_items.get() == 0 {
+        if self.day_items.get() == 0 && !(others && count > 0) {
             self.leave_day();
             let broken = self.reminders.get().and_then(|r| r.read(|_| ()).err());
             self.footer.set_status(&match broken {
@@ -786,6 +791,15 @@ impl Launcher {
         let up = key == gdk::Key::Up || ctrl && matches!(key, gdk::Key::k | gdk::Key::p);
         let down = key == gdk::Key::Down || ctrl && matches!(key, gdk::Key::j | gdk::Key::n);
         let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+        if matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab) {
+            if self.in_day.get() {
+                self.leave_day();
+            } else if matches!(self.typed(), None | Some(Typed::Day(_))) {
+                // Else what is typed would be gone.
+                self.enter_list(self.calendar().date(), None, true);
+            }
+            return true;
+        }
         if self.in_day.get() {
             if key == gdk::Key::BackSpace {
                 self.leave_day();
@@ -880,7 +894,7 @@ impl Launcher {
                     }
                 }
                 if room || self.rows.len() == 0 {
-                    hints.push(hint("Month", &["⌫"]));
+                    hints.push(hint("Month", &["Tab"]));
                 }
                 return hints;
             }
@@ -894,6 +908,9 @@ impl Launcher {
             None if self.day_items.get() > 0 => hints.push(hint("Open day", &["↵"])),
             None => hints.push(hint("New note", &["↵"])),
             _ => {}
+        }
+        if self.list_beside_month() && self.rows.len() > 0 {
+            hints.push(hint("List", &["Tab"]));
         }
         hints.push(hint("Copy date", &["Ctrl", "C"]));
         hints
