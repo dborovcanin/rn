@@ -998,11 +998,13 @@ fn a_slash_searches_every_item() {
         "old invoice||2020-03-02",
     ];
     assert_eq!(run("type", "/"), all);
+    // Titles come before texts.
     let found = [
-        "call Ana|• the invoice|*2030-01-07 14:00",
-        "old invoice||2020-03-02",
+        "old invoice||*2020-03-02",
+        "call Ana|• the invoice|2030-01-07 14:00",
     ];
     assert_eq!(run("type", "/invoice"), found);
+    run("press", "Down");
     assert!(session.rn(&["footer"]).0.contains("Open ↵"));
     // Back from an item, the search is as it was.
     let open = run("press", "Return");
@@ -1010,7 +1012,7 @@ fn a_slash_searches_every_item() {
     assert_eq!(open, [format!("2030-01-07|2030-01-07 14:00|{text}")]);
     run("type", "call Ana\nThe invoice, twice");
     let edited = "call Ana|The invoice, twice|*2030-01-07 14:00";
-    assert_eq!(run("press", "Escape")[0], edited);
+    assert_eq!(run("press", "Escape")[1], edited);
     // Its actions are at hand, and the list follows them.
     run("press", "alt+Return");
     run("press", "Delete");

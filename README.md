@@ -141,7 +141,7 @@ Usable day to day:
   | `in 20m check the oven` | a reminder in 20 minutes |
   | `every weekday 9:30 standup` | a reminder that repeats |
   | `every month from 2027-01-31 rent` | a repeat with its first day; in shorter months it is on the last one |
-  | `/invoice` | nothing: it searches all items, past and done too, in titles and text |
+  | `/invoice` | nothing: it searches all items, past and done too, first in titles, then in text |
 
   A repeat is `every` with `day`, `weekday`, `week`, `month`, `year` or
   weekdays (`every mon, wed and friday`); others, as `every 2 weeks`, are not

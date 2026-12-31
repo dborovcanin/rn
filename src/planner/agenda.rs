@@ -55,8 +55,8 @@ pub fn agenda<'a>(
         .collect()
 }
 
-/// Those of all `items` that `query` finds, past and done too, the latest
-/// first; every one for a blank query. A repeat is on its next day, or on its
+/// Those of all `items` that `query` finds, past and done too: by their title,
+/// then by their details, each the latest first. Every one for a blank query. A repeat is on its next day, or on its
 /// first if it has none.
 pub fn search<'a>(
     items: &'a [Item],
@@ -76,9 +76,11 @@ pub fn search<'a>(
         return listed;
     }
     let found = ranker.find(&listed, query).into_iter();
-    found
+    let mut found: Vec<Listed> = found
         .map(|(i, found)| Listed { found, ..listed[i] })
-        .collect()
+        .collect();
+    found.sort_by_key(|l| l.found.is_some());
+    found
 }
 
 impl Listed<'_> {
@@ -313,6 +315,25 @@ mod tests {
             .unwrap()
             .about(at(10, 0).date_naive(), now, 1);
         assert_eq!(about, "č".repeat(MOST_SHOWN));
+    }
+
+    #[test]
+    fn a_search_lists_titles_before_details() {
+        let mut planner = planner(&[
+            "2027-01-05 bank",
+            "2026-01-02 invoice for Ana",
+            "2027-01-04 rent",
+            "2027-01-03 send invoice",
+        ]);
+        planner.set_details(1, "the invoice");
+        planner.set_details(4, "invoice, invoice");
+        let mut ranker = Ranker::default();
+        let mut found = |query| -> Vec<i64> {
+            let found = search(planner.items(), query, 0, &mut ranker);
+            found.iter().map(|l| l.item.id).collect()
+        };
+        assert_eq!(found("invoice"), [4, 2, 1]);
+        assert_eq!(found(""), [1, 3, 4, 2]);
     }
 
     #[test]
