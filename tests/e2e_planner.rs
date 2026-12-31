@@ -527,6 +527,7 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
 }
 
 #[test]
+#[cfg_attr(not(debug_assertions), ignore = "a release build waits a minute")]
 fn a_window_hidden_for_a_while_lets_go_of_its_rows() {
     let Some(session) = Session::try_start() else {
         return;
@@ -543,8 +544,10 @@ fn a_window_hidden_for_a_while_lets_go_of_its_rows() {
         count.split(',').next().unwrap().parse().unwrap()
     };
     for view in ["calendar", "reminders", "emoji"] {
+        // But for the calendar's first, which has the time.
+        let rows = || listed(&session).split_off(usize::from(view == "calendar"));
         session.rn(&["open", view, ""]);
-        let shown = listed(&session);
+        let shown = rows();
         assert!(shown.len() > 20, "{view}: {} rows", shown.len());
         session.rn(&["press", "Escape"]);
         // Not at once: it may be shown again soon.
@@ -555,7 +558,7 @@ fn a_window_hidden_for_a_while_lets_go_of_its_rows() {
             std::thread::sleep(Duration::from_millis(50));
         }
         session.rn(&["open", view, ""]);
-        assert_eq!(listed(&session), shown, "{view}");
+        assert_eq!(rows(), shown, "{view}");
         session.rn(&["press", "Escape"]);
     }
 }

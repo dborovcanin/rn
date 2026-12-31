@@ -29,8 +29,8 @@ const BUDGET_DETAILS_MS: f64 = 5.0;
 /// Finding how each part of 10,000 characters of details looks, for one key.
 const BUDGET_LOOKS_MS: f64 = 1.0;
 /// A key in the window, which draws it later: one that edits the same
-/// details, and one in `rem:` with a thousand items like that. Measured 3 ms
-/// and 5 ms.
+/// details, and one that searches a thousand items like that, until they are
+/// listed. Measured 3 ms and 5 ms.
 const BUDGET_EDIT_MS: f64 = 10.0;
 const BUDGET_SEARCH_MS: f64 = 15.0;
 
@@ -157,22 +157,35 @@ fn long_details_are_edited_and_searched_within_a_keystroke() {
     }
     fill_details(&mut planner);
     drop(planner);
-    session.rn(&["open", "reminders", ""]);
-    session.wait_titles("the reminders", |rows| !rows.is_empty());
+    // Until its rows are listed; asking for that takes about 1 ms.
+    let find = |query: &str| {
+        let start = Instant::now();
+        session.rn(&["type", query]);
+        while session.rn(&["mem"]).0.contains("settled false") {
+            assert!(start.elapsed() < Duration::from_secs(5), "{query}");
+        }
+        (start.elapsed(), session.rows().len())
+    };
     let mut search = Vec::new();
-    for query in ["zurka", "zurka1", "call", "nothing"].repeat(5) {
-        search.push(session.rn(&["type", query]).1);
-    }
-    session.rn(&["open", "calendar", ""]);
-    session.rn(&["press", "slash"]);
-    for query in ["zurka", "zurka1", "call", "nothing"].repeat(5) {
-        search.push(session.rn(&["type", query]).1);
+    for (view, key) in [("reminders", None), ("calendar", Some("slash"))] {
+        session.rn(&["open", view, ""]);
+        session.wait_titles(view, |rows| !rows.is_empty() || key.is_some());
+        key.map(|key| session.rn(&["press", key]));
+        for query in ["zurka", "zurka1", "call", "nothing"].repeat(5) {
+            let (took, rows) = find(query);
+            assert_eq!(rows == 0, query == "nothing", "{query} in {view}");
+            search.push(took);
+        }
     }
     session.rn(&["open", "reminders", ""]);
-    session.rn(&["type", "call"]);
+    find("call");
     session.rn(&["press", "Tab"]);
     session.rn(&["type", &long_details()]);
-    let edit = (0..21).map(|_| session.rn(&["press", "ctrl+t"]).1);
+    let edit = (0..21).map(|_| {
+        let (told, took) = session.rn(&["press", "ctrl+t"]);
+        assert_eq!(told, "", "the key edits the details");
+        took
+    });
     let edit = edit.collect();
     check("edit", BUDGET_EDIT_MS, false, edit);
     check("search", BUDGET_SEARCH_MS, false, search);

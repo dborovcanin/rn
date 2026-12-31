@@ -1,15 +1,9 @@
 //! Searches the planner off the main thread, so that keys and the loading bar
-//! go on meanwhile. As for files, a query waits `DEBOUNCE` for the next key,
-//! and only the newest one is run.
+//! go on meanwhile. Of the queries typed during a search only the newest is run.
 
-use gtk4::glib;
 use rn::planner::{Item, Place, Texts, agenda, search};
 use rn::rank::Ranker;
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::sync::{Arc, mpsc};
-
-use crate::search::DEBOUNCE;
 
 pub struct ItemQuery {
     pub generation: u64,
@@ -17,7 +11,7 @@ pub struct ItemQuery {
     pub now: i64,
     /// Only what is still to do, as `agenda` lists it.
     pub open: bool,
-    /// For the rows shown, listed again: it does not wait for a key.
+    /// For the rows shown, listed again: the selection stays.
     pub keep: bool,
     /// The item to select then.
     pub id: Option<i64>,
@@ -32,7 +26,6 @@ pub struct ItemsFound {
 type Job = (ItemQuery, Arc<Vec<Item>>);
 
 pub struct ItemSearch {
-    waiting: Rc<RefCell<Option<glib::SourceId>>>,
     /// Without a job the worker lets go of the store.
     jobs: mpsc::Sender<Option<Job>>,
 }
@@ -42,36 +35,16 @@ impl ItemSearch {
         let (jobs, queue) = mpsc::channel();
         let (found, receiver) = async_channel::unbounded();
         std::thread::spawn(move || run(&queue, &found));
-        let waiting = Rc::default();
-        (Self { waiting, jobs }, receiver)
+        (Self { jobs }, receiver)
     }
 
     pub fn request(&self, query: ItemQuery, items: Arc<Vec<Item>>) {
-        self.stop_waiting();
-        let keep = query.keep;
-        let (jobs, job) = (self.jobs.clone(), Some((query, items)));
-        if keep {
-            let _ = jobs.send(job);
-            return;
-        }
-        let waiting = self.waiting.clone();
-        let source = glib::timeout_add_local_once(DEBOUNCE, move || {
-            waiting.borrow_mut().take();
-            let _ = jobs.send(job);
-        });
-        self.waiting.replace(Some(source));
+        let _ = self.jobs.send(Some((query, items)));
     }
 
     /// For a hidden window.
     pub fn release(&self) {
-        self.stop_waiting();
         let _ = self.jobs.send(None);
-    }
-
-    fn stop_waiting(&self) {
-        if let Some(source) = self.waiting.take() {
-            source.remove();
-        }
     }
 }
 
