@@ -1,17 +1,20 @@
 //! Picks the day, the month or the year of the date below the month: a click
-//! on it lists them, the mouse wheel over it steps through them. The date
-//! stays one label, which costs nothing while the days go by.
+//! on it shows the one before and the one after around it, and these or the
+//! mouse wheel step through them. The date stays one label, which costs
+//! nothing while the days go by.
 
 use super::Move;
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Months, NaiveDate, TimeDelta};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib, pango};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 
-/// So many years before and after the one selected are listed.
-const YEARS: i32 = 50;
+/// The border and padding of a popover, in the theme.
+const AROUND: i32 = 5;
+/// At each side of a name in it, in the theme.
+const NAME_PADDING: i32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
@@ -76,18 +79,29 @@ fn places(
     places
 }
 
-/// `date` with another day, month or year, where the month is long enough.
-fn with(date: NaiveDate, part: Part, value: i32) -> Option<NaiveDate> {
-    let (mut year, mut month, mut day) = (date.year(), date.month(), date.day());
-    match part {
-        Part::Day => day = value as u32,
-        Part::Month => month = value as u32,
-        Part::Year => year = value,
+/// `date` one `part` later, or earlier, where the month is long enough.
+fn next(date: NaiveDate, part: Part, later: bool) -> Option<NaiveDate> {
+    let months = match part {
+        Part::Day => {
+            let day = TimeDelta::days(if later { 1 } else { -1 });
+            return date.checked_add_signed(day);
+        }
+        Part::Month => Months::new(1),
+        Part::Year => Months::new(12),
+    };
+    match later {
+        true => date.checked_add_months(months),
+        false => date.checked_sub_months(months),
     }
-    let last = (28..=day.max(28)).rev();
-    let day = last.map(|last| last.min(day));
-    day.filter_map(|day| NaiveDate::from_ymd_opt(year, month, day))
-        .next()
+}
+
+/// How the wheel writes a `part`.
+fn name(part: Part) -> &'static str {
+    match part {
+        Part::Day => "%-d",
+        Part::Month => "%B",
+        Part::Year => "%Y",
+    }
 }
 
 fn written(date: NaiveDate, format: &str) -> Option<String> {
@@ -96,11 +110,33 @@ fn written(date: NaiveDate, format: &str) -> Option<String> {
     date.format(format).ok().map(Into::into)
 }
 
-/// The list, made for the first click.
-struct List {
+/// The width of the widest text that `format` gives for a `part`, in Pango
+/// units.
+fn widest(of: &impl IsA<gtk::Widget>, date: NaiveDate, part: Part, format: &str) -> i32 {
+    let dates: Vec<_> = match part {
+        Part::Day => [8, 28].map(|day| date.with_day(day)).into(),
+        Part::Month => (1..=12)
+            .map(|month| date.with_day(1)?.with_month(month))
+            .collect(),
+        Part::Year => vec![Some(date)],
+    };
+    let texts = dates
+        .into_iter()
+        .flatten()
+        .filter_map(|d| written(d, format));
+    texts.map(|text| width(of, &text)).max().unwrap_or(0)
+}
+
+fn width(of: &impl IsA<gtk::Widget>, text: &str) -> i32 {
+    of.create_pango_layout(Some(text)).size().0
+}
+
+/// The one selected between its neighbours, made for the first click.
+struct Wheel {
     popover: gtk::Popover,
-    names: gtk::StringList,
-    view: gtk::ListView,
+    column: gtk::Box,
+    /// Before, selected, after.
+    names: [gtk::Button; 3],
 }
 
 pub struct Picker {
@@ -110,10 +146,12 @@ pub struct Picker {
     navigate: Rc<dyn Fn(Move)>,
     /// Where the mouse is over the label.
     mouse: Cell<Option<(f64, f64)>>,
-    list: OnceCell<List>,
-    /// What is listed, and the value of the first one.
-    listed: Cell<(Part, i32)>,
-    /// What had the keyboard before the list.
+    /// The widest that each part of the date gets, for a font and a format.
+    widths: RefCell<(u32, String, Vec<i32>)>,
+    wheel: OnceCell<Wheel>,
+    /// What the wheel is for.
+    part: Cell<Part>,
+    /// What had the keyboard before the wheel.
     focus: RefCell<Option<glib::WeakRef<gtk::Widget>>>,
 }
 
@@ -130,8 +168,9 @@ impl Picker {
             format: Box::new(format),
             navigate,
             mouse: Cell::new(None),
-            list: OnceCell::new(),
-            listed: Cell::new((Part::Day, 1)),
+            widths: RefCell::default(),
+            wheel: OnceCell::new(),
+            part: Cell::new(Part::Day),
             focus: RefCell::new(None),
         });
         label.set_tooltip_text(Some("Click or scroll to change the day, month or year"));
@@ -147,33 +186,42 @@ impl Picker {
             me.mark();
         });
         label.add_controller(motion);
+        let me = this.clone();
+        label.connect_label_notify(move |_| me.mark());
+        let me = this.clone();
+        label.connect_map(move |_| me.mark());
 
         let click = gtk::GestureClick::new();
         let me = this.clone();
         click.connect_pressed(move |_, _, x, y| {
-            if let Some((part, place)) = me.part_at(x, y) {
-                me.open(part, &place);
+            if let Some((part, _)) = me.part_at(x, y) {
+                me.open(part);
             }
         });
         label.add_controller(click);
 
-        let flags =
-            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::DISCRETE;
-        let scroll = gtk::EventControllerScroll::new(flags);
+        let scroll = scroll();
         scroll.connect_scroll(move |_, _, by| {
             let Some((part, _)) = this.mouse.get().and_then(|(x, y)| this.part_at(x, y)) else {
                 return glib::Propagation::Proceed;
             };
-            let by = by.signum() as i32;
-            (this.navigate)(match part {
-                Part::Day => Move::Days(by.into()),
-                Part::Month => Move::Months(by),
-                Part::Year => Move::Months(12 * by),
-            });
-            this.mark();
+            this.step(part, by > 0.0);
             glib::Propagation::Stop
         });
         label.add_controller(scroll);
+    }
+
+    fn step(&self, part: Part, later: bool) {
+        if let Some(date) = next(self.date.get(), part, later) {
+            (self.navigate)(Move::To(date));
+        }
+    }
+
+    /// Where the parts of the date are in the label.
+    fn places(&self) -> Vec<(Part, Range<usize>)> {
+        let date = self.date.get();
+        let write = |format: &str| written(date, format);
+        places(&(self.format)(), &self.label.text(), write)
     }
 
     /// The part of the date there, and its place.
@@ -182,99 +230,173 @@ impl Picker {
         let units = |at: f64, from: i32| (at as i32 - from) * pango::SCALE;
         let layout = self.label.layout();
         let (inside, at, _) = layout.xy_to_index(units(x, left), units(y, top));
-        let date = self.date.get();
-        let write = |format: &str| written(date, format);
-        places(&(self.format)(), &self.label.text(), write)
-            .into_iter()
-            .find(|(_, place)| inside && place.contains(&(at as usize)))
+        self.places().into_iter().find(|(_, place)| {
+            // The room after a short name is its own.
+            let after = self.label.text()[place.end..].starts_with(' ');
+            let end = place.end + usize::from(after);
+            inside && (place.start..end).contains(&(at as usize))
+        })
     }
 
-    /// Underlines the part under the mouse.
+    /// The widest that each part of the date gets, in Pango units.
+    fn widths(&self) -> Vec<i32> {
+        let (font, format) = (self.label.pango_context().serial(), (self.format)());
+        let mut known = self.widths.borrow_mut();
+        if (known.0, &known.1) != (font, &format) {
+            let parts = pieces(&format).into_iter();
+            let widths = parts.filter_map(|(part, piece)| {
+                Some(widest(&self.label, self.date.get(), part?, &piece))
+            });
+            *known = (font, format, widths.collect());
+        }
+        known.2.clone()
+    }
+
+    /// Underlines the part under the mouse. Each part has room for the widest
+    /// it gets, so that the others stay in place as it changes.
     fn mark(&self) {
         let part = self.mouse.get().and_then(|(x, y)| self.part_at(x, y));
-        let attributes = part.as_ref().map(|(_, place)| {
-            let mut line = pango::AttrInt::new_underline(pango::Underline::Single);
-            line.set_start_index(place.start as u32);
-            line.set_end_index(place.end as u32);
-            let attributes = pango::AttrList::new();
-            attributes.insert(line);
-            attributes
-        });
-        self.label.set_attributes(attributes.as_ref());
+        let (text, attributes) = (self.label.text(), pango::AttrList::new());
+        let add = |mut attribute: pango::AttrInt, place: Range<usize>| {
+            attribute.set_start_index(place.start as u32);
+            attribute.set_end_index(place.end as u32);
+            attributes.insert(attribute);
+        };
+        if let Some((_, place)) = &part {
+            let line = pango::AttrInt::new_underline(pango::Underline::Single);
+            add(line, place.clone());
+        }
+        for ((_, place), widest) in self.places().into_iter().zip(self.widths()) {
+            let room = widest - width(&self.label, &text[place.clone()]);
+            if let Some(next) = text[place.end..].chars().next().filter(|_| room > 0) {
+                let next = place.end..place.end + next.len_utf8();
+                add(pango::AttrInt::new_letter_spacing(room), next);
+            }
+        }
+        self.label.set_attributes(Some(&attributes));
         self.label
             .set_cursor_from_name(part.is_some().then_some("pointer"));
     }
 
-    fn open(self: &Rc<Self>, part: Part, place: &Range<usize>) {
-        let date = self.date.get();
-        let (first, last, now) = match part {
-            Part::Day => {
-                let last = (28..=31).rev().find(|day| date.with_day(*day).is_some());
-                (1, last.unwrap_or(28) as i32, date.day() as i32)
-            }
-            Part::Month => (1, 12, date.month() as i32),
-            Part::Year => (date.year() - YEARS, date.year() + YEARS, date.year()),
-        };
-        let name = |value: i32| match part {
-            Part::Month => with(date, part, value)
-                .and_then(|date| written(date, "%B"))
-                .unwrap_or_default(),
-            _ => value.to_string(),
-        };
-        let names: Vec<String> = (first..=last).map(name).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let list = self.list.get_or_init(|| self.new_list());
-        self.listed.set((part, first));
-        list.names.splice(0, list.names.n_items(), &names);
-
-        let layout = self.label.layout();
-        let (left, top) = self.label.layout_offsets();
-        let [from, to] = [place.start, place.end].map(|at| layout.index_to_pos(at as i32));
-        let rect = gdk::Rectangle::new(
-            left + from.x() / pango::SCALE,
-            top + from.y() / pango::SCALE,
-            (to.x() - from.x()) / pango::SCALE,
-            from.height() / pango::SCALE,
-        );
-        list.popover.set_pointing_to(Some(&rect));
+    fn open(self: &Rc<Self>, part: Part) {
+        let wheel = self.wheel.get_or_init(|| self.new_wheel());
+        self.part.set(part);
+        let widest = widest(&wheel.names[1], self.date.get(), part, name(part));
+        let around = 2 * NAME_PADDING;
+        wheel
+            .column
+            .set_width_request(widest / pango::SCALE + 1 + around);
+        self.turn(wheel);
         let focus = self.label.root().and_then(|root| root.focus());
         self.focus.replace(focus.map(|focus| focus.downgrade()));
-        list.popover.popup();
-        let flags = gtk::ListScrollFlags::FOCUS | gtk::ListScrollFlags::SELECT;
-        list.view.scroll_to((now - first) as u32, flags, None);
+        wheel.popover.popup();
+        wheel.names[1].grab_focus();
     }
 
-    fn new_list(self: &Rc<Self>) -> List {
-        let names = gtk::StringList::new(&[]);
-        let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-            item.set_child(Some(&gtk::Label::new(None)));
-        });
-        factory.connect_bind(|_, item| {
-            let item = item.downcast_ref::<gtk::ListItem>().expect("a list item");
-            let name = item.item().and_downcast::<gtk::StringObject>();
-            let label = item.child().and_downcast::<gtk::Label>();
-            if let (Some(name), Some(label)) = (name, label) {
-                label.set_text(&name.string());
-            }
-        });
-        let selection = gtk::SingleSelection::new(Some(names.clone()));
-        let view = gtk::ListView::new(Some(selection), Some(factory));
-        view.set_single_click_activate(true);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(300)
-            .child(&view)
-            .build();
+    /// Shows what is selected now, over its place in the date.
+    fn turn(&self, wheel: &Wheel) {
+        let (date, part) = (self.date.get(), self.part.get());
+        let dates = [next(date, part, false), Some(date), next(date, part, true)];
+        for (button, date) in wheel.names.iter().zip(dates) {
+            let name = date.and_then(|date| written(date, name(part)));
+            button.set_sensitive(name.is_some());
+            button.set_label(&name.unwrap_or_default());
+        }
+        let places = self.places().into_iter().zip(self.widths());
+        let Some(((_, place), widest)) = places.into_iter().find(|((p, _), _)| *p == part) else {
+            return wheel.popover.popdown();
+        };
+        let layout = self.label.layout();
+        let (left, top) = self.label.layout_offsets();
+        let from = layout.index_to_pos(place.start as i32);
+        let middle = top + (from.y() + from.height() / 2) / pango::SCALE;
+        // Its lower edge goes there, so that the one selected is over the
+        // date. The popover itself has no height before it is shown.
+        let names = wheel.names.iter();
+        let names = names.map(|name| name.measure(gtk::Orientation::Vertical, -1).1);
+        let height = names.sum::<i32>() + 2 * AROUND;
+        let rect = gdk::Rectangle::new(
+            left + from.x() / pango::SCALE,
+            middle + height / 2,
+            widest / pango::SCALE,
+            1,
+        );
+        wheel.popover.set_pointing_to(Some(&rect));
+    }
+
+    fn step_wheel(&self, later: bool) {
+        self.step(self.part.get(), later);
+        if let Some(wheel) = self.wheel.get() {
+            self.turn(wheel);
+        }
+    }
+
+    /// Closes the wheel, and what is typed goes to the field.
+    fn type_on(&self, keys: &gtk::EventControllerKey) {
+        let field = self.focus.take().and_then(|field| field.upgrade());
+        if let Some(wheel) = self.wheel.get() {
+            wheel.popover.popdown();
+        }
+        if let Some(field) = field {
+            field.grab_focus();
+            keys.forward(&field);
+        }
+    }
+
+    fn new_wheel(self: &Rc<Self>) -> Wheel {
+        let names = std::array::from_fn(|_| gtk::Button::new());
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for name in &names {
+            column.append(name);
+        }
+        names[1].add_css_class("selected");
         let popover = gtk::Popover::builder()
-            .child(&scroller)
+            .child(&column)
             .has_arrow(false)
             .position(gtk::PositionType::Top)
             .build();
-        popover.add_css_class("date-list");
+        popover.add_css_class("date-wheel");
         popover.set_parent(&self.label);
+        for (name, later) in [(&names[0], false), (&names[2], true)] {
+            name.set_focusable(false);
+            let me = Rc::downgrade(self);
+            name.connect_clicked(move |_| {
+                if let Some(me) = me.upgrade() {
+                    me.step_wheel(later);
+                }
+            });
+        }
+        let shown = popover.downgrade();
+        names[1].connect_clicked(move |_| {
+            if let Some(popover) = shown.upgrade() {
+                popover.popdown();
+            }
+        });
+        let scroll = scroll();
+        let me = Rc::downgrade(self);
+        scroll.connect_scroll(move |_, _, by| {
+            if let Some(me) = me.upgrade() {
+                me.step_wheel(by > 0.0);
+            }
+            glib::Propagation::Stop
+        });
+        column.add_controller(scroll);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let me = Rc::downgrade(self);
+        keys.connect_key_pressed(move |keys, key, _, _| {
+            let Some(me) = me.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let typed = key.to_unicode().filter(|c| !c.is_control() && *c != ' ');
+            match key {
+                gdk::Key::Up | gdk::Key::Down => me.step_wheel(key == gdk::Key::Down),
+                _ if typed.is_some() => me.type_on(keys),
+                _ => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
+        column.add_controller(keys);
         let shown = popover.downgrade();
         self.label.connect_destroy(move |_| {
             if let Some(popover) = shown.upgrade() {
@@ -288,23 +410,17 @@ impl Picker {
                 focus.grab_focus();
             }
         });
-        let me = Rc::downgrade(self);
-        view.connect_activate(move |_, at| {
-            let Some(me) = me.upgrade() else { return };
-            let (part, first) = me.listed.get();
-            if let Some(list) = me.list.get() {
-                list.popover.popdown();
-            }
-            if let Some(date) = with(me.date.get(), part, first + at as i32) {
-                (me.navigate)(Move::To(date));
-            }
-        });
-        List {
+        Wheel {
             popover,
+            column,
             names,
-            view,
         }
     }
+}
+
+fn scroll() -> gtk::EventControllerScroll {
+    use gtk::EventControllerScrollFlags as Flags;
+    gtk::EventControllerScroll::new(Flags::VERTICAL | Flags::DISCRETE)
 }
 
 #[cfg(test)]
@@ -341,13 +457,14 @@ mod tests {
     #[test]
     fn the_day_goes_back_where_the_month_is_shorter() {
         let date = |text: &str| text.parse::<NaiveDate>().unwrap();
-        for (from, part, value, to) in [
-            ("2026-12-31", Part::Month, 2, "2026-02-28"),
-            ("2026-12-31", Part::Month, 11, "2026-11-30"),
-            ("2028-02-29", Part::Year, 2027, "2027-02-28"),
-            ("2026-12-31", Part::Day, 1, "2026-12-01"),
+        for (from, part, later, to) in [
+            ("2026-12-31", Part::Day, true, "2027-01-01"),
+            ("2026-12-31", Part::Month, false, "2026-11-30"),
+            ("2026-12-31", Part::Month, true, "2027-01-31"),
+            ("2028-02-29", Part::Year, false, "2027-02-28"),
         ] {
-            assert_eq!(with(date(from), part, value), Some(date(to)), "{from}");
+            assert_eq!(next(date(from), part, later), Some(date(to)), "{from}");
         }
+        assert_eq!(next(NaiveDate::MAX, Part::Year, true), None);
     }
 }

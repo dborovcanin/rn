@@ -342,8 +342,13 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .frame popover listview > row {{ border-radius: {item}px; padding: 4px 8px; }}
 .frame popover listview > row:hover {{ background: {hover}; }}
 .frame popover listview > row:selected {{ background: {selected}; color: inherit; }}
-.frame popover.date-list > contents {{ font-size: 1em; }}
-.frame popover.date-list listview > row {{ padding: 3px 16px; }}
+.frame popover.date-wheel > contents {{ font-size: 1em; }}
+.frame popover.date-wheel button {{
+  background: transparent; border: none; box-shadow: none; outline: none; color: inherit;
+  border-radius: {item}px; min-height: 0; padding: 4px 10px; opacity: 0.55;
+}}
+.frame popover.date-wheel button:hover {{ background: {hover}; opacity: 1; }}
+.frame popover.date-wheel button.selected {{ color: {accent_hex}; font-weight: 600; opacity: 1; }}
 .chat-input entry selection, .messages label selection {{ background: {entry_selection}; }}
 @keyframes appear {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
 .dialog-shade {{
