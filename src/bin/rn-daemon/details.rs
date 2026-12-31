@@ -5,9 +5,9 @@
 
 use chrono::NaiveDate;
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk};
+use gtk4::{self as gtk, gdk, glib};
 use rn::markdown::edit::{self, Edit};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
 use styles::Styles;
@@ -81,8 +81,9 @@ pub struct Details {
 }
 
 impl Details {
-    /// `changed` is told of every other time and day typed.
-    pub fn new(changed: impl Fn(&str) + 'static) -> Self {
+    /// `changed` is told of every other time and day typed, `open` of the
+    /// address of a link to open.
+    pub fn new(changed: impl Fn(&str) + 'static, open: impl Fn(&str) + 'static) -> Self {
         let when = gtk::Text::new();
         when.add_css_class("item-when");
         when.set_hexpand(true);
@@ -93,7 +94,8 @@ impl Details {
             .build();
         let styles = Styles::follow(&text);
         styles.titled.set(true);
-        text.add_controller(ticks(&text));
+        text.add_controller(clicks(&text, &styles, open));
+        point(&text, &styles);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
@@ -134,7 +136,7 @@ impl Details {
         self.when.set_text(&when);
         self.opened.replace(Some(Opened { id, day, when }));
         self.root.set_visible(true);
-        styles::match_color(&self.text);
+        self.styles.match_text(&self.text, self.when.color());
         self.set_text(text);
         self.text.grab_focus();
     }
@@ -298,27 +300,98 @@ fn change(view: &gtk::TextView, text: &str, edit: Edit) {
     view.scroll_mark_onscreen(&buffer.get_insert());
 }
 
-/// Ctrl+click on a task's checkbox ticks it off, or not again.
-fn ticks(view: &gtk::TextView) -> gtk::GestureClick {
+/// The letter there, in the coordinates of a widget.
+fn letter(view: &gtk::TextView, x: f64, y: f64) -> Option<gtk::TextIter> {
+    let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
+    view.iter_at_location(x, y)
+}
+
+/// Ctrl+click on a link opens it, and on a task's checkbox ticks it off, or not
+/// again.
+fn clicks(
+    view: &gtk::TextView,
+    styles: &Rc<Styles>,
+    open: impl Fn(&str) + 'static,
+) -> gtk::GestureClick {
     let click = gtk::GestureClick::new();
     click.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let view = view.downgrade();
+    let (view, styles) = (view.downgrade(), styles.clone());
     click.connect_pressed(move |click, _, x, y| {
-        let state = click.current_event_state();
         let Some(view) = view.upgrade() else { return };
-        let (x, y) = view.window_to_buffer_coords(gtk::TextWindowType::Widget, x as i32, y as i32);
-        let Some(iter) = view.iter_at_location(x, y) else {
+        let state = click.current_event_state();
+        if !state.contains(gdk::ModifierType::CONTROL_MASK) {
+            return;
+        }
+        let Some(iter) = letter(&view, x, y) else {
             return;
         };
+        let buffer = view.buffer();
+        if let Some(address) = styles.link_at(&buffer, &iter) {
+            click.set_state(gtk::EventSequenceState::Claimed);
+            return open(&address);
+        }
         let (text, _) = selection(&view);
-        let at = view
-            .buffer()
-            .text(&view.buffer().start_iter(), &iter, true)
-            .len();
-        if state.contains(gdk::ModifierType::CONTROL_MASK) && edit::is_checkbox(&text, at) {
+        let at = buffer.text(&buffer.start_iter(), &iter, true).len();
+        if edit::is_checkbox(&text, at) {
             click.set_state(gtk::EventSequenceState::Claimed);
             change(&view, &text, edit::toggle_task(&text, at..at));
         }
     });
     click
+}
+
+/// With Ctrl the mouse is a hand over a link. Without it a link tells what it
+/// opens.
+fn point(view: &gtk::TextView, styles: &Rc<Styles>) {
+    let mouse: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+    let show = {
+        let (view, mouse) = (view.downgrade(), mouse.clone());
+        move |ctrl: bool| {
+            let (Some(view), Some((x, y))) = (view.upgrade(), mouse.get()) else {
+                return;
+            };
+            let hand = ctrl && letter(&view, x, y).is_some_and(|iter| styles::is_link(&iter));
+            let name = if hand { "pointer" } else { "text" };
+            if view.cursor().and_then(|cursor| cursor.name()).as_deref() != Some(name) {
+                view.set_cursor_from_name(Some(name));
+            }
+        }
+    };
+    let motion = gtk::EventControllerMotion::new();
+    let (at, moved) = (mouse.clone(), show.clone());
+    motion.connect_motion(move |motion, x, y| {
+        at.set(Some((x, y)));
+        let state = motion.current_event_state();
+        moved(state.contains(gdk::ModifierType::CONTROL_MASK));
+    });
+    motion.connect_leave(move |_| mouse.set(None));
+    view.add_controller(motion);
+
+    let keys = gtk::EventControllerKey::new();
+    let is_ctrl = |key| matches!(key, gdk::Key::Control_L | gdk::Key::Control_R);
+    let pressed = show.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if is_ctrl(key) {
+            pressed(true);
+        }
+        glib::Propagation::Proceed
+    });
+    keys.connect_key_released(move |_, key, _, _| {
+        if is_ctrl(key) {
+            show(false);
+        }
+    });
+    view.add_controller(keys);
+
+    view.set_has_tooltip(true);
+    let styles = styles.clone();
+    view.connect_query_tooltip(move |view, x, y, _, tooltip| {
+        let Some(iter) = letter(view, x.into(), y.into()) else {
+            return false;
+        };
+        let address = styles.link_at(&view.buffer(), &iter);
+        let text = address.map(|address| format!("{address}\nCtrl+click to open"));
+        tooltip.set_text(text.as_deref());
+        text.is_some()
+    });
 }

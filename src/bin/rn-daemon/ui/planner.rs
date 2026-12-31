@@ -452,11 +452,18 @@ impl Launcher {
     fn show_details(self: &Rc<Self>, id: Option<i64>, day: NaiveDate, draft: &Draft, text: &str) {
         let details = self.details.get_or_init(|| {
             let me = self.me.clone();
-            let details = Details::new(move |when| {
+            let changed = move |when: &str| {
                 if let Some(this) = me.upgrade().filter(|this| this.details_open()) {
                     this.show_when(when);
                 }
-            });
+            };
+            let me = self.me.clone();
+            let open = move |address: &str| {
+                if let Some(this) = me.upgrade() {
+                    this.open_url(address);
+                }
+            };
+            let details = Details::new(changed, open);
             self.body.prepend(&details.root);
             details
         });

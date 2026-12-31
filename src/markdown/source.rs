@@ -1,7 +1,7 @@
 //! Markdown as it is typed: how each part of the source looks, and a line of it
 //! without its markup. All positions are bytes.
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd};
 use std::ops::Range;
 
 /// Text longer than this is left plain: the window would not keep up with
@@ -22,12 +22,18 @@ pub enum Look {
     Italic,
     Code,
     Strike,
+    /// `[text](address)`, or only an address.
+    Link,
     /// The text of a task that is ticked off.
     Done,
     /// What only says how the rest looks: `#`, `- [ ]`.
     Marker,
     /// The same around a part of a line: `**`, `` ` ``.
     Edge,
+}
+
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
 /// The parts of `text` that do not look plain; they can overlap.
@@ -37,9 +43,13 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
         return looks;
     }
     let line_end = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let (mut line, mut in_line) = (line_end(0), 0);
-    for (event, range) in Parser::new_ext(text, options).into_offset_iter() {
+    // Where the text of a link ends so far.
+    let mut label = None;
+    for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
+        if let Some(end) = label.as_mut().filter(|_| !matches!(event, Event::End(_))) {
+            *end = range.end.max(*end);
+        }
         let part = &text[range.clone()];
         // `markers` characters of markup at both ends.
         let mut inline = |look, markers: usize| {
@@ -48,17 +58,35 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
             }
             in_line += 1;
             if in_line > MOST_IN_LINE {
-                return;
+                return false;
             }
             looks.push((range.clone(), look));
             looks.push((range.start..range.start + markers, Look::Edge));
             looks.push((range.end - markers..range.end, Look::Edge));
+            true
         };
         match event {
-            Event::Start(Tag::Strong) => inline(Look::Bold, 2),
-            Event::Start(Tag::Emphasis) => inline(Look::Italic, 1),
-            Event::Start(Tag::Strikethrough) => inline(Look::Strike, run(part.chars(), '~').min(2)),
-            Event::Code(_) => inline(Look::Code, run(part.chars(), '`')),
+            Event::Start(Tag::Strong) => _ = inline(Look::Bold, 2),
+            Event::Start(Tag::Emphasis) => _ = inline(Look::Italic, 1),
+            Event::Start(Tag::Strikethrough) => {
+                inline(Look::Strike, run(part.chars(), '~').min(2));
+            }
+            Event::Code(_) => _ = inline(Look::Code, run(part.chars(), '`')),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) if address(link_type, &dest_url).is_some() => {
+                label = inline(Look::Link, 0).then_some(range.start + 1);
+            }
+            Event::End(TagEnd::Link) => {
+                // Without a text nothing of it would be left to see.
+                let end = label.take().filter(|end| *end > range.start + 1);
+                if let Some(end) = end.filter(|end| text[*end..].starts_with([']', '>'])) {
+                    looks.push((range.start..range.start + 1, Look::Edge));
+                    looks.push((end..range.end, Look::Edge));
+                }
+            }
             // A line of `-` under a text makes that a heading too, which would
             // jump up for a moment whenever a list is begun.
             Event::Start(Tag::Heading { level, .. }) if part.starts_with('#') => {
@@ -108,7 +136,90 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
         }
     }
     looks.retain(|(range, _)| !range.is_empty());
+    let taken = looks.iter();
+    let taken = taken.filter(|(_, look)| matches!(look, Look::Link | Look::Code));
+    let taken: Vec<_> = taken.map(|(range, _)| range.clone()).collect();
+    let mut bare = bare_addresses(text);
+    bare.retain(|at| taken.iter().all(|r| r.end <= at.start || at.end <= r.start));
+    if !bare.is_empty() {
+        // `_` and `*` in an address are letters of it.
+        let inside = |range: &Range<usize>| {
+            let within = |at: &Range<usize>| at.start <= range.start && range.end <= at.end;
+            bare.iter().any(within)
+        };
+        looks.retain(|(range, look)| {
+            let inline = matches!(look, Look::Bold | Look::Italic | Look::Strike | Look::Edge);
+            !(inline && inside(range))
+        });
+        looks.extend(bare.into_iter().map(|range| (range, Look::Link)));
+    }
     looks
+}
+
+/// What a link to `target` opens, if a browser or a mail program can.
+fn address(kind: LinkType, target: &str) -> Option<String> {
+    let known = |scheme: &str| target.len() > scheme.len() && target.starts_with(scheme);
+    match kind {
+        LinkType::Email => Some(format!("mailto:{target}")),
+        _ if ["https://", "http://", "mailto:"].into_iter().any(known) => Some(target.into()),
+        _ => None,
+    }
+}
+
+/// The web addresses in `text`, without what ends a sentence after them.
+fn bare_addresses(text: &str) -> Vec<Range<usize>> {
+    let (mut found, mut from) = (Vec::new(), 0);
+    for line in text.split_inclusive('\n') {
+        let mut end = 0;
+        for (at, _) in line.match_indices("http").take(MOST_IN_LINE) {
+            let rest = &line[at..];
+            let scheme = ["https://", "http://"].into_iter();
+            let Some(scheme) = scheme.into_iter().find(|s| rest.starts_with(s)) else {
+                continue;
+            };
+            if at < end || line[..at].ends_with(char::is_alphanumeric) {
+                continue;
+            }
+            let stop = |c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`');
+            let mut url = &rest[..rest.find(stop).unwrap_or(rest.len())];
+            while let Some(last) = url.chars().next_back() {
+                let more = |close, open| url.matches(close).count() > url.matches(open).count();
+                let extra = match last {
+                    ')' => more(')', '('),
+                    ']' => more(']', '['),
+                    _ => ".,;:!?'*_~|\\".contains(last),
+                };
+                if !extra {
+                    break;
+                }
+                url = &url[..url.len() - last.len_utf8()];
+            }
+            if url.len() > scheme.len() {
+                end = at + url.len();
+                found.push(from + at..from + end);
+            }
+        }
+        from += line.len();
+    }
+    found
+}
+
+/// The address that the link at `at` opens.
+pub fn link_at(text: &str, at: usize) -> Option<String> {
+    let events = Parser::new_ext(text, options()).into_offset_iter();
+    for (event, _) in events.filter(|(_, range)| range.contains(&at)) {
+        match event {
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) => return address(link_type, &dest_url),
+            Event::Code(_) | Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) => return None,
+            _ => {}
+        }
+    }
+    let bare = bare_addresses(text).into_iter().find(|r| r.contains(&at));
+    bare.map(|range| text[range].into())
 }
 
 /// Each edge among `looks`, and what it is an edge of, with all that is in:
@@ -119,7 +230,9 @@ pub fn edges(looks: &[(Range<usize>, Look)]) -> Vec<(Range<usize>, Range<usize>)
     for (range, look) in looks {
         match look {
             Look::Edge => edges.push((range.clone(), whole.clone())),
-            Look::Bold | Look::Italic | Look::Strike | Look::Code if range.start >= whole.end => {
+            Look::Bold | Look::Italic | Look::Strike | Look::Code | Look::Link
+                if range.start >= whole.end =>
+            {
                 whole = range.clone();
             }
             _ => {}

@@ -73,6 +73,51 @@ fn lists_quotes_and_code_blocks_have_their_markers() {
 }
 
 #[test]
+fn links_are_found_with_what_they_open() {
+    let text = "[a **b**](https://c.d/_e_ \"t\"), <https://f.g>, (see http://h.i/j_(k)_l). \
+                `http://m` [n](o.p) [](http://q) **https://r.s/*t*u**";
+    let links = [
+        "[a **b**](https://c.d/_e_ \"t\")",
+        "<https://f.g>",
+        "[](http://q)",
+        "http://h.i/j_(k)_l",
+        "https://r.s/*t*u",
+    ];
+    assert_eq!(parts(text, Look::Link), links);
+    assert_eq!(parts(text, Look::Italic), [""; 0]);
+    let edges = edges(&looks(text));
+    let edges: Vec<&str> = edges.iter().map(|(at, _)| &text[at.clone()]).collect();
+    let expected = [
+        "**",
+        "**",
+        "[",
+        "](https://c.d/_e_ \"t\")",
+        "<",
+        ">",
+        "`",
+        "`",
+        "**",
+        "**",
+    ];
+    assert_eq!(edges, expected);
+    let opens = |part: &str| link_at(text, text.find(part).unwrap());
+    for (part, address) in [
+        ("b**", "https://c.d/_e_"),
+        ("f.g", "https://f.g"),
+        ("j_(", "http://h.i/j_(k)_l"),
+        ("t*u", "https://r.s/*t*u"),
+    ] {
+        assert_eq!(opens(part).as_deref(), Some(address), "{part}");
+    }
+    for none in ["see", "). ", "http://m", "n]("] {
+        assert_eq!(opens(none), None, "{none}");
+    }
+    assert_eq!(link_at("<a@b.c>", 2).as_deref(), Some("mailto:a@b.c"));
+    assert_eq!(link_at("```\nhttp://a\n```", 6), None);
+    assert!(looks("http:// xhttp://a [a](javascript:b)").is_empty());
+}
+
+#[test]
 fn a_line_is_told_without_its_markup() {
     for (line, expected) in [
         ("# Agenda", "Agenda"),

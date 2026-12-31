@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 /// Later ones win where they overlap.
-const LOOKS: [Look; 11] = [
+const LOOKS: [Look; 12] = [
     Look::Quote,
     Look::Title,
     Look::Heading,
@@ -21,6 +21,7 @@ const LOOKS: [Look; 11] = [
     Look::Italic,
     Look::Code,
     Look::Strike,
+    Look::Link,
     Look::Done,
     Look::Marker,
     Look::Edge,
@@ -71,8 +72,8 @@ impl Untouched {
 pub struct Styles {
     /// What the tags say, in order.
     parts: RefCell<Vec<Part>>,
-    /// The edges of bold, italic, struck out text and code, hidden unless the
-    /// cursor or the selection touches that text.
+    /// The edges of bold, italic, struck out text, code and links, hidden
+    /// unless the cursor or the selection touches that text.
     edges: RefCell<Vec<Edge>>,
     /// Since the tags were right.
     untouched: Cell<Option<Untouched>>,
@@ -238,6 +239,37 @@ impl Styles {
             self.show_edges(buffer);
         }
     }
+
+    /// The address that the link at `at` opens.
+    pub fn link_at(&self, buffer: &gtk::TextBuffer, at: &gtk::TextIter) -> Option<String> {
+        if !is_link(at) {
+            return None;
+        }
+        let start = match self.titled.get() {
+            true => buffer.iter_at_line(1)?,
+            false => buffer.start_iter(),
+        };
+        let text = buffer.text(&start, &buffer.end_iter(), true);
+        source::link_at(&text, buffer.text(&start, at, true).len())
+    }
+
+    /// Has links be `accent`, and the faint parts go with the color of the
+    /// text.
+    pub fn match_text(&self, view: &gtk::TextView, accent: gdk::RGBA) {
+        let mut faint = view.color();
+        faint.set_alpha(0.45);
+        let tag = |name: &str| view.buffer().tag_table().lookup(name).expect("a tag");
+        for look in [Look::Marker, Look::Edge, Look::Done] {
+            tag(&format!("{look:?}")).set_foreground_rgba(Some(&faint));
+        }
+        tag("Link").set_foreground_rgba(Some(&accent));
+    }
+}
+
+pub fn is_link(at: &gtk::TextIter) -> bool {
+    let tags = at.tags();
+    tags.iter()
+        .any(|tag| tag.name().is_some_and(|name| name == "Link"))
 }
 
 /// `edited`, and with it every part that is only in one of `before` and `now`,
@@ -263,16 +295,6 @@ fn stale(edited: Range<i32>, before: &[Part], now: &[Part]) -> Range<i32> {
     }
 }
 
-/// Has the faint parts of `view` go with the color of its text.
-pub fn match_color(view: &gtk::TextView) {
-    let mut faint = view.color();
-    faint.set_alpha(0.45);
-    for look in [Look::Marker, Look::Edge, Look::Done] {
-        let tag = view.buffer().tag_table().lookup(&format!("{look:?}"));
-        tag.expect("a tag").set_foreground_rgba(Some(&faint));
-    }
-}
-
 fn tag(look: Look) -> gtk::TextTag {
     let tag = gtk::TextTag::new(Some(&format!("{look:?}")));
     let large = |scale| {
@@ -290,7 +312,11 @@ fn tag(look: Look) -> gtk::TextTag {
             tag.set_family(Some("monospace"));
             tag.set_background_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.2)));
         }
-        Look::Marker | Look::Edge => tag.set_strikethrough(false),
+        Look::Link => tag.set_underline(pango::Underline::Single),
+        Look::Marker | Look::Edge => {
+            tag.set_strikethrough(false);
+            tag.set_underline(pango::Underline::None);
+        }
     }
     tag
 }
@@ -360,9 +386,31 @@ pub mod tests {
     }
 
     fn edit_at_random(titled: bool) {
-        const TYPED: [&str; 18] = [
-            "a", " ", "*", "**", "`", "~~", "\n", "\n\n", "- [x] ", "- ", "# ", "> ", "ž", "```\n",
-            "**b**", "*c d*", "`e`", "***",
+        const TYPED: [&str; 24] = [
+            "a",
+            " ",
+            "*",
+            "**",
+            "`",
+            "~~",
+            "\n",
+            "\n\n",
+            "- [x] ",
+            "- ",
+            "# ",
+            "> ",
+            "ž",
+            "```\n",
+            "**b**",
+            "*c d*",
+            "`e`",
+            "***",
+            "- [ ] ",
+            "1. [ ] ",
+            "[f](http://g)",
+            "[",
+            "](http://h) ",
+            "https://i_j_",
         ];
         let mut seed: u32 = 7;
         let mut random = move |below: usize| {

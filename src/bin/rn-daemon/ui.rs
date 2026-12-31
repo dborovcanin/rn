@@ -3019,6 +3019,14 @@ impl Launcher {
         field.set_position(-1);
     }
 
+    /// Opens `url` with the program that is set for it.
+    fn open_url(self: &Rc<Self>, url: &str) {
+        if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.into()], &[]) {
+            eprintln!("rn: cannot open {url}: {error}");
+        }
+        self.hide();
+    }
+
     fn hide(self: &Rc<Self>) {
         self.hide_with_pick(None);
     }
@@ -4807,12 +4815,7 @@ impl Launcher {
             }
             Action::Select(value) => self.select(value, second),
             Action::Countdown(_) => {}
-            Action::OpenUrl(url) => {
-                if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
-                    eprintln!("rn: cannot open {url}: {error}");
-                }
-                self.hide();
-            }
+            Action::OpenUrl(url) => self.open_url(&url),
             Action::OpenEngine(i) => self.open_engine_view(i, ""),
             Action::WeatherPlace(i) => {
                 self.places.replace(None);
