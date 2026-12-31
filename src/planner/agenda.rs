@@ -44,9 +44,60 @@ impl Planner {
     }
 }
 
-/// What of `items`, with their `texts`, is overdue at `now`, then what is to
-/// come, each by time. Only those that `query` finds, unless it is blank. The
-/// error says why the texts cannot be searched.
+/// What of `items` is overdue at `now`, then what is to come, each by time.
+pub fn to_do(items: &[Item], now: i64) -> Vec<Listed<'_>> {
+    let today = local_day(now);
+    let mut listed: Vec<Listed> = items
+        .iter()
+        .filter_map(|item| item.to_do(today?, now))
+        .collect();
+    listed.sort_by_key(due_order);
+    listed
+}
+
+/// What `to_do` lists, then the other `items`, the latest first. A repeat is on
+/// its next day, or on its first if it has none.
+pub fn all(items: &[Item], now: i64) -> Vec<Listed<'_>> {
+    let today = local_day(now);
+    let (mut listed, mut others) = (Vec::new(), Vec::new());
+    for item in items {
+        match today.and_then(|today| item.to_do(today, now)) {
+            Some(open) => listed.push(open),
+            None => others.push(Listed::on(item, item.day)),
+        }
+    }
+    listed.sort_by_key(due_order);
+    others.sort_by_key(|l| Reverse((l.day, l.item.time)));
+    listed.append(&mut others);
+    listed
+}
+
+fn due_order(l: &Listed) -> (bool, NaiveDate, bool, Option<NaiveTime>) {
+    (!l.overdue, l.day, l.item.time.is_none(), l.item.time)
+}
+
+/// How well a title matches, if it does.
+type Title = Option<(Fit, u32)>;
+
+/// Those of `items` that `query` finds, by their titles or else their `texts`,
+/// in their order. The error says why the texts cannot be searched.
+fn matching<'a>(
+    items: &'a [Item],
+    texts: &Texts,
+    query: &str,
+    ranker: &mut Ranker,
+) -> Result<Vec<(&'a Item, Title)>, String> {
+    let stored = texts.with_words(query)?;
+    // The store may not have yet what was changed here.
+    let in_text = |item: &Item| match &item.details {
+        Some(details) => words_start(details, query).is_some(),
+        None => stored.binary_search(&item.id).is_ok(),
+    };
+    let found = ranker.find(items, query, in_text).into_iter();
+    Ok(found.map(|(i, title)| (&items[i], title)).collect())
+}
+
+/// What of `to_do` the `query` finds; all for a blank one.
 pub fn agenda<'a>(
     items: &'a [Item],
     texts: &Texts,
@@ -54,62 +105,24 @@ pub fn agenda<'a>(
     now: i64,
     ranker: &mut Ranker,
 ) -> Result<Vec<Listed<'a>>, String> {
-    let listed = open(items, now);
-    let found = matching(&listed, texts, query, ranker)?.into_iter();
-    Ok(found.map(|(l, _)| l).collect())
-}
-
-/// `agenda` for a blank query.
-fn open(items: &[Item], now: i64) -> Vec<Listed<'_>> {
-    let mut listed: Vec<Listed> = items
-        .iter()
-        .filter_map(|item| {
-            let day = item.open_day(now)?;
-            let overdue = item.at(day).is_some_and(|at| at <= now);
-            Some(Listed {
-                overdue,
-                ..Listed::on(item, day)
-            })
-        })
-        .collect();
-    listed.sort_by_key(|l| (!l.overdue, l.day, l.item.time.is_none(), l.item.time));
-    listed
-}
-
-/// How well a title matches, if it does.
-type Title = Option<(Fit, u32)>;
-
-/// Those of `listed` that `query` finds, in their order, with how well their
-/// titles match, if they do; all for a blank one.
-fn matching<'a>(
-    listed: &[Listed<'a>],
-    texts: &Texts,
-    query: &str,
-    ranker: &mut Ranker,
-) -> Result<Vec<(Listed<'a>, Title)>, String> {
     if query.trim().is_empty() {
-        return Ok(listed.iter().map(|l| (*l, None)).collect());
+        return Ok(to_do(items, now));
     }
-    let stored = texts.with_words(query)?;
-    // The store may not have yet what was changed here.
-    let in_text = |l: &Listed| match &l.item.details {
-        Some(details) => words_start(details, query).is_some(),
-        None => stored.binary_search(&l.item.id).is_ok(),
-    };
-    let found = ranker.find(listed, query, in_text).into_iter();
-    let listed = |i: usize, in_details| Listed {
-        in_details,
-        ..listed[i]
-    };
-    Ok(found
-        .map(|(i, title)| (listed(i, title.is_none()), title))
-        .collect())
+    let today = local_day(now);
+    let found = matching(items, texts, query, ranker)?.into_iter();
+    let listed = found.filter_map(|(item, title)| {
+        Some(Listed {
+            in_details: title.is_none(),
+            ..item.to_do(today?, now)?
+        })
+    });
+    let mut listed: Vec<Listed> = listed.collect();
+    listed.sort_by_key(due_order);
+    Ok(listed)
 }
 
-/// Those of all `items` that `query` finds, past and done too: the best titles
-/// first, then those found by their details, and of the same the one edited
-/// last. For a blank query what `agenda` lists, then the others, the latest
-/// first. A repeat is on its next day, or on its first if it has none.
+/// What of `all` the `query` finds: the best titles first, then those found by
+/// their details, and of the same the one edited last.
 pub fn search<'a>(
     items: &'a [Item],
     texts: &Texts,
@@ -117,17 +130,20 @@ pub fn search<'a>(
     now: i64,
     ranker: &mut Ranker,
 ) -> Result<Vec<Listed<'a>>, String> {
-    let mut listed = open(items, now);
-    let others = items.iter().filter(|item| item.open_day(now).is_none());
-    let mut others: Vec<Listed> = others.map(|item| Listed::on(item, item.day)).collect();
-    others.sort_by_key(|l| Reverse((l.day, l.item.time)));
-    listed.append(&mut others);
     if query.trim().is_empty() {
-        return Ok(listed);
+        return Ok(all(items, now));
     }
-    let mut found = matching(&listed, texts, query, ranker)?;
-    found.sort_by_key(|(l, title)| Reverse((*title, l.item.edited_at)));
-    Ok(found.into_iter().map(|(l, _)| l).collect())
+    let today = local_day(now);
+    let mut found = matching(items, texts, query, ranker)?;
+    found.sort_by_key(|(item, title)| Reverse((*title, item.edited_at)));
+    let listed = found.into_iter().map(|(item, title)| {
+        let open = today.and_then(|today| item.open_day(today, now));
+        Listed {
+            in_details: title.is_none(),
+            ..Listed::on(item, open.unwrap_or(item.day))
+        }
+    });
+    Ok(listed.collect())
 }
 
 impl<'a> Listed<'a> {
@@ -165,7 +181,10 @@ impl Listed<'_> {
     /// More about it, in so many `lines`: until when it is put off, how it
     /// repeats, and how its details start, or go on where `query` found it.
     pub fn about(&self, texts: &Texts, query: &str, now: i64, lines: usize) -> String {
-        let details = texts.of(self.item).unwrap_or_default();
+        let details = match self.in_details {
+            true => texts.of(self.item).unwrap_or_default(),
+            false => texts.start_of(self.item),
+        };
         let found = self.in_details.then(|| words_start(&details, query));
         let details = match found.flatten() {
             Some(at) => around(&details, at, lines),
@@ -203,9 +222,9 @@ fn shown(text: &str) -> String {
     plain(&line[..end.map_or(line.len(), |(end, _)| end)])
 }
 
-impl rank::Item for Listed<'_> {
+impl rank::Item for Item {
     fn name(&self) -> &str {
-        &self.item.title
+        &self.title
     }
 
     fn haystack(&self) -> &str {
@@ -226,14 +245,21 @@ pub fn when(day: NaiveDate, time: Option<NaiveTime>) -> String {
 }
 
 impl Item {
+    fn to_do(&self, today: NaiveDate, now: i64) -> Option<Listed<'_>> {
+        let day = self.open_day(today, now)?;
+        Some(Listed {
+            overdue: self.at(day).is_some_and(|at| at <= now),
+            ..Listed::on(self, day)
+        })
+    }
+
     /// The day it is still to be done on: one not ticked off, from today on or
     /// put off, or that of a reminder overdue for a few days at most.
-    fn open_day(&self, now: i64) -> Option<NaiveDate> {
+    fn open_day(&self, today: NaiveDate, now: i64) -> Option<NaiveDate> {
         let shown = self.shown_day();
         if self.snoozed(shown, now).is_some() {
             return Some(shown);
         }
-        let today = local_day(now)?;
         let Some(repeat) = self.repeat else {
             let overdue = self.time.map_or(0, |_| OVERDUE_DAYS);
             let from = today.checked_sub_signed(TimeDelta::days(overdue))?;

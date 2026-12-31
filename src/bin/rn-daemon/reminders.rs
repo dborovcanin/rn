@@ -314,7 +314,7 @@ fn short(text: &str) -> Cow<'_, str> {
 
 fn one(planner: &Planner, item: &Item, when: &str) -> Notice {
     let mut body = when.to_string();
-    let details = planner.texts().of(item).unwrap_or_default();
+    let details = planner.texts().start_of(item);
     for line in details.lines().take(LISTED) {
         body.push('\n');
         body.push_str(&glib::markup_escape_text(&plain(&short(line))));

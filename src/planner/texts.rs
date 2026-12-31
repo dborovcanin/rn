@@ -4,7 +4,11 @@
 
 use super::{Item, store};
 use rusqlite::Connection;
+use std::io::Read;
 use std::path::Path;
+
+/// Bytes that `start_of` reads.
+const MOST_OF_START: u64 = 4096;
 
 #[derive(Default)]
 pub struct Texts {
@@ -33,6 +37,29 @@ impl Texts {
             query.query_row([item.id], |row| row.get(0))
         };
         read().map_err(|e: rusqlite::Error| e.to_string())
+    }
+
+    /// How the details of `item` start: enough for a few lines, without
+    /// reading all of a long one.
+    pub fn start_of(&self, item: &Item) -> String {
+        if item.details.is_some() {
+            return self.of(item).unwrap_or_default();
+        }
+        let Some(store) = &self.store else {
+            return String::new();
+        };
+        let read = || -> Option<String> {
+            let main = rusqlite::MAIN_DB;
+            let blob = store.blob_open(main, "items", "details", item.id, true);
+            let mut start = Vec::new();
+            blob.ok()?
+                .take(MOST_OF_START)
+                .read_to_end(&mut start)
+                .ok()?;
+            // The last letter can be cut in two.
+            Some(start.utf8_chunks().next()?.valid().into())
+        };
+        read().unwrap_or_default()
     }
 
     /// The ids, in order, of the items whose stored details have words that

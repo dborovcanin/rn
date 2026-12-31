@@ -6,7 +6,7 @@ use crate::details::Edited;
 use crate::item_search::{ItemQuery, ItemsFound};
 use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
-use rn::planner::{Draft, Item, Listed, Place, Planner, agenda, search, when};
+use rn::planner::{Draft, Item, Listed, Place, Planner, all, to_do, when};
 
 /// The least width, at the default text size, with room for both.
 const BESIDE_FROM: f32 = 640.0;
@@ -26,8 +26,8 @@ enum Typed {
 }
 
 impl Launcher {
-    /// `None` while the field is empty, unless it searches. What the calendar answers is no item,
-    /// but for a time alone, after which a title can follow.
+    /// `None` while the field is empty, unless it searches. What the calendar
+    /// answers is no item, but for a time alone, after which a title can follow.
     fn typed(&self) -> Option<Typed> {
         let (text, now) = (self.entry.text(), Local::now());
         if self.searching.get() {
@@ -151,9 +151,7 @@ impl Launcher {
         let now = clipboard::now();
         let all = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
-                let ranker = &mut self.ranker.borrow_mut();
-                let all =
-                    search(planner.items(), planner.texts(), "", now, ranker).unwrap_or_default();
+                let all = all(planner.items(), now);
                 all.iter().map(Listed::place).collect()
             })
         });
@@ -356,9 +354,7 @@ impl Launcher {
         let now = clipboard::now();
         let listed = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
-                let ranker = &mut self.ranker.borrow_mut();
-                let listed =
-                    agenda(planner.items(), planner.texts(), "", now, ranker).unwrap_or_default();
+                let listed = to_do(planner.items(), now);
                 let overdue = listed.iter().filter(|l| l.overdue).count();
                 (listed.iter().map(Listed::place).collect(), overdue)
             })
@@ -790,9 +786,7 @@ impl Launcher {
                     items.map(|item| Listed::on(item, day).place()).collect();
                 self.day_items.set(places.len());
                 if beside {
-                    let ranker = &mut self.ranker.borrow_mut();
-                    let mut others = agenda(planner.items(), planner.texts(), "", now, ranker)
-                        .unwrap_or_default();
+                    let mut others = to_do(planner.items(), now);
                     // A repeat is not told of twice.
                     others.retain(|l| l.day != day && !l.item.falls_on(day));
                     overdue = others.iter().filter(|l| l.overdue).count();

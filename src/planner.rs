@@ -9,7 +9,7 @@ mod repeat;
 mod store;
 mod texts;
 
-pub use agenda::{Listed, Place, agenda, search, when};
+pub use agenda::{Listed, Place, agenda, all, search, to_do, when};
 pub use due::Due;
 pub use parse::{Draft, parse, parse_when};
 pub use repeat::Repeat;

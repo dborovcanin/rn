@@ -386,6 +386,33 @@ fn stored_details_are_found_by_how_their_words_start() {
 }
 
 #[test]
+fn items_are_read_without_their_details() {
+    let conn = store::in_memory().unwrap();
+    let plan = format!("EXPLAIN QUERY PLAN {}", store::LISTED);
+    let plan: String = conn.query_row(&plan, [], |row| row.get("detail")).unwrap();
+    assert_eq!(plan, "SCAN items USING COVERING INDEX items_listed");
+}
+
+#[test]
+fn of_long_details_only_the_start_is_read() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    // The last letter within the limit is cut in two.
+    let long = format!("a{}", "č".repeat(5000));
+    let ids = [long.as_str(), "short", ""].map(|text| {
+        let id = planner.add(draft("note"), 0);
+        planner.set_details(id, text);
+        id
+    });
+    drop(planner);
+    let planner = dir.open().unwrap();
+    let starts = ids.map(|id| planner.texts().start_of(planner.get(id).unwrap()));
+    assert_eq!(starts[0], format!("a{}", "č".repeat(2047)));
+    assert_eq!(starts[1..], ["short", ""]);
+    assert_eq!(planner.texts().of(planner.get(ids[0]).unwrap()), Ok(long));
+}
+
+#[test]
 fn what_can_be_kept_nowhere_is_an_error() {
     let dir = Dir::new();
     let mut planner = dir.open().unwrap();

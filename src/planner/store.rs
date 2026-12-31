@@ -24,6 +24,8 @@ const BUSY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 })
 /// day of a repeat that is done or left out. `words` finds an item by its
 /// details, of which it has no copy, nor where in them a word is. It finds
 /// letters by those without an accent, but does not know that of a đ.
+/// `items_listed` has all that `load` reads: from the table it would have to
+/// read past the details of every item.
 const SCHEMA: &str = "
 CREATE TABLE items (
     id INTEGER PRIMARY KEY,
@@ -38,6 +40,9 @@ CREATE TABLE items (
     snoozed_until INTEGER,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX items_listed ON items (
+    id, title, day, time, rrule, done, handled_until, snoozed_until, updated_at
 );
 CREATE TABLE occurrences (
     item INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
@@ -244,16 +249,17 @@ fn supported(version: i64) -> Result<(), String> {
     }
 }
 
-/// Every item without its details, and the highest id there is. One that cannot be read is left
-/// out, and in the store.
+pub(super) const LISTED: &str =
+    "SELECT id, title, day, time, rrule, done, handled_until, snoozed_until, updated_at
+     FROM items ORDER BY id";
+
+/// Every item without its details, and the highest id there is. One that cannot
+/// be read is left out, and in the store.
 pub(super) fn load(conn: &Connection) -> Result<(Vec<Item>, i64), String> {
     let read = || -> rusqlite::Result<_> {
         let mut items = Vec::new();
         let mut last = 0;
-        let mut query = conn.prepare(
-            "SELECT id, title, day, time, rrule, done, handled_until, snoozed_until, updated_at
-             FROM items ORDER BY id",
-        )?;
+        let mut query = conn.prepare(LISTED)?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             last = row.get(0)?;

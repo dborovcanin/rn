@@ -417,7 +417,7 @@ impl RowList {
 
     /// Fills slots for the rows up to `end`, those past `filled` only.
     fn fill_to(&self, end: usize) {
-        self.make_to(end + PAGE);
+        self.make_to(end + 1);
         let rows = self.rows.borrow();
         let (from, end) = (self.filled.get(), end.min(rows.len()));
         if end <= from {
@@ -694,7 +694,7 @@ impl RowList {
     /// needed for now.
     pub fn set_long(&self, mut rows: Vec<Row>, mut more: More, keep_selection: bool) {
         let shown = if keep_selection { self.len() } else { 0 };
-        let wanted = shown.max(2 * PAGE);
+        let wanted = shown.max(PAGE + 1);
         rows.extend(more(wanted.saturating_sub(rows.len())));
         self.set(rows, keep_selection);
         self.more.replace(Some(more));
