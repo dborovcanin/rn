@@ -165,6 +165,7 @@ impl Details {
     }
 
     /// Which of the places found is shown, and how many there are.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn found(&self) -> String {
         self.find.told()
     }

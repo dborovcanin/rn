@@ -120,6 +120,7 @@ impl Find {
     }
 
     /// `2/17`, once there is something to find.
+    #[cfg(any(debug_assertions, feature = "diagnostics"))]
     pub fn told(&self) -> String {
         self.count.text().into()
     }
