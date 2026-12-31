@@ -1201,6 +1201,24 @@ fn rows_of_the_last_view_are_gone_while_the_next_searches() {
 }
 
 #[test]
+fn a_search_typed_before_the_planner_is_read_finds_its_items() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    for i in 0..2000 {
+        add_text(&mut prepared, &format!("2030-01-08 buy milk {i}"));
+    }
+    drop(prepared);
+    for (view, text) in [("calendar", "/milk 7"), ("reminders", "milk 7")] {
+        // The first command starts the daemon.
+        session.rn(&["open", view, text]);
+        session.wait_titles(view, |rows| rows.len() > 1);
+        quit(&session);
+    }
+}
+
+#[test]
 fn a_query_lists_no_more_than_its_limit() {
     let Some(session) = Session::try_start() else {
         return;

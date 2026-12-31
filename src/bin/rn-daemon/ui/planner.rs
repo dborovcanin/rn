@@ -846,12 +846,13 @@ impl Launcher {
                 self.show_day(self.calendar().date(), true);
             }
             Kind::Calendar => {
-                let (Some(Typed::Search(query)), Some(Action::Item { id, .. })) =
-                    (self.typed(), self.current_action())
-                else {
+                let Some(Typed::Search(query)) = self.typed() else {
                     return;
                 };
-                let id = (!self.rows_stale.get()).then_some(id);
+                let id = match self.current_action() {
+                    Some(Action::Item { id, .. }) if !self.rows_stale.get() => Some(id),
+                    _ => None,
+                };
                 self.list_found(&query, id);
             }
             _ => return,
