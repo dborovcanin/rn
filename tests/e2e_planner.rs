@@ -407,6 +407,7 @@ fn a_day_lists_its_items_beside_the_month() {
     assert_eq!(press("Left"), ["2027-01-03"]);
     assert_eq!(press("Right")[1], "standup|every weekday|*09:30");
     // An emptied field shows the day selected, not today.
+    press("Tab");
     session.rn(&["type", "2024-02-29"]);
     assert_eq!(of_day(shown(&session))[0], "2024-02-29");
     session.rn(&["type", ""]);
@@ -458,6 +459,16 @@ fn tab_goes_from_the_field_to_the_list_and_back() {
     selected("press", "Return");
     assert_eq!(session.rows()[0][2], "send invoice");
     selected("press", "Escape");
+    // What is typed there is searched in every item; Escape shows the month.
+    selected("type", "milk");
+    let found: Vec<_> = session
+        .rows()
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    assert_eq!(found, ["buy milk"]);
+    selected("press", "Escape");
+    assert!(calendar_date(&session).is_some());
     // An item being typed is not lost.
     selected("type", "call Ana");
     selected("press", "Tab");

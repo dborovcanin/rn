@@ -147,8 +147,9 @@ Usable day to day:
   understood and stay in the title. What the calendar answers itself, such as
   `9am Paris to London`, is no item.
 
-  Press `/` to search all items, past and done too, first in titles, then in
-  text. Escape, or Backspace with nothing typed, goes back to the month.
+  Press `/`, or type while the list has the focus, to search all items, past and
+  done too, first in titles, then in text. Escape, or Backspace with nothing
+  typed, goes back to the month.
 
   Return or a click opens an item to edit it. Above its text is when it is:
   Ctrl+D goes there, to type another day, time or repeat, or to leave the time

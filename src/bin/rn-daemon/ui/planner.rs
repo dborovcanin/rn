@@ -58,7 +58,6 @@ impl Launcher {
 
     pub(super) fn set_searching(&self, searching: bool) {
         if self.searching.replace(searching) != searching {
-            self.search_pill.set_visible(searching);
             self.update_calendar_placeholder();
         }
     }
@@ -69,9 +68,13 @@ impl Launcher {
         calendar && self.entry.text().starts_with('/')
     }
 
-    /// Searches for what follows the `/`, which goes.
-    pub(super) fn take_slash(&self) {
-        if self.slash_typed() {
+    /// Searches for what follows the `/`, which goes, or for what is typed
+    /// while a day's list has the keys.
+    pub(super) fn take_search(&self) {
+        if self.in_day.get() && !self.entry.text().is_empty() && !self.slash_typed() {
+            self.in_day.set(false);
+            self.set_searching(true);
+        } else if self.slash_typed() {
             let query = self.entry.text()[1..].to_string();
             self.in_day.set(false);
             self.set_searching(true);

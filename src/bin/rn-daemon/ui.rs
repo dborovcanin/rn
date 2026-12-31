@@ -3157,6 +3157,7 @@ impl Launcher {
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         self.rows.set_empty_text("");
         self.in_day.set(false);
+        self.search_pill.set_visible(false);
         if kind == Kind::Calendar {
             self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
@@ -3220,16 +3221,18 @@ impl Launcher {
         calendar::parse(text, chrono::Local::now(), &self.footer.date_format())
     }
 
+    /// The field searches too while a day's list has the keys.
     fn update_calendar_placeholder(&self) {
-        if self.searching.get() {
+        let (searching, in_day) = (self.searching.get(), self.in_day.get());
+        self.search_pill.set_visible(searching || in_day);
+        if in_day && !self.calendar().root.get_visible() {
+            // The month is away, and its date with it.
+            let day = format!("{} · type to search", self.calendar().date_label());
+            return self.entry.set_placeholder_text(Some(&day));
+        }
+        if searching || in_day {
             let search = "Search notes and reminders";
             return self.entry.set_placeholder_text(Some(search));
-        }
-        if self.in_day.get() {
-            // The month can be away.
-            let day = self.calendar().date_label();
-            self.entry.set_placeholder_text(Some(&day));
-            return;
         }
         let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid example date");
         let sample = self.footer.format_date(date);
@@ -3377,7 +3380,7 @@ impl Launcher {
     }
 
     fn refresh_inner(&self, keep_selection: bool) {
-        self.take_slash();
+        self.take_search();
         self.close_actions();
         self.refresh_waiting.set(false);
         let generation = self.next_generation();
