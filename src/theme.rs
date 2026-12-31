@@ -285,7 +285,7 @@ textview, textview text {{ background: transparent; color: inherit; }}
   background-image: radial-gradient(circle, {on_accent} 2px, transparent 2.6px);
 }}
 .calendar-beside {{ border-right: 1px solid {line}; margin-right: 10px; }}
-.item-details {{ padding: 6px 10px; }}
+.item-details {{ padding: 2px 10px 6px; }}
 .item-details separator {{ background: {line}; min-height: 1px; }}
 .item-when {{ caret-color: {accent_hex}; color: {accent_hex}; }}
 .item-find {{

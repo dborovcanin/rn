@@ -106,6 +106,8 @@ impl Details {
         root.add_css_class("item-details");
         root.set_visible(false);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        // As far from the rule below as from the one above.
+        line.set_margin_bottom(4);
         line.append(&when);
         let find = Find::new(&text);
         line.append(&find.root);
