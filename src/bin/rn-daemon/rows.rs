@@ -768,9 +768,11 @@ impl RowList {
                 slot.subtitle.set_lines(about);
                 if item {
                     slot.icon.set_valign(gtk::Align::Start);
+                    slot.accessory.set_valign(gtk::Align::Start);
                     slot.line.add_css_class("item");
                 } else {
                     slot.icon.set_valign(gtk::Align::Fill);
+                    slot.accessory.set_valign(gtk::Align::Center);
                     slot.line.remove_css_class("item");
                 }
             }
@@ -1276,7 +1278,7 @@ mod tests {
         reusing_a_hidden_calculator_slot_restores_the_line();
         headings_follow_the_groups_without_being_rows();
         scrolling_near_the_end_adds_a_page();
-        super::tools::tests::the_buttons_are_for_the_item_under_the_mouse_or_selected();
+        super::tools::tests::the_buttons_are_for_the_item_under_the_mouse();
         crate::details::styles::tests::an_edited_text_looks_like_a_new_one();
     }
 

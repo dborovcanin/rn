@@ -295,10 +295,10 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .item-details textview {{ caret-color: {accent_hex}; }}
 .item > image {{ margin-top: 2px; }}
 .item .subtitle {{ margin-left: -30px; min-width: 30px; }}
-.row-tools {{ background: {solid}; border: 1px solid {line}; border-radius: {item}px; padding: 1px 4px; }}
+.item .accessory {{ margin-top: 0.3em; min-width: 52px; }}
 .row-tools button {{
   background: transparent; border: none; box-shadow: none; color: inherit;
-  min-width: 24px; min-height: 22px; padding: 0; border-radius: {item}px; opacity: 0.8;
+  min-width: 26px; min-height: 24px; padding: 0; border-radius: {item}px; opacity: 0.8;
 }}
 .row-tools button:hover {{ background: {hover}; color: {accent_hex}; opacity: 1; }}
 .row-tools button.delete:hover {{ color: {danger_hex}; }}

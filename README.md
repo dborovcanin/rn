@@ -152,8 +152,8 @@ Usable day to day:
   out for a note; the footer says how it is understood. The first line of the
   text is the title. Escape saves the item and goes back. For a new one, click
   **+**, press Alt+N, or press Return on a day without items; without a text it
-  is not kept. The item selected or under the mouse has buttons to edit and to
-  delete it; a right click lists all its actions.
+  is not kept. The item under the mouse has buttons to edit and to delete it, in
+  place of its time; a right click lists all its actions.
 
   Below the title the text can be as long as an agenda or notes need. It is
   Markdown, which looks like what it says while you type: headings, bold,

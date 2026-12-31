@@ -1,6 +1,6 @@
-//! The buttons to edit and delete a planner item, over its row: the one under
-//! the mouse, else the one selected. There is one pair for the whole list, made
-//! when it first has an item.
+//! The buttons to edit and delete the planner item under the mouse, in place of
+//! its time. There is one pair for the whole list, made when it first has an
+//! item.
 
 use super::{Action, RowList};
 use crate::icons;
@@ -27,7 +27,7 @@ pub struct Tools {
 
 impl Tools {
     fn new(list: &Weak<RowList>) -> Self {
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         buttons.add_css_class("row-tools");
         for (tool, icon, name) in [
             (Tool::Edit, "document-edit-symbolic", "Edit (Tab)"),
@@ -87,7 +87,7 @@ impl RowList {
         let _ = self.on_tool.set((Rc::downgrade(self), Box::new(clicked)));
     }
 
-    /// The keyboard goes on from the row selected.
+    /// The keyboard is used, not the mouse.
     pub(super) fn end_hover(&self) {
         if let Some(tools) = self.tools.get() {
             tools.hovered.set(None);
@@ -118,27 +118,28 @@ impl RowList {
         let Some(tools) = self.tools.get() else {
             return;
         };
-        let hovered = tools.hovered.get().filter(is_item);
-        let row = hovered.or(self.selected.get().filter(is_item));
-        tools.row.set(row);
+        let row = tools.hovered.get().filter(is_item);
+        let slots = self.slots.borrow();
+        let slot = |row: Option<usize>| slots.get(row?);
+        if let Some(before) = slot(tools.row.replace(row)) {
+            before.accessory.set_opacity(1.0);
+        }
+        if let Some(slot) = slot(row) {
+            slot.accessory.set_opacity(0.0);
+        }
         tools.buttons.set_visible(row.is_some());
         if row.is_some() {
             tools.overlay.queue_allocate();
         }
     }
 
-    /// Where the `buttons` go: at the end of the row, but before its time.
+    /// Where the `buttons` go: at the end of the row, level with the title.
     fn place(&self, buttons: &gtk::Widget) -> Option<gdk::Rectangle> {
         let slots = self.slots.borrow();
         let slot = slots.get(self.tools.get()?.row.get()?)?;
         let row = slot.row.compute_bounds(&self.list)?;
-        let time = slot.accessory.compute_bounds(&self.list)?;
         let (_, size) = buttons.preferred_size();
-        let end = match time.width() > 0.0 && !slot.accessory.text().is_empty() {
-            true => time.x() - 4.0,
-            false => row.x() + row.width() - 6.0,
-        };
-        // Level with the title, clear of the lines below it.
+        let end = row.x() + row.width() - 6.0;
         let icon = slot.icon.compute_bounds(&self.list)?;
         let top = icon.y() + (icon.height() - size.height() as f32) / 2.0;
         let left = end as i32 - size.width();
@@ -157,7 +158,7 @@ pub(super) mod tests {
     use super::*;
 
     /// Called by the test of the rows, on the one thread that may use GTK.
-    pub fn the_buttons_are_for_the_item_under_the_mouse_or_selected() {
+    pub fn the_buttons_are_for_the_item_under_the_mouse() {
         let row = |action| Row {
             title: "x".into(),
             subtitle: String::new(),
@@ -190,20 +191,28 @@ pub(super) mod tests {
                 .then(|| tools.row.get().unwrap())
         };
         assert_eq!(shown(), None);
-        list.select(Some(1));
-        assert_eq!(shown(), Some(1));
-        tools.hovered.set(Some(2));
-        list.show_tools();
-        assert_eq!(shown(), Some(2));
+        let times = || {
+            let slots = list.slots.borrow();
+            [1, 2].map(|i| slots[i].accessory.opacity())
+        };
+        let hover = |row| {
+            tools.hovered.set(Some(row));
+            list.show_tools();
+        };
+        hover(0);
+        assert_eq!(shown(), None);
+        hover(1);
+        assert_eq!((shown(), times()), (Some(1), [0.0, 1.0]));
+        hover(2);
+        assert_eq!((shown(), times()), (Some(2), [1.0, 0.0]));
         let delete = tools.buttons.last_child().and_downcast::<gtk::Button>();
         delete.unwrap().emit_clicked();
         assert_eq!(clicked.get(), Some((Tool::Delete, 2)));
-        // A key goes on from the row selected.
-        list.step(-1);
-        assert_eq!(shown(), None);
+        // The keyboard brings the time back.
         list.step(1);
-        assert_eq!(shown(), Some(1));
+        assert_eq!((shown(), times()), (None, [1.0, 1.0]));
+        hover(2);
         list.set(vec![row(Action::Nothing)], false);
-        assert_eq!(shown(), None);
+        assert_eq!((shown(), times()), (None, [1.0, 1.0]));
     }
 }
