@@ -17,9 +17,9 @@ fuzz_target!(|input: (u16, u16, &str)| {
     for (range, _) in &looks {
         assert!(text.get(range.clone()).is_some(), "{range:?} of {text:?}");
     }
-    for (edge, whole) in source::edges(&looks) {
-        let inside = whole.start <= edge.start && edge.end <= whole.end;
-        assert!(inside, "{edge:?} in {whole:?} of {text:?}");
+    for source::Edge { at, whole, .. } in source::edges(&looks) {
+        let inside = whole.start <= at.start && at.end <= whole.end;
+        assert!(inside, "{at:?} in {whole:?} of {text:?}");
     }
     text.lines().for_each(|line| assert!(!source::plain(line).contains('\n')));
     let made = |text: &str, edit: Edit| {
