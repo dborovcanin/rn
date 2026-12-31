@@ -19,7 +19,7 @@ use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
 use crate::reminders::Reminders;
-use crate::rows::{Action, Card, Headings, Icon, ItemChange, PINNED_STAR, Row, RowList};
+use crate::rows::{Action, Card, Headings, Icon, ItemChange, PINNED_STAR, Row, RowList, Tool};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -673,6 +673,18 @@ impl Launcher {
                 this.open_item(i, id, day);
             } else {
                 this.activate(i, false);
+            }
+        });
+        let this = self.clone();
+        self.rows.connect_tools(move |tool, i| {
+            let Some(Action::Item { id, day, .. }) = this.rows.action(i) else {
+                return;
+            };
+            this.close_actions();
+            match tool {
+                Tool::Edit => this.open_details(id, day),
+                // Of a repeat only that day, as the key does.
+                Tool::Delete => this.ask_item(id, day, ItemChange::Skip),
             }
         });
         let this = self.clone();

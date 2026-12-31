@@ -250,18 +250,22 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-panel .calendar-today-button {{
   border-color: {line}; min-height: 1.65em; padding: 0 0.65em;
 }}
-.calendar-header button {{ min-width: 1.7em; min-height: 1.8em; }}
-.calendar-header .calendar-new {{ min-width: 1.4em; padding: 0; }}
-.calendar-header .calendar-new label {{ color: {accent_hex}; font-size: 1.6em; font-weight: 600; }}
-.calendar-header .calendar-heading label {{ font-size: {entry}; font-weight: 600; }}
+.calendar-header {{ min-height: 1.9em; }}
+.calendar-header .calendar-new {{
+  min-width: 1.7em; min-height: 1.7em; border-radius: 4px;
+  background: {accent_soft}; border-color: {accent_line}; color: {accent_hex};
+}}
+.calendar-header .calendar-new:hover {{ background: {accent_line}; }}
+.calendar-header .calendar-new label {{ font-size: 1.3em; }}
+.calendar-heading {{ font-size: {entry}; font-weight: 600; }}
 .calendar-weekday {{ opacity: 0.6; font-size: {small}; }}
 .calendar-panel .calendar-day {{ min-width: 2.1em; min-height: 2.1em; }}
 .calendar-compact .calendar-panel {{ padding-top: 0; padding-bottom: 0; }}
-.calendar-compact .calendar-header button,
 .calendar-compact .calendar-panel .calendar-today-button {{ min-height: 1.35em; }}
-.calendar-compact .calendar-header button:not(.calendar-heading) {{ min-width: 1.5em; }}
+.calendar-compact .calendar-header {{ min-height: 0; }}
+.calendar-compact .calendar-header .calendar-new {{ min-width: 1.4em; min-height: 1.4em; }}
 .calendar-compact .calendar-panel .calendar-day {{ min-width: 1.6em; min-height: 1.6em; }}
-.calendar-beside:not(.calendar-large) .calendar-heading label {{ font-size: 1em; }}
+.calendar-beside:not(.calendar-large) .calendar-heading {{ font-size: 1em; }}
 .calendar-medium .calendar-panel .calendar-day {{ min-height: 2.6em; min-width: 2.4em; }}
 .calendar-large .calendar-selection {{ margin-top: 4px; }}
 .calendar-large .calendar-selected-date {{ font-size: {entry}; }}
@@ -289,6 +293,13 @@ textview, textview text {{ background: transparent; color: inherit; }}
 }}
 .item-details button:hover {{ background: {hover}; opacity: 1; }}
 .item-details textview {{ caret-color: {accent_hex}; }}
+.row-tools {{ background: {solid}; border: 1px solid {line}; border-radius: {item}px; padding: 1px 4px; }}
+.row-tools button {{
+  background: transparent; border: none; box-shadow: none; color: inherit;
+  min-width: 24px; min-height: 22px; padding: 0; border-radius: {item}px; opacity: 0.8;
+}}
+.row-tools button:hover {{ background: {hover}; color: {accent_hex}; opacity: 1; }}
+.row-tools button.delete:hover {{ color: {danger_hex}; }}
 .rows-empty {{ opacity: 0.6; padding: 24px 12px; }}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;
@@ -387,6 +398,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
             placeholder = fg.alpha(0.5),
             danger_hex = danger.hex(),
             danger_soft = danger.alpha(0.15),
+            accent_soft = accent.alpha(0.15),
+            accent_line = accent.alpha(0.35),
             danger_line = danger.alpha(0.35),
             shade = background.alpha(0.70),
             inner_radius = radius.saturating_sub(bw),

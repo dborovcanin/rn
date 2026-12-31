@@ -9,11 +9,15 @@ use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::clipboard::Edit as ClipEdit;
 use rn::rank::Ranker;
 use rn::theme::Color;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use tools::{OnTool, Tools};
 
 use crate::{favicons, icons};
+
+mod tools;
+pub use tools::Tool;
 
 const ICON_SIZE: i32 = 32;
 /// In a list of actions.
@@ -309,6 +313,8 @@ pub struct RowList {
     sections: Rc<RefCell<Vec<(usize, String)>>>,
     favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
+    tools: OnceCell<Tools>,
+    on_tool: OnceCell<(Weak<Self>, OnTool)>,
 }
 
 impl RowList {
@@ -352,6 +358,8 @@ impl RowList {
             sections: Rc::default(),
             favicons: RefCell::default(),
             on_select: RefCell::default(),
+            tools: OnceCell::new(),
+            on_tool: OnceCell::new(),
         });
         let adjustment = this.scroller.vadjustment();
         let me = Rc::downgrade(&this);
@@ -681,6 +689,7 @@ impl RowList {
             self.select(if count == 0 { None } else { Some(0) });
             self.scroller.vadjustment().set_value(0.0);
         }
+        self.show_tools();
     }
 
     /// Shows `rows[from..end]` in their slots, making those missing.
@@ -794,6 +803,7 @@ impl RowList {
             self.scroll_to(&slot.row);
         }
         drop(slots);
+        self.show_tools();
         if let Some(changed) = self.on_select.borrow().as_ref() {
             changed(index);
         }
@@ -809,6 +819,7 @@ impl RowList {
             None => 0,
             Some(i) => (i as i64 + by as i64).clamp(0, count as i64 - 1) as usize,
         };
+        self.end_hover();
         self.select(Some(next));
     }
 
@@ -1240,6 +1251,7 @@ mod tests {
         reusing_a_hidden_calculator_slot_restores_the_line();
         headings_follow_the_groups_without_being_rows();
         scrolling_near_the_end_adds_a_page();
+        super::tools::tests::the_buttons_are_for_the_item_under_the_mouse_or_selected();
         crate::details::styles::tests::an_edited_text_looks_like_a_new_one();
     }
 

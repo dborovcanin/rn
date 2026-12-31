@@ -25,7 +25,6 @@ pub enum Move {
 pub struct Calendar {
     pub root: gtk::Box,
     date: Rc<Cell<NaiveDate>>,
-    heading: gtk::Button,
     month: gtk::Label,
     selected_date: gtk::Label,
     selection: gtk::Box,
@@ -81,21 +80,19 @@ impl Calendar {
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         header.add_css_class("calendar-header");
-        let heading = button("", "", Move::Today);
-        heading.set_hexpand(true);
-        heading.set_tooltip_text(Some("Go to today"));
-        heading.add_css_class("calendar-heading");
         // Let the day grid set the width, including for longer month names.
         let month = gtk::Label::new(None);
         month.set_xalign(0.0);
         month.set_single_line_mode(true);
         month.set_ellipsize(pango::EllipsizeMode::End);
         month.set_max_width_chars(1);
-        heading.set_child(Some(&month));
-        header.append(&heading);
+        month.set_hexpand(true);
+        month.add_css_class("calendar-heading");
+        header.append(&month);
         let new = gtk::Button::with_label("+");
         new.add_css_class("calendar-new");
         new.set_focusable(false);
+        new.set_valign(gtk::Align::Center);
         new.set_tooltip_text(Some("New note on this day (Alt+N)"));
         new.update_property(&[accessible::Property::Label("New note")]);
         new.connect_clicked(move |_| add());
@@ -154,7 +151,6 @@ impl Calendar {
         Self {
             root,
             date,
-            heading,
             month,
             selected_date,
             selection,
@@ -249,12 +245,7 @@ impl Calendar {
         if self.shown.replace(shown) == shown {
             return;
         }
-        let month = date.format("%B %Y").to_string();
-        self.month.set_text(&month);
-        self.heading
-            .update_property(&[accessible::Property::Label(&format!(
-                "{month}, go to today"
-            ))]);
+        self.month.set_text(&date.format("%B %Y").to_string());
         for ((cell, day), planned) in self.days.iter().zip(calendar::grid(date)).zip(planned) {
             cell.set_label(&day.day().to_string());
             cell.set_sensitive(calendar::supported(day));
