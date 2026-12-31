@@ -146,8 +146,10 @@ pub struct Picker {
     navigate: Rc<dyn Fn(Move)>,
     /// Where the mouse is over the label.
     mouse: Cell<Option<(f64, f64)>>,
-    /// The widest that each part of the date gets, for a font and a format.
-    widths: RefCell<(u32, String, Vec<i32>)>,
+    /// The part the mouse wheel steps through, and where the mouse was then.
+    /// The others move as it gets shorter or longer, so that another one can
+    /// come under a mouse that stays.
+    scrolled: Cell<Option<(Part, (f64, f64))>>,
     wheel: OnceCell<Wheel>,
     /// What the wheel is for.
     part: Cell<Part>,
@@ -168,7 +170,7 @@ impl Picker {
             format: Box::new(format),
             navigate,
             mouse: Cell::new(None),
-            widths: RefCell::default(),
+            scrolled: Cell::new(None),
             wheel: OnceCell::new(),
             part: Cell::new(Part::Day),
             focus: RefCell::new(None),
@@ -178,18 +180,24 @@ impl Picker {
         let me = this.clone();
         motion.connect_motion(move |_, x, y| {
             me.mouse.set(Some((x, y)));
+            let moved = me.scrolled.get().is_some_and(|(_, (from_x, from_y))| {
+                let [from_x, from_y, x, y] = [from_x, from_y, x, y].map(|at| at as i32);
+                me.label.drag_check_threshold(from_x, from_y, x, y)
+            });
+            if moved {
+                me.scrolled.set(None);
+            }
             me.mark();
         });
         let me = this.clone();
         motion.connect_leave(move |_| {
             me.mouse.set(None);
+            me.scrolled.set(None);
             me.mark();
         });
         label.add_controller(motion);
         let me = this.clone();
         label.connect_label_notify(move |_| me.mark());
-        let me = this.clone();
-        label.connect_map(move |_| me.mark());
 
         let click = gtk::GestureClick::new();
         let me = this.clone();
@@ -202,9 +210,15 @@ impl Picker {
 
         let scroll = scroll();
         scroll.connect_scroll(move |_, _, by| {
-            let Some((part, _)) = this.mouse.get().and_then(|(x, y)| this.part_at(x, y)) else {
+            let Some(mouse) = this.mouse.get() else {
                 return glib::Propagation::Proceed;
             };
+            let Some((part, _)) = this.part_at(mouse.0, mouse.1) else {
+                return glib::Propagation::Proceed;
+            };
+            if this.scrolled.get().is_none() {
+                this.scrolled.set(Some((part, mouse)));
+            }
             this.step(part, by > 0.0);
             glib::Propagation::Stop
         });
@@ -224,54 +238,29 @@ impl Picker {
         places(&(self.format)(), &self.label.text(), write)
     }
 
-    /// The part of the date there, and its place.
+    /// The part of the date there, or the one being scrolled, and its place.
     fn part_at(&self, x: f64, y: f64) -> Option<(Part, Range<usize>)> {
+        if let Some((scrolled, _)) = self.scrolled.get() {
+            let mut places = self.places().into_iter();
+            return places.find(|(part, _)| *part == scrolled);
+        }
         let (left, top) = self.label.layout_offsets();
         let units = |at: f64, from: i32| (at as i32 - from) * pango::SCALE;
         let layout = self.label.layout();
         let (inside, at, _) = layout.xy_to_index(units(x, left), units(y, top));
-        self.places().into_iter().find(|(_, place)| {
-            // The room after a short name is its own.
-            let after = self.label.text()[place.end..].starts_with(' ');
-            let end = place.end + usize::from(after);
-            inside && (place.start..end).contains(&(at as usize))
-        })
+        let mut places = self.places().into_iter();
+        places.find(|(_, place)| inside && place.contains(&(at as usize)))
     }
 
-    /// The widest that each part of the date gets, in Pango units.
-    fn widths(&self) -> Vec<i32> {
-        let (font, format) = (self.label.pango_context().serial(), (self.format)());
-        let mut known = self.widths.borrow_mut();
-        if (known.0, &known.1) != (font, &format) {
-            let parts = pieces(&format).into_iter();
-            let widths = parts.filter_map(|(part, piece)| {
-                Some(widest(&self.label, self.date.get(), part?, &piece))
-            });
-            *known = (font, format, widths.collect());
-        }
-        known.2.clone()
-    }
-
-    /// Underlines the part under the mouse. Each part has room for the widest
-    /// it gets, so that the others stay in place as it changes.
+    /// Underlines the part under the mouse.
     fn mark(&self) {
         let part = self.mouse.get().and_then(|(x, y)| self.part_at(x, y));
-        let (text, attributes) = (self.label.text(), pango::AttrList::new());
-        let add = |mut attribute: pango::AttrInt, place: Range<usize>| {
-            attribute.set_start_index(place.start as u32);
-            attribute.set_end_index(place.end as u32);
-            attributes.insert(attribute);
-        };
+        let attributes = pango::AttrList::new();
         if let Some((_, place)) = &part {
-            let line = pango::AttrInt::new_underline(pango::Underline::Single);
-            add(line, place.clone());
-        }
-        for ((_, place), widest) in self.places().into_iter().zip(self.widths()) {
-            let room = widest - width(&self.label, &text[place.clone()]);
-            if let Some(next) = text[place.end..].chars().next().filter(|_| room > 0) {
-                let next = place.end..place.end + next.len_utf8();
-                add(pango::AttrInt::new_letter_spacing(room), next);
-            }
+            let mut line = pango::AttrInt::new_underline(pango::Underline::Single);
+            line.set_start_index(place.start as u32);
+            line.set_end_index(place.end as u32);
+            attributes.insert(line);
         }
         self.label.set_attributes(Some(&attributes));
         self.label
@@ -302,10 +291,16 @@ impl Picker {
             button.set_sensitive(name.is_some());
             button.set_label(&name.unwrap_or_default());
         }
-        let places = self.places().into_iter().zip(self.widths());
-        let Some(((_, place), widest)) = places.into_iter().find(|((p, _), _)| *p == part) else {
+        let mut places = self.places().into_iter();
+        let mut pieces = pieces(&(self.format)()).into_iter();
+        let (Some((_, place)), Some((_, piece))) = (
+            places.find(|(p, _)| *p == part),
+            pieces.find(|(p, _)| *p == Some(part)),
+        ) else {
             return wheel.popover.popdown();
         };
+        // For the widest, so that the popover stays in place as it turns.
+        let widest = widest(&self.label, date, part, &piece);
         let layout = self.label.layout();
         let (left, top) = self.label.layout_offsets();
         let from = layout.index_to_pos(place.start as i32);
