@@ -167,6 +167,15 @@ impl Details {
         self.find.told()
     }
 
+    /// Back from finding to the text; `false` when it is not found in.
+    pub fn end_find(&self) -> bool {
+        let finds = self.finds();
+        if finds {
+            self.find.close();
+        }
+        finds
+    }
+
     pub fn when(&self) -> String {
         self.when.text().into()
     }
@@ -204,8 +213,7 @@ impl Details {
             return self.find.open();
         }
         if self.finds() && !to_when {
-            let tab = matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
-            return tab && self.text.grab_focus();
+            return self.find.key(key, shift);
         }
         if self.when.is_focus() {
             use gdk::Key;

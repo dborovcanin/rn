@@ -1376,20 +1376,44 @@ fn a_text_is_found_in_an_open_item() {
     };
     let mut prepared = planner(&session);
     let id = add_text(&mut prepared, "2030-01-07 trip");
-    prepared.set_details(id, "Žurka 1\nmoja žurka 2");
+    let mut lines: Vec<String> = (0..300).map(|i| format!("line {i}")).collect();
+    for (at, text) in [(20, "Žurka 1"), (150, "moja žurka 2"), (290, "ZURKA 3")] {
+        lines[at] = text.into();
+    }
+    prepared.set_details(id, &lines.join("\n"));
     drop(prepared);
     session.rn(&["open", "calendar", "2030-01-07"]);
     session.rn(&["press", "Return"]);
     session.rn(&["press", "Return"]);
-    session.rn(&["press", "ctrl+f"]);
-    for (query, found) in [
-        ("zurka", "found 1/2"),
-        ("a 2", "found 1/1"),
-        ("x", "found 0/0"),
-    ] {
-        session.rn(&["type", query]);
-        assert_eq!(listed(&session)[0][1], found, "{query}");
-    }
+    let run = |command: &str, text: &str| {
+        session.rn(&[command, text]);
+        listed(&session)[0][1].clone()
+    };
+    let footer = || session.rn(&["footer"]).0;
+    assert!(footer().contains("Save Esc"));
+    assert!(!run("press", "ctrl+f").starts_with("found"));
+    assert!(footer().contains("Next ↵") && footer().contains("Back Esc"));
+    assert_eq!(run("type", "zurka"), "found 1/3");
+    assert_eq!(run("press", "Return"), "found 2/3");
+    assert_eq!(run("press", "Down"), "found 3/3");
+    // Round, both ways.
+    assert_eq!(run("press", "Return"), "found 1/3");
+    assert_eq!(run("press", "shift+Return"), "found 3/3");
+    assert_eq!(run("press", "Up"), "found 2/3");
+    // More letters stay at the place shown.
+    assert_eq!(run("type", "žurka "), "found 2/3");
+    assert_eq!(run("type", "zebra"), "found 0/0");
+    assert_eq!(run("press", "Return"), "found 0/0");
+    assert_eq!(run("type", "a 3"), "found 1/1");
+    // Escape goes to it in the text, where it is selected, and then saves.
+    assert!(!run("press", "Escape").starts_with("found"));
+    assert!(footer().contains("Save Esc"));
+    session.rn(&["press", "ctrl+b"]);
+    session.rn(&["press", "Escape"]);
+    assert!(!footer().contains("Save Esc"));
+    quit(&session);
+    lines[290] = "ZURK**A 3**".into();
+    assert_eq!(details(&planner(&session), id), lines.join("\n"));
 }
 
 #[test]

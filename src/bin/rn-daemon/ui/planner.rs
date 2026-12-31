@@ -603,6 +603,13 @@ impl Launcher {
                 }
             };
             let details = Details::new(changed, open);
+            let me = self.me.clone();
+            // The keys are others in the field that finds.
+            self.window.connect_focus_widget_notify(move |_| {
+                if let Some(this) = me.upgrade().filter(|this| this.details_open()) {
+                    this.show_hints();
+                }
+            });
             self.body.prepend(&details.root);
             details
         });
@@ -746,7 +753,10 @@ impl Launcher {
             });
         }
         if focused {
-            self.leave_details();
+            // Escape ends one thing at a time.
+            if key != gdk::Key::Escape || !details.end_find() {
+                self.leave_details();
+            }
             return Some(glib::Propagation::Stop);
         }
         self.close_details();

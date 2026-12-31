@@ -5074,10 +5074,12 @@ impl Launcher {
                 .set_hints(&[hint("Choose action", &["↵"]), hint("Back", &["Esc"])]);
             return;
         }
-        if self.details_open() {
-            return self
-                .footer
-                .set_hints(&[hint("Save", &["Esc"]), hint("Date", &["Ctrl", "D"])]);
+        if let Some(details) = self.details.get().filter(|d| d.is_open()) {
+            let hints = match details.finds() {
+                true => [hint("Next", &["↵"]), hint("Back", &["Esc"])],
+                false => [hint("Save", &["Esc"]), hint("Date", &["Ctrl", "D"])],
+            };
+            return self.footer.set_hints(&hints);
         }
         let action = self.current_action();
         let mut hints = match self.kind() {

@@ -170,6 +170,11 @@ Usable day to day:
   underlined; point at it to see the address, and Ctrl+click opens it, as it
   does an address without a text. A text over 16 KB stays plain.
 
+  Ctrl+F finds in the text, also inside words and whatever the case and the
+  accents: every place is marked, and Return or Down goes to the next one,
+  Shift+Return or Up to the one before. Escape goes back to the text, with the
+  place shown selected.
+
   `rem:` lists what is overdue, for a week, and what is to come. Type there to
   search, or a text with a time to add it. For a status bar there is
   `rn query --json reminders`.
@@ -445,6 +450,7 @@ conflicts.
 | Space, Delete | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one) |
 | Tab | on an item in `rem:` or found by a search: edit it |
 | Ctrl+D | in an open item: go to its day and time, and back to the text |
+| Ctrl+F | in an open item: find in its text; Return and Shift+Return go to the next and the previous place |
 | Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's text: bold, italic, strikethrough, code, on and off |
 | Ctrl+T | in an item's text: make the line a task, then tick it off and not again |
 | Escape, Ctrl+Return | in an open item: save it and go back; hiding rn saves it too |

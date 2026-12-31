@@ -101,6 +101,18 @@ impl Text {
         self.imp().found.replace(found);
         self.queue_draw();
     }
+
+    /// Shows the place that is `by` after the one shown, round from the last to
+    /// the first; `None` if there is none.
+    pub fn go(&self, by: isize) -> Option<Range<i32>> {
+        let mut found = self.imp().found.borrow_mut();
+        let count = found.at.len() as isize;
+        if count > 0 {
+            found.shown = (found.shown as isize + by).rem_euclid(count) as usize;
+            self.queue_draw();
+        }
+        found.current()
+    }
 }
 
 /// Marks those of the places `found` that are in sight.
