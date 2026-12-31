@@ -272,6 +272,9 @@ struct CardSlot {
     to_label: gtk::Label,
 }
 
+/// Makes the next so many rows of a long list, fewer only at its end.
+pub type More = Box<dyn FnMut(usize) -> Vec<Row>>;
+
 /// Called with the new selection.
 type OnSelect = Box<dyn Fn(Option<usize>)>;
 
@@ -301,6 +304,8 @@ pub struct RowList {
     empty: gtk::Label,
     slots: RefCell<Vec<Slot>>,
     rows: RefCell<Vec<Row>>,
+    /// Those that follow `rows`, which are made a page before they get slots.
+    more: RefCell<Option<More>>,
     /// How many of `rows`, from the first, have a slot filled.
     filled: Cell<usize>,
     /// A page is about to be added.
@@ -350,6 +355,7 @@ impl RowList {
             empty,
             slots: RefCell::default(),
             rows: RefCell::default(),
+            more: RefCell::default(),
             filled: Cell::new(0),
             growing: Cell::new(false),
             selected: Cell::new(None),
@@ -383,11 +389,12 @@ impl RowList {
         let page = adjustment.page_size();
         self.filled.get() < self.len()
             && page > 0.0
-            && adjustment.value() + 2.0 * page >= adjustment.upper()
+            && adjustment.value() + 1.5 * page >= adjustment.upper()
     }
 
-    /// Adds a page once less than a screen of rows is left below. Later,
-    /// since this may be called while GTK lays the list out.
+    /// Adds a page once less than half a screen of rows is left below: early
+    /// enough not to wait there, yet the end can be reached. Later, since this
+    /// may be called while GTK lays the list out.
     fn grow_near_end(self: &Rc<Self>) {
         if !self.needs_page() || self.growing.replace(true) {
             return;
@@ -410,6 +417,7 @@ impl RowList {
 
     /// Fills slots for the rows up to `end`, those past `filled` only.
     fn fill_to(&self, end: usize) {
+        self.make_to(end + PAGE);
         let rows = self.rows.borrow();
         let (from, end) = (self.filled.get(), end.min(rows.len()));
         if end <= from {
@@ -417,6 +425,18 @@ impl RowList {
         }
         self.fill(&rows, from, end);
         self.filled.set(end);
+    }
+
+    /// Makes the rows up to `end` that a long list still has to make.
+    pub fn make_to(&self, end: usize) {
+        let missing = end.saturating_sub(self.len());
+        let made = match self.more.borrow_mut().as_mut() {
+            Some(more) if missing > 0 => more(missing),
+            _ => return,
+        };
+        let mut rows = self.rows.borrow_mut();
+        rows.extend(made);
+        self.regroup(&rows);
     }
 
     /// `activate(i)` on a click on row `i`.
@@ -670,10 +690,21 @@ impl RowList {
         }
     }
 
+    /// As `set`, for `rows` and then those that `more` makes, as many as are
+    /// needed for now.
+    pub fn set_long(&self, mut rows: Vec<Row>, mut more: More, keep_selection: bool) {
+        let shown = if keep_selection { self.len() } else { 0 };
+        let wanted = shown.max(2 * PAGE);
+        rows.extend(more(wanted.saturating_sub(rows.len())));
+        self.set(rows, keep_selection);
+        self.more.replace(Some(more));
+    }
+
     /// Shows `rows`. The first is selected and the list scrolled to the top,
     /// unless `keep_selection` and the selected row still exists (results
     /// added below what is shown).
     pub fn set(&self, rows: Vec<Row>, keep_selection: bool) {
+        self.more.take();
         // Rows added below what is shown leave the pages added so far.
         let end = if keep_selection {
             self.filled.get().max(PAGE)

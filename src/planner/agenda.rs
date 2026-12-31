@@ -1,7 +1,7 @@
 //! What is still to do: for the `rem:` view and `rn query reminders`.
 
-use super::Item;
 use super::due::local_day;
+use super::{Item, Planner};
 use crate::calendar;
 use crate::markdown::source::plain;
 use crate::rank::{self, Ranker};
@@ -22,6 +22,25 @@ pub struct Listed<'a> {
     pub overdue: bool,
     /// Where in its details the search found it, if not by its title.
     found: Option<usize>,
+}
+
+/// A `Listed` without its item, by which a long list is told a page at a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    pub id: i64,
+    pub day: NaiveDate,
+    found: Option<usize>,
+}
+
+impl Planner {
+    /// What is at `place`, if it is still there.
+    pub fn listed(&self, place: Place) -> Option<Listed<'_>> {
+        let item = self.get(place.id)?;
+        let mut listed = Listed::on(item, place.day);
+        // The details may have changed since.
+        listed.found = place.found.filter(|at| item.details.is_char_boundary(*at));
+        Some(listed)
+    }
 }
 
 /// What of `items` is overdue at `now`, then what is to come, each by time.
@@ -64,12 +83,9 @@ pub fn search<'a>(
     now: i64,
     ranker: &mut Ranker,
 ) -> Vec<Listed<'a>> {
-    let listed = items.iter().map(|item| Listed {
-        item,
-        day: item.open_day(now).unwrap_or(item.day),
-        overdue: false,
-        found: None,
-    });
+    let listed = items
+        .iter()
+        .map(|item| Listed::on(item, item.open_day(now).unwrap_or(item.day)));
     let mut listed: Vec<Listed> = listed.collect();
     listed.sort_by_key(|l| std::cmp::Reverse((l.day, l.item.time)));
     if query.trim().is_empty() {
@@ -81,6 +97,25 @@ pub fn search<'a>(
         .collect();
     found.sort_by_key(|l| l.found.is_some());
     found
+}
+
+impl<'a> Listed<'a> {
+    pub fn on(item: &'a Item, day: NaiveDate) -> Self {
+        Self {
+            item,
+            day,
+            overdue: false,
+            found: None,
+        }
+    }
+
+    pub fn place(&self) -> Place {
+        Place {
+            id: self.item.id,
+            day: self.day,
+            found: self.found,
+        }
+    }
 }
 
 impl Listed<'_> {
@@ -334,6 +369,21 @@ mod tests {
         };
         assert_eq!(found("invoice"), [4, 2, 1]);
         assert_eq!(found(""), [1, 3, 4, 2]);
+    }
+
+    #[test]
+    fn a_place_leads_to_its_item_while_there_is_one() {
+        let mut planner = planner(&["14:00 invoice"]);
+        planner.set_details(1, "Ask Ana first\nthen call Čeda");
+        let now = at(10, 0).timestamp();
+        let mut ranker = Ranker::default();
+        let place = search(planner.items(), "ceda", now, &mut ranker)[0].place();
+        let about = |planner: &Planner| planner.listed(place).map(|l| l.about(now, 1));
+        assert_eq!(about(&planner).unwrap(), "then call Čeda");
+        planner.set_details(1, "Ask");
+        assert_eq!(about(&planner).unwrap(), "Ask");
+        planner.delete(1);
+        assert_eq!(about(&planner), None);
     }
 
     #[test]

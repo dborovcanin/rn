@@ -128,7 +128,7 @@ Usable day to day:
   `to date` or `ms to date`.
 - **Planner**: reminders and notes on the calendar's days, kept by rn. Beside
   the month, `cal:` lists what is on the selected day, then what is overdue and
-  to come on others, as much as fits. Each has its day at the end, and below its
+  to come on others, more of it as you scroll. Each has its day at the end, and below its
   title when it was edited and how its text starts. Days with items have a dot.
   In a narrow window the day's list takes the month's place once you open the
   day. Type what to add, with the day and the time first or last:

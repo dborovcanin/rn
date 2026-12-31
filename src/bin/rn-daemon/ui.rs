@@ -19,7 +19,9 @@ use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
 use crate::reminders::Reminders;
-use crate::rows::{Action, Card, Headings, Icon, ItemChange, PINNED_STAR, Row, RowList, Tool};
+use crate::rows::{
+    Action, Card, Headings, Icon, ItemChange, More, PINNED_STAR, Row, RowList, Tool,
+};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -3270,7 +3272,7 @@ impl Launcher {
         if let Some(target) = target
             && calendar.date() != target.date_naive()
         {
-            self.show_day(target.date_naive());
+            self.show_day(target.date_naive(), false);
             self.update_calendar_date_text(true);
         }
     }

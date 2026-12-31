@@ -513,6 +513,66 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
 }
 
 #[test]
+fn a_long_list_goes_on_as_the_selection_moves_down() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    configure(&session, "[footer]\ndate_format = \"%F\"\n");
+    let mut prepared = planner(&session);
+    for i in 0..150 {
+        add(&mut prepared, &format!("item {i}"), (i + 2) * 24 * 3600);
+    }
+    drop(prepared);
+    let selected = || -> Option<(usize, String)> {
+        let rows = session.rows();
+        let at = rows.iter().position(|row| row[2].starts_with('*'))?;
+        Some((at, rows[at][0].clone()))
+    };
+    let down = |count: usize| (0..count).for_each(|_| drop(session.rn(&["press", "Down"])));
+    // Beside the month; the date is the first of the rows told.
+    session.rn(&["open", "calendar", ""]);
+    let first = session.rows().len();
+    assert!(first < 100, "{first} rows made at once");
+    session.rn(&["press", "Tab"]);
+    down(120);
+    assert_eq!(selected(), Some((121, "item 120".into())));
+    // Ticked off it goes, and the next is in its place.
+    session.rn(&["press", "space"]);
+    assert_eq!(selected(), Some((121, "item 121".into())));
+    down(200);
+    assert_eq!(selected(), Some((149, "item 149".into())));
+    assert_eq!(session.rows().len(), 150);
+    // What a search finds, latest first, and back there after an edit.
+    session.rn(&["press", "slash"]);
+    assert!(session.rows().len() < 100);
+    down(130);
+    assert_eq!(selected(), Some((130, "item 19".into())));
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Escape"]);
+    assert_eq!(selected(), Some((130, "item 19".into())));
+    // So it is on a day with as many.
+    session.rn(&["quit"]);
+    let mut prepared = planner(&session);
+    for i in 0..80 {
+        add_text(&mut prepared, &format!("2020-03-02 note {i}"));
+    }
+    drop(prepared);
+    session.rn(&["open", "calendar", "2020-03-02"]);
+    session.rn(&["press", "Tab"]);
+    down(70);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Escape"]);
+    assert_eq!(selected(), Some((71, "note 70".into())));
+    // And the reminders.
+    session.rn(&["open", "reminders", ""]);
+    assert!(session.rows().len() < 100);
+    down(200);
+    assert_eq!(selected(), Some((148, "item 149".into())));
+    session.rn(&["press", "space"]);
+    assert_eq!(selected(), Some((147, "item 148".into())));
+}
+
+#[test]
 fn a_narrow_window_shows_the_month_or_the_list() {
     let Some(session) = Session::try_start() else {
         return;
