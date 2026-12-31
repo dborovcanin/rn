@@ -40,6 +40,20 @@ fn planner(session: &Session) -> Planner {
     Planner::open(&session.path("data/rn"), failed).unwrap()
 }
 
+/// The rows once what is typed was searched for.
+fn listed(session: &Session) -> Vec<[String; 3]> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.rn(&["mem"]).0.contains("settled false") {
+        assert!(Instant::now() < deadline, "the search never ends");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    session.rows()
+}
+
+fn details(planner: &Planner, id: i64) -> String {
+    planner.texts().of(planner.get(id).unwrap()).unwrap()
+}
+
 /// Adds a reminder `seconds` from now, as if long before that.
 fn add(planner: &mut Planner, title: &str, seconds: i64) -> (i64, NaiveDateTime) {
     let at = (Local::now().naive_local() + TimeDelta::seconds(seconds))
@@ -80,7 +94,7 @@ fn unedited(about: &str) -> &str {
 /// The rows, each as `title|subtitle|accessory`, but not when items were
 /// edited.
 fn unedited_rows(session: &Session) -> Vec<String> {
-    let rows = session.rows();
+    let rows = listed(session);
     let rows = rows.iter();
     rows.map(|[a, b, c]| [a, unedited(b), c].join("|"))
         .collect()
@@ -437,7 +451,7 @@ fn tab_goes_from_the_field_to_the_list_and_back() {
     drop(prepared);
     let selected = |command: &str, text: &str| -> Option<String> {
         session.rn(&[command, text]);
-        let rows = session.rows();
+        let rows = listed(&session);
         let row = rows[1..].iter().find(|row| row[2].starts_with('*'));
         row.map(|row| row[0].clone())
     };
@@ -454,10 +468,10 @@ fn tab_goes_from_the_field_to_the_list_and_back() {
     // The arrows change the day again. Without items of its own, those of
     // others are listed.
     selected("press", "Left");
-    assert_eq!(session.rows()[0][0], "2030-01-06");
+    assert_eq!(listed(&session)[0][0], "2030-01-06");
     assert_eq!(selected("press", "Tab"), some("send invoice"));
     selected("press", "Return");
-    assert_eq!(session.rows()[0][2], "send invoice");
+    assert_eq!(listed(&session)[0][2], "send invoice");
     selected("press", "Escape");
     // What is typed there is searched in every item; Escape shows the month.
     selected("type", "milk");
@@ -472,7 +486,7 @@ fn tab_goes_from_the_field_to_the_list_and_back() {
     // An item being typed is not lost.
     selected("type", "call Ana");
     selected("press", "Tab");
-    assert_eq!(session.rows()[1][0], "call Ana");
+    assert_eq!(listed(&session)[1][0], "call Ana");
 }
 
 #[test]
@@ -488,7 +502,7 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
     add_text(&mut prepared, "every day 23:59 stretch");
     drop(prepared);
     let titles = || -> Vec<String> {
-        let rows = session.rows();
+        let rows = listed(&session);
         rows[1..].iter().map(|r| r[0].clone()).collect()
     };
     let headings = |expected: &str| {
@@ -508,7 +522,7 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
     session.rn(&["press", "Down"]);
     session.rn(&["press", "Right"]);
     let when = format!("*{} 23:59", at.date().succ_opt().unwrap());
-    assert_eq!(session.rows()[1][2], when);
+    assert_eq!(listed(&session)[1][2], when);
     assert_eq!(titles()[0], "stretch");
 }
 
@@ -524,14 +538,14 @@ fn a_long_list_goes_on_as_the_selection_moves_down() {
     }
     drop(prepared);
     let selected = || -> Option<(usize, String)> {
-        let rows = session.rows();
+        let rows = listed(&session);
         let at = rows.iter().position(|row| row[2].starts_with('*'))?;
         Some((at, rows[at][0].clone()))
     };
     let down = |count: usize| (0..count).for_each(|_| drop(session.rn(&["press", "Down"])));
     // Beside the month; the date is the first of the rows told.
     session.rn(&["open", "calendar", ""]);
-    let first = session.rows().len();
+    let first = listed(&session).len();
     assert!(first < 100, "{first} rows made at once");
     session.rn(&["press", "Tab"]);
     down(120);
@@ -541,15 +555,15 @@ fn a_long_list_goes_on_as_the_selection_moves_down() {
     assert_eq!(selected(), Some((121, "item 121".into())));
     down(200);
     assert_eq!(selected(), Some((149, "item 149".into())));
-    assert_eq!(session.rows().len(), 150);
-    // What a search finds, latest first, and back there after an edit.
+    assert_eq!(listed(&session).len(), 150);
+    // What a search lists, the ticked off item last, and back there after an edit.
     session.rn(&["press", "slash"]);
-    assert!(session.rows().len() < 100);
+    assert!(listed(&session).len() < 100);
     down(130);
-    assert_eq!(selected(), Some((130, "item 19".into())));
+    assert_eq!(selected(), Some((130, "item 131".into())));
     session.rn(&["press", "Return"]);
     session.rn(&["press", "Escape"]);
-    assert_eq!(selected(), Some((130, "item 19".into())));
+    assert_eq!(selected(), Some((130, "item 131".into())));
     // So it is on a day with as many.
     session.rn(&["quit"]);
     let mut prepared = planner(&session);
@@ -565,7 +579,7 @@ fn a_long_list_goes_on_as_the_selection_moves_down() {
     assert_eq!(selected(), Some((71, "note 70".into())));
     // And the reminders.
     session.rn(&["open", "reminders", ""]);
-    assert!(session.rows().len() < 100);
+    assert!(listed(&session).len() < 100);
     down(200);
     assert_eq!(selected(), Some((148, "item 149".into())));
     session.rn(&["press", "space"]);
@@ -590,7 +604,7 @@ fn a_narrow_window_shows_the_month_or_the_list() {
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["press", "Return"]);
     session.rn(&["type", "buy milk\nTwo bottles"]);
-    assert_eq!(session.rows().len(), 1);
+    assert_eq!(listed(&session).len(), 1);
     assert!(session.rn(&["mem"]).0.contains("surface 420x440,"));
     session.rn(&["press", "Escape"]);
     assert_eq!(shown(&session)[1], "buy milk|Two bottles|*");
@@ -642,7 +656,7 @@ fn typing_adds_to_the_selected_day() {
     assert_eq!(status(&session), format!("Added: {when}"));
     assert_eq!(of_day(shown(&session)), ["2030-01-07", "call Ana||09:30"]);
     // Its day is there too, and when it was edited.
-    let [_, edited, when] = &session.rows()[1];
+    let [_, edited, when] = &listed(&session)[1];
     assert_eq!(when, "2030-01-07 09:30");
     assert!(edited.starts_with("edited ") && edited.len() == "edited 09:30".len());
 
@@ -716,7 +730,7 @@ fn an_item_is_edited_with_its_date() {
         session.rn(&["press", key]);
         of_day(shown(&session))
     };
-    let edited = || session.rows()[0].clone();
+    let edited = || listed(&session)[0].clone();
     session.rn(&["open", "calendar", "2030-01-07"]);
     press("Return");
     press("Down");
@@ -786,13 +800,13 @@ fn adding_works_in_a_narrow_window_and_is_refused_without_a_store() {
     open_monday(&session);
     session.rn(&["type", "9:30 call Ana"]);
     // The month stays, with the time in place of the clock.
-    assert_eq!(session.rows(), [["2030-01-07", "09:30", ""]]);
+    assert_eq!(listed(&session), [["2030-01-07", "09:30", ""]]);
     assert!(session.rn(&["footer"]).0.contains("Add reminder"));
     // What the row would say, where there is none.
     session.rn(&["type", "every monday 9:30 call Ana"]);
-    assert_eq!(session.rows(), [["every monday", "09:30", ""]]);
+    assert_eq!(listed(&session), [["every monday", "09:30", ""]]);
     session.rn(&["type", "2026-01-05 9:30 call Ana"]);
-    assert_eq!(session.rows()[0][0], "2026-01-05");
+    assert_eq!(listed(&session)[0][0], "2026-01-05");
     assert!(session.rn(&["footer"]).0.contains("Add past reminder"));
     session.rn(&["type", ""]);
     session.rn(&["press", "Left"]);
@@ -977,7 +991,8 @@ fn details_are_stored_whichever_way_they_close() {
     run("type", "call Ana\nFour\n\n");
     quit(&session);
     let planner = planner(&session);
-    let details: Vec<&str> = planner.items().iter().map(|i| i.details.as_str()).collect();
+    let details = planner.items().iter().map(|i| planner.texts().of(i));
+    let details: Vec<String> = details.map(Result::unwrap).collect();
     assert_eq!(details, ["Four", "Three"]);
 }
 
@@ -1003,7 +1018,7 @@ fn details_typed_while_the_store_is_in_use_are_there_after_quitting() {
     quit(&session);
     let left = session.path("data/rn/planner-unsaved.db");
     assert!(!left.exists());
-    assert_eq!(planner(&session).get(id).unwrap().details, "Pack the tent");
+    assert_eq!(details(&planner(&session), id), "Pack the tent");
 }
 
 #[test]
@@ -1039,7 +1054,7 @@ fn reminders_to_come_are_listed_found_and_added() {
     assert!(headings.contains("Overdue") && headings.contains("To come"));
     let titles = |command: &str, text: &str| -> Vec<String> {
         session.rn(&[command, text]);
-        session.rows().iter().map(|row| row[0].clone()).collect()
+        listed(&session).iter().map(|row| row[0].clone()).collect()
     };
     assert_eq!(titles("type", "account"), ["pay rent"]);
     // A space is text here, not a tick.
@@ -1050,14 +1065,14 @@ fn reminders_to_come_are_listed_found_and_added() {
     let day = (Local::now() + TimeDelta::days(1)).date_naive();
     session.rn(&["type", &format!("{day} 9:00")]);
     session.rn(&["press", "Return"]);
-    assert_eq!(session.rows()[0][1], "Type what it is");
+    assert_eq!(listed(&session)[0][1], "Type what it is");
     session.rn(&["type", &format!("{day} 9:00 dentist")]);
-    let typed = &session.rows()[0];
+    let typed = &listed(&session)[0];
     assert_eq!((typed[0].as_str(), typed[2].as_str()), ("dentist", "*Add"));
     let all = ["call Ana", "dentist", "send invoice", "pay rent"];
     assert_eq!(titles("press", "Return"), all);
     assert!(status(&session).starts_with("Added: "));
-    assert_eq!(session.rows()[1][2], "Tomorrow 09:00");
+    assert_eq!(listed(&session)[1][2], "Tomorrow 09:00");
 
     // Return opens the day, with the item selected.
     session.rn(&["press", "Return"]);
@@ -1068,16 +1083,16 @@ fn reminders_to_come_are_listed_found_and_added() {
     // What is ticked off goes, and the next one is selected.
     session.rn(&["open", "reminders", ""]);
     assert_eq!(titles("press", "space"), all[1..]);
-    assert!(session.rows()[0][2].starts_with('*'));
+    assert!(listed(&session)[0][2].starts_with('*'));
     session.rn(&["press", "Down"]);
     assert_eq!(titles("press", "Delete")[0], "Are you sure?");
     session.rn(&["press", "Right"]);
     assert_eq!(titles("press", "Return"), ["dentist", "pay rent"]);
-    assert!(session.rows()[1][2].starts_with('*'));
+    assert!(listed(&session)[1][2].starts_with('*'));
     let actions = ["Open day", "Edit", "Done", "Delete"];
     assert_eq!(titles("press", "alt+Return"), actions);
     session.rn(&["press", "Tab"]);
-    assert!(session.rows()[0][2].ends_with("To the new account"));
+    assert!(listed(&session)[0][2].ends_with("To the new account"));
     quit(&session);
     let planner = planner(&session);
     let now = rn::clipboard::now();
@@ -1085,9 +1100,30 @@ fn reminders_to_come_are_listed_found_and_added() {
     assert_eq!(planner.items().len(), 4);
 }
 
+#[test]
+fn a_search_that_fails_says_so() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    add_text(&mut prepared, "buy milk");
+    drop(prepared);
+    let store = rusqlite::Connection::open(session.path("data/rn/planner.db")).unwrap();
+    store.execute_batch("DROP TABLE words").unwrap();
+    drop(store);
+    for view in ["calendar", "reminders"] {
+        session.rn(&["open", view, ""]);
+        session.rn(&["press", "slash"]);
+        session.rn(&["type", "milk"]);
+        assert!(listed(&session).is_empty());
+        let status = status(&session);
+        assert!(status.starts_with("Cannot search: "), "{view}: {status}");
+    }
+}
+
 /// The date below the month, if that is shown.
 fn calendar_date(session: &Session) -> Option<String> {
-    let rows = session.rows();
+    let rows = listed(session);
     let first = rows.first()?[0].clone();
     first.parse::<chrono::NaiveDate>().is_ok().then_some(first)
 }
@@ -1111,10 +1147,10 @@ fn a_slash_searches_every_item() {
         rows()
     };
     session.rn(&["open", "calendar", ""]);
-    // Alone it lists all, the latest first.
+    // Alone it lists all by when they are due, then what is past.
     let all = [
-        "buy milk||*2030-01-08",
-        "call Ana|Bring: / • the invoice|2030-01-07 14:00",
+        "call Ana|Bring: / • the invoice|*2030-01-07 14:00",
+        "buy milk||2030-01-08",
         "old invoice||2020-03-02",
     ];
     assert_eq!(run("press", "slash"), all);
@@ -1162,7 +1198,7 @@ fn a_slash_searches_every_item() {
     // In a text it is a letter.
     session.rn(&["open", "calendar", ""]);
     run("type", "call Ana 24/7");
-    assert_eq!(session.rows()[1][0], "call Ana 24/7");
+    assert_eq!(listed(&session)[1][0], "call Ana 24/7");
     quit(&session);
     assert_eq!(planner(&session).items().len(), 2);
 }
@@ -1185,7 +1221,7 @@ fn details_are_edited_as_markdown() {
             _ => text.into(),
         };
         session.rn(&[command, &text]);
-        let text = session.rows()[0][2].clone();
+        let text = listed(&session)[0][2].clone();
         text.strip_prefix("trip / ").unwrap_or(&text).to_string()
     };
     // Not in the title, which is no Markdown.
@@ -1217,7 +1253,7 @@ fn details_are_edited_as_markdown() {
     session.rn(&["press", "Escape"]);
     assert_eq!(shown(&session)[1], "trip|☐ passport, žuti / ☑ keys|*");
     quit(&session);
-    let details = planner(&session).get(id).unwrap().details.clone();
+    let details = details(&planner(&session), id);
     assert_eq!(details, ticked.replace(" / ", "\n"));
 }
 
@@ -1234,7 +1270,7 @@ fn a_new_note_is_kept_once_it_has_text() {
     };
     // Return on an empty day writes one. Left empty, it was none.
     press("Return");
-    assert_eq!(session.rows()[0][1..], ["2030-01-07", ""]);
+    assert_eq!(listed(&session)[0][1..], ["2030-01-07", ""]);
     assert_eq!(press("Escape"), ["2030-01-07"]);
     press("Return");
     session.rn(&["type", "\ntrip\n- [ ] tent"]);
@@ -1281,13 +1317,13 @@ fn the_next_day_of_a_repeat_is_not_the_one_selected() {
     notified(&session, 1);
     session.wait_titles("the next day", |rows| rows == ["Later", "Stretch"]);
     let selected = |session: &Session| {
-        let rows = session.rows();
+        let rows = listed(session);
         rows.iter().position(|row| row[2].starts_with('*'))
     };
     assert_eq!(selected(&session), None);
     session.rn(&["press", "space"]);
     session.rn(&["press", "Delete"]);
-    assert_eq!(session.rows().len(), 2);
+    assert_eq!(listed(&session).len(), 2);
     // Ticked off by the user, the next one is selected.
     session.rn(&["press", "Down"]);
     session.rn(&["press", "Down"]);

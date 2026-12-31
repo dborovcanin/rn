@@ -143,12 +143,14 @@ impl Ranker {
         let (mut order, mut inside, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for i in found {
             match self.name_fit(&pattern, items[i].name()) {
-                Some(Fit::Words) => order.push(i),
+                Some((Fit::Words, _)) => order.push(i),
                 Some(_) => inside.push(i),
-                None if self.fit_in(&pattern, items[i].haystack()) == Some(Fit::Words) => {
-                    rest.push(i)
+                None => {
+                    let rest_fit = self.fit_in(&pattern, items[i].haystack());
+                    if rest_fit.is_some_and(|(fit, _)| fit == Fit::Words) {
+                        rest.push(i);
+                    }
                 }
-                None => {}
             }
         }
         order.append(&mut inside);
@@ -158,40 +160,33 @@ impl Ranker {
     }
 
     /// Indices into `items` of what `query` finds, in their order: in names
-    /// as `names_first` does, else where every word of it starts one of the
-    /// haystack. That can be a long text, in which letters picked from here
-    /// and there would find anything, and slowly. With it comes where in the
-    /// haystack the first word is, unless the name was found.
-    pub fn find<T: Item>(&mut self, items: &[T], query: &str) -> Vec<(usize, Option<usize>)> {
+    /// as `names_first` does, with how well, more is better; else `in_text`,
+    /// with `None`. That is for long texts, in which letters picked from here
+    /// and there would find anything, and slowly.
+    pub fn find<T: Item>(
+        &mut self,
+        items: &[T],
+        query: &str,
+        in_text: impl Fn(&T) -> bool,
+    ) -> Vec<(usize, Option<(Fit, u32)>)> {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-        let words: Vec<Vec<char>> = query
-            .split_whitespace()
-            .map(|word| word.chars().map(to_lower_case).collect())
-            .collect();
-        let mut found = |item: &T| {
-            if self.name_fit(&pattern, item.name()).is_some() {
-                return Some(None);
-            }
-            let (first, rest) = words.split_first()?;
-            let at = word_start(item.haystack(), first)?;
-            let rest = rest
-                .iter()
-                .all(|word| word_start(item.haystack(), word).is_some());
-            rest.then_some(Some(at))
+        let mut found = |item: &T| match self.name_fit(&pattern, item.name()) {
+            None => in_text(item).then_some(None),
+            found => Some(found),
         };
         let found = |(i, item)| Some((i, found(item)?));
         items.iter().enumerate().filter_map(found).collect()
     }
 
-    fn fit_in(&mut self, pattern: &Pattern, text: &str) -> Option<Fit> {
+    fn fit_in(&mut self, pattern: &Pattern, text: &str) -> Option<(Fit, u32)> {
         let text = matchable(text, &mut self.buf);
-        fit(pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
+        fit(pattern, text, &mut self.matcher, &mut self.indices).map(|(score, fit)| (fit, score))
     }
 
     /// `None` too for letters picked across the words of a name.
-    fn name_fit(&mut self, pattern: &Pattern, name: &str) -> Option<Fit> {
+    fn name_fit(&mut self, pattern: &Pattern, name: &str) -> Option<(Fit, u32)> {
         self.fit_in(pattern, name)
-            .filter(|fit| *fit != Fit::Scattered || !name.contains(char::is_whitespace))
+            .filter(|(fit, _)| *fit != Fit::Scattered || !name.contains(char::is_whitespace))
     }
 
     /// The match score of every item `query` finds, with its index.
@@ -220,6 +215,16 @@ impl Ranker {
             })
             .collect()
     }
+}
+
+/// Where the first word of `query` starts one of `text`, if all of them do.
+pub(crate) fn words_start(text: &str, query: &str) -> Option<usize> {
+    let mut starts = query.split_whitespace().map(|word| {
+        let word: Vec<char> = word.chars().map(to_lower_case).collect();
+        word_start(text, &word)
+    });
+    let first = starts.next()??;
+    starts.all(|start| start.is_some()).then_some(first)
 }
 
 /// Where a word of `text` starts with `word`, which is in lower case. As with
@@ -267,7 +272,7 @@ const TIGHT_RUN: usize = 3;
 
 /// Where the characters a query matched lie in a text, worst first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
+pub enum Fit {
     /// Some were picked one by one out of the middle of words.
     Scattered,
     /// In one piece, `TIGHT_RUN` or longer, inside a word.
@@ -453,7 +458,7 @@ mod tests {
             let ranked = ranker.rank(&items, query, usize::MAX);
             let ranked: Vec<&str> = ranked.into_iter().map(|i| names[i]).collect();
             assert_eq!(ranked, [found], "{query}");
-            assert_eq!(ranker.find(&items, query).len(), 1, "{query}");
+            assert_eq!(ranker.find(&items, query, |_| false).len(), 1, "{query}");
         }
         // Another accent is another letter.
         assert!(ranker.rank(&items, "ćačak", usize::MAX).is_empty());
@@ -470,7 +475,9 @@ mod tests {
             let ranked = ranker.rank(ITEMS, query, usize::MAX);
             let (mut expected, _) = ranker.names_first(ITEMS, query, ranked);
             expected.sort_unstable();
-            let found: Vec<usize> = ranker.find(ITEMS, query).iter().map(|f| f.0).collect();
+            let in_text = |item: &It| words_start(item.1, query).is_some();
+            let found = ranker.find(ITEMS, query, in_text);
+            let found: Vec<usize> = found.into_iter().map(|(i, _)| i).collect();
             assert_eq!(found, expected, "{query}");
         }
         let text = "Žurka: pozovi Anu i Čedu.\nKafić-bar, MacBook (hitno)";
@@ -493,11 +500,12 @@ mod tests {
             ("ž«", ""),
         ] {
             let at = text.find(found).filter(|_| !found.is_empty());
-            let found: Vec<(usize, Option<usize>)> =
-                at.map(|at| (0, Some(at))).into_iter().collect();
-            assert_eq!(ranker.find(&[It("x", text)], query), found, "{query}");
+            assert_eq!(words_start(text, query), at, "{query}");
         }
-        assert_eq!(ranker.find(&[It("Žurka", text)], "zurka"), [(0, None)]);
+        let items = [It("Žurka", text), It("x", text)];
+        let found = ranker.find(&items, "zurka", |_| true);
+        let by_name: Vec<bool> = found.iter().map(|(_, name)| name.is_some()).collect();
+        assert_eq!(by_name, [true, false]);
     }
 
     #[test]

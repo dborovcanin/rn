@@ -99,15 +99,24 @@ fn a_full_planner_is_listed_at_once() {
             (planner.marks::<GRID_DAYS>(first), planner.on(today))
         });
         time(&mut due, || (planner.next_due(at), planner.due(at)));
-        time(&mut all, || agenda(planner.items(), "", at, &mut ranker));
+        time(&mut all, || {
+            agenda(planner.items(), planner.texts(), "", at, &mut ranker).unwrap()
+        });
         time(&mut found, || {
-            agenda(planner.items(), "call number 7", at, &mut ranker)
+            agenda(
+                planner.items(),
+                planner.texts(),
+                "call number 7",
+                at,
+                &mut ranker,
+            )
+            .unwrap()
         });
     }
     fill_details(&mut planner);
     for _ in 0..50 {
         time(&mut details, || {
-            agenda(planner.items(), "zurka", at, &mut ranker)
+            agenda(planner.items(), planner.texts(), "zurka", at, &mut ranker).unwrap()
         });
     }
     drop(planner);

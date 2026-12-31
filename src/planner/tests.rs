@@ -53,6 +53,25 @@ impl Drop for Dir {
     }
 }
 
+/// Every item with its details, wherever they are.
+fn whole(items: &[Item], texts: &Texts) -> Vec<Item> {
+    let whole = |item: &Item| Item {
+        details: Some(texts.of(item).unwrap().into()),
+        ..item.clone()
+    };
+    items.iter().map(whole).collect()
+}
+
+/// As a program that only reads them has them.
+fn read(dir: &Dir) -> Vec<Item> {
+    let (items, texts) = Planner::read(&dir.0).unwrap();
+    whole(&items, &texts)
+}
+
+fn all(planner: &Planner) -> Vec<Item> {
+    whole(planner.items(), planner.texts())
+}
+
 fn titles(items: Vec<&Item>) -> Vec<&str> {
     items.into_iter().map(|item| item.title.as_str()).collect()
 }
@@ -60,7 +79,7 @@ fn titles(items: Vec<&Item>) -> Vec<&str> {
 #[test]
 fn items_are_kept_between_runs() {
     let dir = Dir::new();
-    assert_eq!(Planner::read(&dir.0), Ok(Vec::new()));
+    assert!(Planner::read(&dir.0).unwrap().0.is_empty());
     let mut planner = dir.open().unwrap();
     let call = planner.add(draft("friday 14:00 call"), 5);
     let milk = planner.add(draft("buy milk"), 6);
@@ -72,15 +91,15 @@ fn items_are_kept_between_runs() {
     planner.skip(rent, day("2027-03-31"));
     planner.edit(call, draft("friday 15:00 call Ana"), 9);
     planner.delete(gone);
-    let items = planner.items().to_vec();
+    let items = all(&planner);
     drop(planner);
-    assert_eq!(Planner::read(&dir.0).as_ref(), Ok(&items));
+    assert_eq!(read(&dir), items);
 
     let planner = dir.open().unwrap();
-    assert_eq!(planner.items(), items);
+    assert_eq!(all(&planner), items);
     let call = planner.get(call).unwrap();
     assert_eq!(call.draft().line(), "2027-01-01 15:00 call Ana");
-    assert_eq!(call.details, "Ask about\nthe invoice");
+    assert_eq!(planner.texts().of(call).unwrap(), "Ask about\nthe invoice");
     assert_eq!(call.handled_until, 9);
     assert!(planner.get(milk).unwrap().is_done(day("2026-12-30")));
     let rent = planner.get(rent).unwrap();
@@ -157,7 +176,7 @@ fn only_a_change_of_what_an_item_says_is_an_edit() {
     let mut planner = dir.open().unwrap();
     let id = planner.add(draft("9:30 call Ana"), 0);
     let day = planner.get(id).unwrap().day;
-    planner.items[0].edited_at = 5;
+    Arc::make_mut(&mut planner.items)[0].edited_at = 5;
     planner.set_done(id, day, true);
     planner.set_done(id, day, false);
     planner.snooze(id, i64::MAX);
@@ -182,7 +201,7 @@ fn a_store_that_cannot_be_used_is_an_error_and_left_alone() {
     dir.sql("PRAGMA user_version = 2");
     let newer = "planner.db is from a newer version of rn";
     assert_eq!(dir.open().err().unwrap(), newer);
-    assert_eq!(Planner::read(&dir.0).unwrap_err(), newer);
+    assert_eq!(Planner::read(&dir.0).err().unwrap(), newer);
     dir.sql("PRAGMA user_version = 1");
     assert_eq!(dir.open().unwrap().items().len(), 1);
 
@@ -274,27 +293,96 @@ fn what_cannot_be_stored_is_there_the_next_time() {
     planner.set_details(rent, "To the new account");
     planner.set_details(kept, "old");
     let new = planner.add(draft("new"), 0);
-    let items = planner.items().to_vec();
+    let items = all(&planner);
     assert_eq!(planner.close(), Ok(()));
     assert_eq!(dir.stored(), stored);
-    assert_eq!(Planner::read(&dir.0).as_ref(), Ok(&items));
+    assert_eq!(read(&dir), items);
     let mode = std::fs::metadata(&unsaved).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 
     // It still does, and there is more to change.
     let mut planner = dir.open().unwrap();
-    assert_eq!(planner.items(), items);
+    assert_eq!(all(&planner), items);
     planner.set_details(kept, "new");
     assert_eq!(planner.add(draft("newer"), 0), new + 1);
-    let items = planner.items().to_vec();
+    let items = all(&planner);
     assert_eq!(planner.close(), Ok(()));
     other.execute_batch("ROLLBACK").unwrap();
     let planner = dir.open().unwrap();
-    assert_eq!(planner.items(), items);
+    assert_eq!(all(&planner), items);
     assert_eq!(planner.close(), Ok(()));
     assert_eq!(dir.stored(), ["rent", "kept", "new", "newer"]);
     assert!(!unsaved.exists());
-    assert_eq!(dir.open().unwrap().items(), items);
+    assert_eq!(all(&dir.open().unwrap()), items);
+}
+
+#[test]
+fn details_that_did_not_change_are_not_lost_with_what_did() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    let call = planner.add(draft("call"), 0);
+    planner.set_details(call, "about the invoice");
+    drop(planner);
+    // Ticked off by a daemon that never read them, stored by the one after.
+    let other = rusqlite::Connection::open(dir.0.join("planner.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let mut planner = dir.open().unwrap();
+    planner.set_done(call, day("2026-12-30"), true);
+    assert_eq!(planner.close(), Ok(()));
+    other.execute_batch("ROLLBACK").unwrap();
+    drop(dir.open().unwrap());
+    let planner = dir.open().unwrap();
+    let item = planner.get(call).unwrap();
+    assert!(item.is_done(item.day));
+    assert_eq!(planner.texts().of(item).unwrap(), "about the invoice");
+}
+
+#[test]
+fn stored_details_are_found_by_how_their_words_start() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    let texts = [
+        "Pozovi Žurku, đak-prvak",
+        "- [ ] the **invoice** 24/7",
+        "voice",
+    ];
+    for text in texts {
+        let id = planner.add(draft("note"), 0);
+        planner.set_details(id, text);
+    }
+    let found = |planner: &Planner, query: &str| -> Vec<i64> {
+        let ranker = &mut crate::rank::Ranker::default();
+        let found = search(planner.items(), planner.texts(), query, 0, ranker).unwrap();
+        found.iter().map(|l| l.item.id).collect()
+    };
+    let finds = |planner: &Planner| {
+        assert_eq!(found(planner, "zur"), [1]);
+        assert_eq!(found(planner, "ŽURKU poz"), [1]);
+        assert_eq!(found(planner, "dak"), [1]);
+        assert_eq!(found(planner, "đak"), [1]);
+        assert_eq!(found(planner, "voi"), [3]);
+        assert_eq!(found(planner, "i"), [2]);
+        assert_eq!(found(planner, "24/7"), [2]);
+        assert_eq!(found(planner, "invoice zurku"), [0; 0]);
+    };
+    finds(&planner);
+    drop(planner);
+    // Now by the index.
+    let mut planner = dir.open().unwrap();
+    finds(&planner);
+    assert_eq!(found(&planner, "\"invoice"), [2]);
+    assert_eq!(found(&planner, "\" *"), [0; 0]);
+    // What changed here is found as it is now, stored or not.
+    planner.set_details(3, "receipt");
+    planner.delete(2);
+    let changed = |planner: &Planner| {
+        assert_eq!(found(planner, "voice"), [0; 0]);
+        assert_eq!(found(planner, "invoice"), [0; 0]);
+        assert_eq!(found(planner, "rec"), [3]);
+    };
+    changed(&planner);
+    drop(planner);
+    changed(&dir.open().unwrap());
 }
 
 #[test]

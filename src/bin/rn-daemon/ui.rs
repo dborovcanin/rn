@@ -14,6 +14,7 @@ use crate::dialog::Dialog;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
 use crate::icons;
+use crate::item_search::ItemSearch;
 use crate::loader::Loader;
 use crate::output::Output;
 use crate::prefault;
@@ -244,6 +245,7 @@ pub struct Launcher {
     ranker: Rc<RefCell<Ranker>>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
+    items: ItemSearch,
     scripts: RefCell<Scripts>,
     /// The scripts folder as it was read (`scripts::stamp`).
     scripts_stamp: Cell<u64>,
@@ -350,6 +352,8 @@ enum Pick {
     ShiftReturn,
     CopyPath,
     Actions,
+    /// Edits an item of the planner.
+    Edit,
 }
 
 /// A quick action menu as shown, and the action its warning is about.
@@ -477,6 +481,7 @@ impl Launcher {
         window.set_child(Some(&overlay));
 
         let (files, found) = FileSearch::new(rn::index::path());
+        let (items, items_found) = ItemSearch::new();
         let (apps, app_dirs) = apps::scan();
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
@@ -556,6 +561,7 @@ impl Launcher {
             ranker,
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
             files,
+            items,
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
             script: RefCell::default(),
@@ -645,6 +651,12 @@ impl Launcher {
         glib::spawn_future_local(async move {
             while let Ok(found) = found.recv().await {
                 this.files_found(found);
+            }
+        });
+        let this = launcher.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(found) = items_found.recv().await {
+                this.items_found(found);
             }
         });
         launcher.refresh();
@@ -3077,6 +3089,7 @@ impl Launcher {
         self.first_pick.set(None);
         self.files.cancel(self.next_generation());
         self.files.release();
+        self.items.release();
         self.cancel_lookup();
         self.calc_pending.borrow_mut().take();
         self.preview.clear();
@@ -3500,10 +3513,17 @@ impl Launcher {
             Kind::Calendar => {
                 self.files.cancel(generation);
                 self.update_calendar();
+                self.first_pick.set(pick);
+                searching = self.files_pending.get();
             }
             Kind::Reminders => {
                 self.files.cancel(generation);
                 self.show_agenda(keep_selection);
+                if keep_selection {
+                    self.rows_stale.set(stale && self.files_pending.get());
+                }
+                self.first_pick.set(pick);
+                searching = self.files_pending.get();
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -3861,6 +3881,11 @@ impl Launcher {
                 }
             }
             Pick::Actions => this.open_actions(),
+            Pick::Edit => {
+                if let Some(Action::Item { id, day, .. }) = first {
+                    this.open_details(id, day);
+                }
+            }
         }
     }
 
@@ -5210,11 +5235,12 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}, rows {}, headings {}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}, settled {}, headings {}",
             self.window.width(),
             self.window.height(),
             self.body.get_visible(),
             self.rows.len(),
+            self.settled.get(),
             self.rows.heading_texts().join(" | ")
         )
     }

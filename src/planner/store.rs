@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+pub(super) const FILE: &str = "planner.db";
 const VERSION: i64 = 1;
 
 /// How long to wait for a file that another program writes to.
@@ -20,7 +21,9 @@ const BUSY: Duration = Duration::from_millis(if cfg!(test) { 50 } else { 2000 })
 
 /// `uid` and `rrule` are an iCalendar event's, for exchanging items with
 /// other calendars. `day` and `time` are local, as is `occurrences.day`: the
-/// day of a repeat that is done or left out.
+/// day of a repeat that is done or left out. `words` finds an item by its
+/// details, of which it has no copy, nor where in them a word is. It finds
+/// letters by those without an accent, but does not know that of a đ.
 const SCHEMA: &str = "
 CREATE TABLE items (
     id INTEGER PRIMARY KEY,
@@ -42,16 +45,35 @@ CREATE TABLE occurrences (
     state TEXT NOT NULL,
     PRIMARY KEY (item, day)
 ) WITHOUT ROWID;
+CREATE VIRTUAL TABLE words USING fts5(
+    details, content='', contentless_delete=1, detail=none, prefix='1 2',
+    tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER words_added AFTER INSERT ON items BEGIN
+    INSERT INTO words (rowid, details)
+    VALUES (new.id, replace(replace(new.details, 'đ', 'd'), 'Đ', 'D'));
+END;
+CREATE TRIGGER words_changed AFTER UPDATE OF details ON items
+WHEN new.details IS NOT old.details BEGIN
+    UPDATE words SET details = replace(replace(new.details, 'đ', 'd'), 'Đ', 'D')
+    WHERE rowid = new.id;
+END;
+CREATE TRIGGER words_deleted AFTER DELETE ON items BEGIN
+    DELETE FROM words WHERE rowid = old.id;
+END;
 PRAGMA user_version = 1;
 ";
 
 /// Beside the store, while there are changes that it does not have: a store
-/// with the items as they are now, and those that are deleted.
+/// with the items as they are now, but for the details of those in `kept`,
+/// which did not change, and those that are deleted.
 const UNSAVED: &str = "planner-unsaved.db";
 const UNSAVED_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS deleted (item INTEGER PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS kept (item INTEGER PRIMARY KEY);
 DELETE FROM items;
 DELETE FROM deleted;
+DELETE FROM kept;
 ";
 
 pub(super) enum Change {
@@ -72,7 +94,7 @@ impl Change {
 /// Opens the store in `dir`, creating it when there is none.
 pub(super) fn open(dir: &Path) -> Result<Connection, String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    create(&dir.join("planner.db"))
+    create(&dir.join(FILE))
 }
 
 fn create(path: &Path) -> Result<Connection, String> {
@@ -91,7 +113,7 @@ fn create(path: &Path) -> Result<Connection, String> {
 
 /// The items in `dir`, read without changing anything; none without a store.
 pub(super) fn read_only(dir: &Path) -> Result<Vec<Item>, String> {
-    let path = dir.join("planner.db");
+    let path = dir.join(FILE);
     if !path.exists() {
         return Ok(Vec::new());
     }
@@ -100,7 +122,7 @@ pub(super) fn read_only(dir: &Path) -> Result<Vec<Item>, String> {
     Ok(items)
 }
 
-fn open_read_only(path: &Path) -> Result<Connection, String> {
+pub(super) fn open_read_only(path: &Path) -> Result<Connection, String> {
     let read = || {
         let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         conn.busy_timeout(BUSY)?;
@@ -126,7 +148,8 @@ pub(super) fn unsaved(dir: &Path) -> Vec<Change> {
                 .query_map([], |r| r.get(0).map(Change::Delete))?
                 .collect()
         };
-        let (items, _) = load(&conn)?;
+        let (mut items, _) = load(&conn)?;
+        read_changed(&conn, &mut items).map_err(|e| e.to_string())?;
         let saved = items.into_iter().map(|item| Change::Save(Box::new(item)));
         let deleted = deleted().map_err(|e| e.to_string())?;
         Ok(saved.chain(deleted).collect())
@@ -135,6 +158,20 @@ pub(super) fn unsaved(dir: &Path) -> Vec<Change> {
         eprintln!("rn: planner: cannot read {}: {error}", path.display());
         Vec::new()
     })
+}
+
+/// Gives `items` of an unsaved store the details that it has for them.
+fn read_changed(conn: &Connection, items: &mut [Item]) -> rusqlite::Result<()> {
+    let mut query =
+        conn.prepare("SELECT id, details FROM items WHERE id NOT IN (SELECT item FROM kept)")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, details): (i64, String) = (row.get(0)?, row.get(1)?);
+        if let Ok(i) = items.binary_search_by_key(&id, |item| item.id) {
+            items[i].details = Some(details.into());
+        }
+    }
+    Ok(())
 }
 
 /// Makes `changes` to `items`, which stay in the order of their ids.
@@ -158,7 +195,12 @@ fn keep(path: &Path, left: &BTreeMap<i64, Change>) -> Result<(), String> {
         tx.execute_batch(UNSAVED_SCHEMA)?;
         for change in left.values() {
             match change {
-                Change::Save(_) => store(&tx, change)?,
+                Change::Save(item) => {
+                    store(&tx, change)?;
+                    if item.details.is_none() {
+                        tx.execute("INSERT INTO kept (item) VALUES (?1)", [item.id])?;
+                    }
+                }
                 Change::Delete(id) => {
                     tx.execute("INSERT INTO deleted (item) VALUES (?1)", [id])?;
                 }
@@ -202,22 +244,21 @@ fn supported(version: i64) -> Result<(), String> {
     }
 }
 
-/// Every item, and the highest id there is. One that cannot be read is left
+/// Every item without its details, and the highest id there is. One that cannot be read is left
 /// out, and in the store.
 pub(super) fn load(conn: &Connection) -> Result<(Vec<Item>, i64), String> {
     let read = || -> rusqlite::Result<_> {
         let mut items = Vec::new();
         let mut last = 0;
         let mut query = conn.prepare(
-            "SELECT id, title, details, day, time, rrule, done, handled_until, snoozed_until,
-                 updated_at
+            "SELECT id, title, day, time, rrule, done, handled_until, snoozed_until, updated_at
              FROM items ORDER BY id",
         )?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             last = row.get(0)?;
             let (day, time, rule): (String, Option<String>, Option<String>) =
-                (row.get(3)?, row.get(4)?, row.get(5)?);
+                (row.get(2)?, row.get(3)?, row.get(4)?);
             let when = || -> Option<(NaiveDate, Option<NaiveTime>, Option<Repeat>)> {
                 let day = day.parse().ok()?;
                 let time = match &time {
@@ -237,15 +278,15 @@ pub(super) fn load(conn: &Connection) -> Result<(Vec<Item>, i64), String> {
             items.push(Item {
                 id: last,
                 title: row.get(1)?,
-                details: row.get(2)?,
+                details: None,
                 day,
                 time,
                 repeat,
-                done: row.get(6)?,
-                handled_until: row.get(7)?,
-                snoozed_until: row.get(8)?,
+                done: row.get(5)?,
+                handled_until: row.get(6)?,
+                snoozed_until: row.get(7)?,
                 days: Default::default(),
-                edited_at: row.get(9)?,
+                edited_at: row.get(8)?,
             });
         }
         let mut query = conn.prepare("SELECT item, day, state FROM occurrences")?;
@@ -276,13 +317,13 @@ fn store(tx: &Connection, change: &Change) -> rusqlite::Result<()> {
     tx.execute(
         "INSERT INTO items (id, title, details, day, time, rrule, done, handled_until, snoozed_until,
              updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT (id) DO UPDATE SET title = ?2, details = ?3, day = ?4, time = ?5, rrule = ?6,
-             done = ?7, handled_until = ?8, snoozed_until = ?9, updated_at = ?10",
+         VALUES (?1, ?2, coalesce(?3, ''), ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT (id) DO UPDATE SET title = ?2, details = coalesce(?3, details),
+             day = ?4, time = ?5, rrule = ?6, done = ?7, handled_until = ?8, snoozed_until = ?9, updated_at = ?10",
         params![
             item.id,
             item.title,
-            item.details,
+            item.details.as_deref(),
             item.day.to_string(),
             item.time.map(|time| time.format("%H:%M:%S").to_string()),
             item.repeat.map(|repeat| repeat.rule(item.day)),

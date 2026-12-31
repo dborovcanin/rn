@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::details::Edited;
+use crate::item_search::{ItemQuery, ItemsFound};
 use chrono::{DateTime, Local, NaiveDate};
 use rn::calendar::{GRID_DAYS, ResultView};
 use rn::planner::{Draft, Item, Listed, Place, Planner, agenda, search, when};
@@ -144,24 +145,92 @@ impl Launcher {
         self.rows.scroller.set_visible(true);
         self.rows.set_headings(Headings::None);
         self.footer.set_status("");
+        if self.find_items(query, id.is_some(), id) {
+            return;
+        }
         let now = clipboard::now();
-        let found = self.reminders.get().map(|reminders| {
+        let all = self.reminders.get().map(|reminders| {
             reminders.read(|planner| {
                 let ranker = &mut self.ranker.borrow_mut();
-                let found = search(planner.items(), query, now, ranker);
-                let at = found.iter().position(|l| Some(l.item.id) == id);
-                (found.iter().map(Listed::place).collect::<Vec<_>>(), at)
+                let all =
+                    search(planner.items(), planner.texts(), "", now, ranker).unwrap_or_default();
+                all.iter().map(Listed::place).collect()
             })
         });
-        let (places, at) = match found {
+        match all {
             Some(Err(error)) => {
                 self.rows.set_empty_text(&format!("No planner: {error}"));
-                return self.rows.set(Vec::new(), false);
+                self.rows.set(Vec::new(), false);
             }
-            found => found.and_then(Result::ok).unwrap_or_default(),
+            all => {
+                let places = all.and_then(Result::ok).unwrap_or_default();
+                self.list_places(places, query, now, id);
+            }
+        }
+    }
+
+    /// Has what `query` finds listed soon, by `items_found`. The rows of the
+    /// last query stay until then, and a key for the first row waits. Not for
+    /// a blank query or without a planner, of which there is nothing to find.
+    fn find_items(&self, query: &str, keep: bool, id: Option<i64>) -> bool {
+        let items = self.with_planner(Planner::snapshot);
+        let Some(items) = items.filter(|_| !query.trim().is_empty()) else {
+            return false;
         };
+        if !keep {
+            self.await_rows();
+        }
+        self.files_pending.set(true);
+        self.loader.set_loading(true);
+        self.settled.set(false);
+        let query = ItemQuery {
+            generation: self.next_generation(),
+            text: query.into(),
+            now: clipboard::now(),
+            open: self.kind() == Kind::Reminders,
+            keep,
+            id,
+        };
+        self.items.request(query, items);
+        true
+    }
+
+    /// Lists what the newest query found, unless something else is shown.
+    pub(super) fn items_found(&self, found: ItemsFound) {
+        let ItemsFound { query, places } = found;
+        if query.generation != self.generation.get() {
+            return;
+        }
+        self.files_pending.set(false);
+        self.loader.set_loading(false);
+        self.settled.set(true);
+        self.rows_stale.set(false);
+        let failed = places.as_ref().err().cloned();
+        let (places, overdue) = places.unwrap_or_default();
+        match self.kind() {
+            Kind::Reminders => {
+                self.list_agenda(Some(Ok((places, overdue))), query.keep, query.now);
+            }
+            Kind::Calendar if self.calendar_answers() => {
+                self.list_places(places, &query.text, query.now, query.id);
+            }
+            _ => return self.first_pick.set(None),
+        }
+        if let Some(error) = failed {
+            let error = format!("Cannot search: {error}");
+            self.rows.set_empty_text(&error);
+            self.footer.set_status(&error);
+        }
+        self.show_hints();
+        self.run_first_pick();
+        self.first_pick.set(None);
+    }
+
+    /// Lists the items at `places`, with item `id` selected, or the first.
+    fn list_places(&self, places: Vec<Place>, query: &str, now: i64, id: Option<i64>) {
+        let at = places.iter().position(|place| Some(place.id) == id);
         self.rows.set_empty_text("Nothing found");
-        let more = self.rows_at(places, now);
+        let more = self.rows_at(places, query, now);
         self.rows.set_long(Vec::new(), more, id.is_some());
         if let Some(at) = at {
             self.rows.select(Some(at));
@@ -190,9 +259,10 @@ impl Launcher {
         self.show_hints();
     }
 
-    /// The rows for the items at `places`, each made when it is asked for.
-    fn rows_at(&self, places: Vec<Place>, now: i64) -> More {
-        let (me, mut places) = (self.me.clone(), places.into_iter());
+    /// The rows for the items at `places`, which `query` found, each made when
+    /// it is asked for.
+    fn rows_at(&self, places: Vec<Place>, query: &str, now: i64) -> More {
+        let (me, query, mut places) = (self.me.clone(), query.to_string(), places.into_iter());
         Box::new(move |count| {
             let next = places.by_ref().take(count);
             let Some(this) = me.upgrade() else {
@@ -201,15 +271,13 @@ impl Launcher {
             let rows = this.reminders.get().map(|reminders| {
                 reminders.read(|planner| {
                     let listed = next.filter_map(|place| planner.listed(place));
-                    listed.map(|l| this.agenda_row(&l, now)).collect()
+                    let about = |l: &Listed| l.about(planner.texts(), &query, now, ABOUT_LINES);
+                    let row = |l: Listed| this.item_row(l.item, l.day, about(&l));
+                    listed.map(row).collect()
                 })
             });
             rows.and_then(Result::ok).unwrap_or_default()
         })
-    }
-
-    fn agenda_row(&self, listed: &Listed, now: i64) -> Row {
-        self.item_row(listed.item, listed.day, listed.about(now, ABOUT_LINES))
     }
 
     /// `item` as listed on `day`, with what there is `about` it after when it
@@ -281,6 +349,30 @@ impl Launcher {
     /// Lists what is still to do and found by the text typed. First comes the
     /// item it says, if it has a time or nothing is found.
     pub(super) fn show_agenda(&self, keep_selection: bool) {
+        let query = self.entry.text();
+        if self.find_items(&query, keep_selection, None) {
+            return;
+        }
+        let now = clipboard::now();
+        let listed = self.reminders.get().map(|reminders| {
+            reminders.read(|planner| {
+                let ranker = &mut self.ranker.borrow_mut();
+                let listed =
+                    agenda(planner.items(), planner.texts(), "", now, ranker).unwrap_or_default();
+                let overdue = listed.iter().filter(|l| l.overdue).count();
+                (listed.iter().map(Listed::place).collect(), overdue)
+            })
+        });
+        self.list_agenda(listed, keep_selection, now);
+    }
+
+    /// Lists the items at these places, the first so many of them overdue.
+    fn list_agenda(
+        &self,
+        listed: Option<Result<(Vec<Place>, usize), String>>,
+        keep_selection: bool,
+        now: i64,
+    ) {
         // Of a repeat each day is on its own: tomorrow's is not the one that
         // was selected.
         let item_at = |i| match self.rows.action(i) {
@@ -289,16 +381,8 @@ impl Launcher {
         };
         let selected = self.rows.selected().filter(|_| keep_selection);
         let item = selected.and_then(item_at);
-        let (text, now) = (self.entry.text(), clipboard::now());
-        let listed = self.reminders.get().map(|reminders| {
-            reminders.read(|planner| {
-                let ranker = &mut self.ranker.borrow_mut();
-                let listed = agenda(planner.items(), &text, now, ranker);
-                let overdue = listed.iter().filter(|l| l.overdue).count();
-                (listed.iter().map(Listed::place).collect(), overdue)
-            })
-        });
-        let (places, overdue): (Vec<Place>, _) = match listed {
+        let text = self.entry.text();
+        let (places, overdue) = match listed {
             Some(Err(error)) => {
                 self.rows.set_empty_text(&format!("No planner: {error}"));
                 (Vec::new(), 0)
@@ -320,7 +404,7 @@ impl Launcher {
         self.rows.set_headings(Headings::Agenda(first, overdue));
         let last = (first + places.len()).checked_sub(1);
         let same = places.iter().position(|p| Some((p.id, p.day)) == item);
-        let more = self.rows_at(places, now);
+        let more = self.rows_at(places, &text, now);
         let typed = typed.into_iter().collect();
         self.rows.set_long(typed, more, keep_selection);
         if let (Some(before), Some(last)) = (selected, last) {
@@ -482,12 +566,20 @@ impl Launcher {
         if self.kind() == Kind::Reminders {
             self.open_day(day, Some(id));
         }
-        let read = |item: &Item| {
-            let text = format!("{}\n{}", item.title, item.details);
-            (item.draft(), text.trim_end().to_string())
+        let read = |planner: &Planner| {
+            let item = planner.get(id)?;
+            Some((item.draft(), planner.texts().of(item)))
         };
-        if let Some((draft, text)) = self.with_item(id, read) {
-            self.show_details(Some(id), day, &draft, &text);
+        match self.with_planner(read).flatten() {
+            Some((draft, Ok(details))) => {
+                let text = format!("{}\n{details}", draft.title);
+                self.show_details(Some(id), day, &draft, text.trim_end());
+            }
+            // Shown without its text it could be stored without it.
+            Some((_, Err(error))) => {
+                self.footer.set_status(&format!("Cannot be read: {error}"));
+            }
+            None => {}
         }
     }
 
@@ -568,7 +660,11 @@ impl Launcher {
             }
             return id.map(|id| (id, day));
         };
-        let old = id.and_then(|id| self.with_item(id, |i| (i.draft(), i.details.clone())));
+        let read = |planner: &Planner| {
+            let item = planner.get(id?)?;
+            Some((item.draft(), planner.texts().of(item)))
+        };
+        let old = self.with_planner(read).flatten();
         if id.is_some() && old.is_none() {
             // Deleted in the meantime.
             return None;
@@ -591,7 +687,7 @@ impl Launcher {
             Some(repeat) if repeat.falls_on(draft.day, day) => day,
             _ => draft.day,
         };
-        let same_text = old.is_some_and(|(_, details)| details == edited.details);
+        let same_text = old.is_some_and(|(_, details)| details.as_ref() == Ok(&edited.details));
         if same_text && before.as_ref() == Some(&draft) {
             return id.map(|id| (id, day));
         }
@@ -624,12 +720,11 @@ impl Launcher {
         // The day's list says something else.
         let told = self.footer.status();
         match stored {
-            _ if self.typed().is_some() => {
-                self.update_calendar();
-                if let (Some(Typed::Search(query)), Some((id, _))) = (self.typed(), stored) {
-                    self.list_found(&query, Some(id));
-                }
+            _ if self.searching.get() => {
+                let query = self.entry.text();
+                self.list_found(query.trim(), stored.map(|(id, _)| id));
             }
+            _ if self.typed().is_some() => self.update_calendar(),
             Some((id, day)) => self.enter_day(day, Some(id)),
             None => {}
         }
@@ -696,7 +791,8 @@ impl Launcher {
                 self.day_items.set(places.len());
                 if beside {
                     let ranker = &mut self.ranker.borrow_mut();
-                    let mut others = agenda(planner.items(), "", now, ranker);
+                    let mut others = agenda(planner.items(), planner.texts(), "", now, ranker)
+                        .unwrap_or_default();
                     // A repeat is not told of twice.
                     others.retain(|l| l.day != day && !l.item.falls_on(day));
                     overdue = others.iter().filter(|l| l.overdue).count();
@@ -733,7 +829,8 @@ impl Launcher {
         let selected = self.rows.selected().zip(last).map(|(i, last)| i.min(last));
         let scrolled = self.rows.scroller.vadjustment();
         let top = scrolled.value();
-        self.rows.set_long(typed, self.rows_at(places, now), keep);
+        self.rows
+            .set_long(typed, self.rows_at(places, "", now), keep);
         if in_day {
             self.rows.select(selected.or((own > 0).then_some(0)));
         } else if !is_typed {
@@ -760,7 +857,8 @@ impl Launcher {
                 else {
                     return;
                 };
-                self.list_found(&query, Some(id));
+                let id = (!self.rows_stale.get()).then_some(id);
+                self.list_found(&query, id);
             }
             _ => return,
         }
@@ -913,6 +1011,10 @@ impl Launcher {
     /// The keys for the item selected in the list, but for Return. Text in
     /// the field keeps those that edit it.
     pub(super) fn item_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool) -> bool {
+        if key == gdk::Key::Tab && self.awaits_first_row() {
+            self.first_pick.set(Some(Pick::Edit));
+            return true;
+        }
         let Some(Action::Item { id, day, done }) = self.current_action() else {
             return false;
         };

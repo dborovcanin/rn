@@ -308,11 +308,15 @@ impl Search<'_> {
     }
 
     fn reminders(&mut self) -> Result<(), String> {
-        let (items, now) = (Planner::read(self.data)?, clipboard::now());
-        for listed in planner::agenda(&items, self.query, now, &mut self.ranker) {
+        let ((items, texts), now) = (Planner::read(self.data)?, clipboard::now());
+        for listed in planner::agenda(&items, &texts, self.query, now, &mut self.ranker)? {
             let (item, day) = (listed.item, listed.day);
             let overdue = if listed.overdue { "Overdue" } else { "" };
-            let mut subtitle = vec![overdue.into(), listed.when(), listed.about(now, 1)];
+            let mut subtitle = vec![
+                overdue.into(),
+                listed.when(),
+                listed.about(&texts, self.query, now, 1),
+            ];
             subtitle.retain(|text| !text.is_empty());
             let (kind, icon, value) = match item.time {
                 Some(time) => {

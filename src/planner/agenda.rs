@@ -1,11 +1,12 @@
 //! What is still to do: for the `rem:` view and `rn query reminders`.
 
 use super::due::local_day;
-use super::{Item, Planner};
+use super::{Item, Planner, Texts};
 use crate::calendar;
 use crate::markdown::source::plain;
-use crate::rank::{self, Ranker};
+use crate::rank::{self, Fit, Ranker, words_start};
 use chrono::{Datelike, NaiveDate, NaiveTime, TimeDelta};
+use std::cmp::Reverse;
 
 /// For how many days a reminder that was not ticked off is still listed.
 const OVERDUE_DAYS: i64 = 7;
@@ -20,8 +21,8 @@ pub struct Listed<'a> {
     pub item: &'a Item,
     pub day: NaiveDate,
     pub overdue: bool,
-    /// Where in its details the search found it, if not by its title.
-    found: Option<usize>,
+    /// The search found it by its details, not by its title.
+    in_details: bool,
 }
 
 /// A `Listed` without its item, by which a long list is told a page at a time.
@@ -29,74 +30,104 @@ pub struct Listed<'a> {
 pub struct Place {
     pub id: i64,
     pub day: NaiveDate,
-    found: Option<usize>,
+    in_details: bool,
 }
 
 impl Planner {
     /// What is at `place`, if it is still there.
     pub fn listed(&self, place: Place) -> Option<Listed<'_>> {
-        let item = self.get(place.id)?;
-        let mut listed = Listed::on(item, place.day);
-        // The details may have changed since.
-        listed.found = place.found.filter(|at| item.details.is_char_boundary(*at));
-        Some(listed)
+        let listed = Listed::on(self.get(place.id)?, place.day);
+        Some(Listed {
+            in_details: place.in_details,
+            ..listed
+        })
     }
 }
 
-/// What of `items` is overdue at `now`, then what is to come, each by time.
-/// Only those that `query` finds, unless it is blank.
+/// What of `items`, with their `texts`, is overdue at `now`, then what is to
+/// come, each by time. Only those that `query` finds, unless it is blank. The
+/// error says why the texts cannot be searched.
 pub fn agenda<'a>(
     items: &'a [Item],
+    texts: &Texts,
     query: &str,
     now: i64,
     ranker: &mut Ranker,
-) -> Vec<Listed<'a>> {
+) -> Result<Vec<Listed<'a>>, String> {
+    let listed = open(items, now);
+    let found = matching(&listed, texts, query, ranker)?.into_iter();
+    Ok(found.map(|(l, _)| l).collect())
+}
+
+/// `agenda` for a blank query.
+fn open(items: &[Item], now: i64) -> Vec<Listed<'_>> {
     let mut listed: Vec<Listed> = items
         .iter()
         .filter_map(|item| {
             let day = item.open_day(now)?;
             let overdue = item.at(day).is_some_and(|at| at <= now);
             Some(Listed {
-                item,
-                day,
                 overdue,
-                found: None,
+                ..Listed::on(item, day)
             })
         })
         .collect();
     listed.sort_by_key(|l| (!l.overdue, l.day, l.item.time.is_none(), l.item.time));
-    if query.trim().is_empty() {
-        return listed;
-    }
-    let found = ranker.find(&listed, query).into_iter();
-    found
-        .map(|(i, found)| Listed { found, ..listed[i] })
-        .collect()
+    listed
 }
 
-/// Those of all `items` that `query` finds, past and done too: by their title,
-/// then by their details, each the latest first. Every one for a blank query. A repeat is on its next day, or on its
-/// first if it has none.
+/// How well a title matches, if it does.
+type Title = Option<(Fit, u32)>;
+
+/// Those of `listed` that `query` finds, in their order, with how well their
+/// titles match, if they do; all for a blank one.
+fn matching<'a>(
+    listed: &[Listed<'a>],
+    texts: &Texts,
+    query: &str,
+    ranker: &mut Ranker,
+) -> Result<Vec<(Listed<'a>, Title)>, String> {
+    if query.trim().is_empty() {
+        return Ok(listed.iter().map(|l| (*l, None)).collect());
+    }
+    let stored = texts.with_words(query)?;
+    // The store may not have yet what was changed here.
+    let in_text = |l: &Listed| match &l.item.details {
+        Some(details) => words_start(details, query).is_some(),
+        None => stored.binary_search(&l.item.id).is_ok(),
+    };
+    let found = ranker.find(listed, query, in_text).into_iter();
+    let listed = |i: usize, in_details| Listed {
+        in_details,
+        ..listed[i]
+    };
+    Ok(found
+        .map(|(i, title)| (listed(i, title.is_none()), title))
+        .collect())
+}
+
+/// Those of all `items` that `query` finds, past and done too: the best titles
+/// first, then those found by their details, and of the same the one edited
+/// last. For a blank query what `agenda` lists, then the others, the latest
+/// first. A repeat is on its next day, or on its first if it has none.
 pub fn search<'a>(
     items: &'a [Item],
+    texts: &Texts,
     query: &str,
     now: i64,
     ranker: &mut Ranker,
-) -> Vec<Listed<'a>> {
-    let listed = items
-        .iter()
-        .map(|item| Listed::on(item, item.open_day(now).unwrap_or(item.day)));
-    let mut listed: Vec<Listed> = listed.collect();
-    listed.sort_by_key(|l| std::cmp::Reverse((l.day, l.item.time)));
+) -> Result<Vec<Listed<'a>>, String> {
+    let mut listed = open(items, now);
+    let others = items.iter().filter(|item| item.open_day(now).is_none());
+    let mut others: Vec<Listed> = others.map(|item| Listed::on(item, item.day)).collect();
+    others.sort_by_key(|l| Reverse((l.day, l.item.time)));
+    listed.append(&mut others);
     if query.trim().is_empty() {
-        return listed;
+        return Ok(listed);
     }
-    let found = ranker.find(&listed, query).into_iter();
-    let mut found: Vec<Listed> = found
-        .map(|(i, found)| Listed { found, ..listed[i] })
-        .collect();
-    found.sort_by_key(|l| l.found.is_some());
-    found
+    let mut found = matching(&listed, texts, query, ranker)?;
+    found.sort_by_key(|(l, title)| Reverse((*title, l.item.edited_at)));
+    Ok(found.into_iter().map(|(l, _)| l).collect())
 }
 
 impl<'a> Listed<'a> {
@@ -105,7 +136,7 @@ impl<'a> Listed<'a> {
             item,
             day,
             overdue: false,
-            found: None,
+            in_details: false,
         }
     }
 
@@ -113,7 +144,7 @@ impl<'a> Listed<'a> {
         Place {
             id: self.item.id,
             day: self.day,
-            found: self.found,
+            in_details: self.in_details,
         }
     }
 }
@@ -131,11 +162,14 @@ impl Listed<'_> {
 }
 
 impl Listed<'_> {
-    /// As `Item::about`, with the details from the line that was found.
-    pub fn about(&self, now: i64, lines: usize) -> String {
-        let details = match self.found {
-            Some(at) => around(&self.item.details, at, lines),
-            None => first_lines(&self.item.details, lines),
+    /// More about it, in so many `lines`: until when it is put off, how it
+    /// repeats, and how its details start, or go on where `query` found it.
+    pub fn about(&self, texts: &Texts, query: &str, now: i64, lines: usize) -> String {
+        let details = texts.of(self.item).unwrap_or_default();
+        let found = self.in_details.then(|| words_start(&details, query));
+        let details = match found.flatten() {
+            Some(at) => around(&details, at, lines),
+            None => first_lines(&details, lines),
         };
         self.item.about_with(self.day, now, details)
     }
@@ -175,7 +209,7 @@ impl rank::Item for Listed<'_> {
     }
 
     fn haystack(&self) -> &str {
-        &self.item.details
+        ""
     }
 }
 
@@ -214,12 +248,6 @@ impl Item {
             }
             from = day.succ_opt()?;
         }
-    }
-
-    /// More about it on `day`, in so many `lines`: until when it is put off,
-    /// how it repeats, and how its details start.
-    pub fn about(&self, day: NaiveDate, now: i64, lines: usize) -> String {
-        self.about_with(day, now, first_lines(&self.details, lines))
     }
 
     /// As `Listed::when_with`, for `day`.
@@ -271,7 +299,14 @@ mod tests {
     /// `28 call!`: the day and the title, `!` when it is overdue.
     fn listed(planner: &Planner, query: &str, now: DateTime<Local>) -> Vec<String> {
         let mut ranker = Ranker::default();
-        let listed = agenda(planner.items(), query, now.timestamp(), &mut ranker);
+        let listed = agenda(
+            planner.items(),
+            planner.texts(),
+            query,
+            now.timestamp(),
+            &mut ranker,
+        )
+        .unwrap();
         let text = |l: &Listed| {
             let overdue = if l.overdue { "!" } else { "" };
             format!("{} {}{overdue}", l.day.format("%-d"), l.item.title)
@@ -339,36 +374,40 @@ mod tests {
         assert_eq!(found("call"), ["30 invoice", "1 call Marko"]);
         assert_eq!(found("milk"), ["30 buy milk"]);
         assert!(found("dentist").is_empty());
-        let item = planner.get(2).unwrap();
-        let now = at(10, 0).timestamp();
-        assert_eq!(item.about(item.day, now, 1), "Ask Ana first");
-        let both = "Ask Ana first\nand call the bank";
-        assert_eq!(item.about(item.day, now, 2), both);
+        let about = |planner: &Planner, lines| {
+            let listed = Listed::on(planner.get(2).unwrap(), at(10, 0).date_naive());
+            listed.about(planner.texts(), "", at(10, 0).timestamp(), lines)
+        };
+        assert_eq!(about(&planner, 1), "Ask Ana first");
+        assert_eq!(about(&planner, 2), "Ask Ana first\nand call the bank");
         planner.set_details(2, &"č".repeat(1000));
-        let about = planner
-            .get(2)
-            .unwrap()
-            .about(at(10, 0).date_naive(), now, 1);
-        assert_eq!(about, "č".repeat(MOST_SHOWN));
+        assert_eq!(about(&planner, 1), "č".repeat(MOST_SHOWN));
     }
 
     #[test]
-    fn a_search_lists_titles_before_details() {
+    fn a_search_lists_the_best_titles_first_then_what_was_edited_last() {
         let mut planner = planner(&[
             "2027-01-05 bank",
             "2026-01-02 invoice for Ana",
             "2027-01-04 rent",
             "2027-01-03 send invoice",
+            "2027-01-06 proinvoice",
+            "2027-01-07 9:00 call",
         ]);
         planner.set_details(1, "the invoice");
         planner.set_details(4, "invoice, invoice");
-        let mut ranker = Ranker::default();
+        planner.set_details(6, "ask for the invoice");
+        for (id, edited_at) in [(1, 10), (2, 50), (3, 60), (4, 20), (5, 70), (6, 30)] {
+            planner.change(id, |item| item.edited_at = edited_at);
+        }
+        let (mut ranker, now) = (Ranker::default(), at(10, 0).timestamp());
         let mut found = |query| -> Vec<i64> {
-            let found = search(planner.items(), query, 0, &mut ranker);
+            let found = search(planner.items(), planner.texts(), query, now, &mut ranker).unwrap();
             found.iter().map(|l| l.item.id).collect()
         };
-        assert_eq!(found("invoice"), [4, 2, 1]);
-        assert_eq!(found(""), [1, 3, 4, 2]);
+        assert_eq!(found("invoice"), [2, 4, 5, 6, 1]);
+        // By when it is due, then what is past.
+        assert_eq!(found(""), [4, 3, 1, 5, 6, 2]);
     }
 
     #[test]
@@ -377,8 +416,12 @@ mod tests {
         planner.set_details(1, "Ask Ana first\nthen call Čeda");
         let now = at(10, 0).timestamp();
         let mut ranker = Ranker::default();
-        let place = search(planner.items(), "ceda", now, &mut ranker)[0].place();
-        let about = |planner: &Planner| planner.listed(place).map(|l| l.about(now, 1));
+        let place =
+            search(planner.items(), planner.texts(), "ceda", now, &mut ranker).unwrap()[0].place();
+        let about = |planner: &Planner| {
+            let listed = planner.listed(place);
+            listed.map(|l| l.about(planner.texts(), "ceda", now, 1))
+        };
         assert_eq!(about(&planner).unwrap(), "then call Čeda");
         planner.set_details(1, "Ask");
         assert_eq!(about(&planner).unwrap(), "Ask");
@@ -396,8 +439,8 @@ mod tests {
         let lines = |query, lines| {
             let mut ranker = Ranker::default();
             let now = at(10, 0).timestamp();
-            let listed = agenda(planner.items(), query, now, &mut ranker);
-            listed[0].about(now, lines)
+            let listed = agenda(planner.items(), planner.texts(), query, now, &mut ranker).unwrap();
+            listed[0].about(planner.texts(), query, now, lines)
         };
         let about = |query| lines(query, 1);
         assert_eq!(lines("ana", 2), "Ask Ana first\n☐ then call Čeda");

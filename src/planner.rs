@@ -7,23 +7,27 @@ mod due;
 mod parse;
 mod repeat;
 mod store;
+mod texts;
 
 pub use agenda::{Listed, Place, agenda, search, when};
 pub use due::Due;
 pub use parse::{Draft, parse, parse_when};
 pub use repeat::Repeat;
+pub use texts::Texts;
 
 use chrono::{NaiveDate, NaiveTime, Utc};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 use store::{Change, Writer};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     pub id: i64,
     pub title: String,
-    /// More about it, in any number of lines.
-    pub details: String,
+    /// More about it, in any number of lines. Only once this run of rn
+    /// changed it: else the store has it (see `Texts`).
+    details: Option<Arc<str>>,
     /// The first one, when it repeats.
     pub day: NaiveDate,
     pub time: Option<NaiveTime>,
@@ -112,7 +116,8 @@ impl Item {
 
 pub struct Planner {
     /// By id.
-    items: Vec<Item>,
+    items: Arc<Vec<Item>>,
+    texts: Texts,
     /// Ids are not used again while rn runs: a notification may still be
     /// about an item that is deleted.
     last_id: i64,
@@ -131,7 +136,8 @@ impl Planner {
         store::merge(&mut items, &unsaved);
         Ok(Self {
             last_id: items.last().map_or(0, |item| item.id).max(last_id),
-            items,
+            items: Arc::new(items),
+            texts: Texts::open(dir)?,
             writer: Writer::start(conn, dir, unsaved, failed)?,
         })
     }
@@ -139,12 +145,14 @@ impl Planner {
     /// Waits for the changes so far to be stored, or kept for the next daemon.
     /// The error says why some are lost.
     pub fn close(mut self) -> Result<(), String> {
+        // The last connection tidies up the file, if it can write.
+        self.texts = Texts::default();
         self.writer.finish()
     }
 
-    /// The items in `dir`, for reading only.
-    pub fn read(dir: &Path) -> Result<Vec<Item>, String> {
-        store::read_only(dir)
+    /// The items in `dir` and their details, for reading only.
+    pub fn read(dir: &Path) -> Result<(Vec<Item>, Texts), String> {
+        Ok((store::read_only(dir)?, Texts::open(dir)?))
     }
 
     /// One of its own, not in a file.
@@ -152,7 +160,8 @@ impl Planner {
     fn in_memory() -> Self {
         let conn = store::in_memory().unwrap();
         Self {
-            items: Vec::new(),
+            items: Arc::default(),
+            texts: Texts::default(),
             last_id: 0,
             writer: Writer::start(
                 conn,
@@ -166,6 +175,15 @@ impl Planner {
 
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// The items as they are now, for another thread.
+    pub fn snapshot(&self) -> Arc<Vec<Item>> {
+        self.items.clone()
+    }
+
+    pub fn texts(&self) -> &Texts {
+        &self.texts
     }
 
     pub fn get(&self, id: i64) -> Option<&Item> {
@@ -187,7 +205,7 @@ impl Planner {
             let index = usize::try_from((day - first).num_days()).ok()?;
             (index < N).then_some(index)
         };
-        for item in &self.items {
+        for item in self.items.iter() {
             let Some(repeat) = item.repeat else {
                 if let Some(i) = index(item.day) {
                     marks[i] = true;
@@ -212,7 +230,7 @@ impl Planner {
         let mut item = Item {
             id: self.last_id,
             title: draft.title,
-            details: String::new(),
+            details: Some("".into()),
             day: draft.day,
             time: draft.time,
             repeat: draft.repeat,
@@ -224,7 +242,7 @@ impl Planner {
         };
         item.due_exactly(draft.exactly);
         self.writer.send(Change::Save(Box::new(item.clone())));
-        self.items.push(item);
+        Arc::make_mut(&mut self.items).push(item);
         self.last_id
     }
 
@@ -247,7 +265,10 @@ impl Planner {
     }
 
     pub fn set_details(&mut self, id: i64, details: &str) {
-        self.change(id, |item| item.details = details.into());
+        let old = self.get(id).map(|item| self.texts.of(item));
+        if old.is_some_and(|old| old.as_deref() != Ok(details)) {
+            self.change(id, |item| item.details = Some(details.into()));
+        }
     }
 
     /// Ticks item `id` off, or not; of a repeat only its `day`.
@@ -271,7 +292,7 @@ impl Planner {
     }
 
     pub fn delete(&mut self, id: i64) {
-        self.items.retain(|item| item.id != id);
+        Arc::make_mut(&mut self.items).retain(|item| item.id != id);
         self.writer.send(Change::Delete(id));
     }
 
@@ -280,9 +301,9 @@ impl Planner {
         let Ok(i) = self.items.binary_search_by_key(&id, |item| item.id) else {
             return;
         };
-        let before = self.items[i].clone();
-        change(&mut self.items[i]);
-        let item = &mut self.items[i];
+        let item = &mut Arc::make_mut(&mut self.items)[i];
+        let before = item.clone();
+        change(item);
         if *item != before {
             let when = |item: &Item| (item.day, item.time, item.repeat);
             if when(item) != when(&before)

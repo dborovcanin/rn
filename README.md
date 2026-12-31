@@ -148,7 +148,9 @@ Usable day to day:
   `9am Paris to London`, is no item.
 
   Press `/`, or type while the list has the focus, to search all items, past and
-  done too, first in titles, then in text. Escape, or Backspace with nothing
+  done too: the best titles first, then texts, each with what was edited last
+  first. A word is found by how it starts, with or without its accents. With
+  nothing typed all are listed by when they are due. Escape, or Backspace with nothing
   typed, goes back to the month.
 
   Return or a click opens an item to edit it. Above its text is when it is:

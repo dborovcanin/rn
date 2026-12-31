@@ -183,7 +183,7 @@ impl Reminders {
                 due.into_iter().partition(|due| now - due.at >= LATE);
             let late: Vec<(Due, &Item)> = late.iter().filter_map(found).collect();
             if let [(due, item)] = late[..] {
-                notices.push((one(item, &missed(&due, item)), vec![due]));
+                notices.push((one(planner, item, &missed(&due, item)), vec![due]));
             } else if !late.is_empty() {
                 let about = late.iter().map(|(due, _)| *due).collect();
                 notices.push((several(&late), about));
@@ -192,7 +192,7 @@ impl Reminders {
             let room = AT_ONCE.saturating_sub(self.sending.get() + notices.len());
             for (due, item) in on_time.iter().filter_map(found).take(room) {
                 let time = item.time.map(|time| time.format("%H:%M").to_string());
-                notices.push((one(item, &time.unwrap_or_default()), vec![due]));
+                notices.push((one(planner, item, &time.unwrap_or_default()), vec![due]));
             }
             if let Some(timer) = &self.timer {
                 timer.set(planner.next_due(now));
@@ -312,9 +312,10 @@ fn short(text: &str) -> Cow<'_, str> {
     }
 }
 
-fn one(item: &Item, when: &str) -> Notice {
+fn one(planner: &Planner, item: &Item, when: &str) -> Notice {
     let mut body = when.to_string();
-    for line in item.details.lines().take(LISTED) {
+    let details = planner.texts().of(item).unwrap_or_default();
+    for line in details.lines().take(LISTED) {
         body.push('\n');
         body.push_str(&glib::markup_escape_text(&plain(&short(line))));
     }

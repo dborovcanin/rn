@@ -15,6 +15,7 @@ mod favicons;
 mod file_preview;
 mod footer;
 mod icons;
+mod item_search;
 mod loader;
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 mod mem;
