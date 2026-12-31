@@ -69,11 +69,28 @@ fn configure(session: &Session, text: &str) {
     std::fs::write(session.path("config/rn/config.toml"), text).unwrap();
 }
 
-/// The rows once `done` accepts them, each as `title|subtitle|accessory`.
+/// `about` without when the item was edited, with which it starts.
+fn unedited(about: &str) -> &str {
+    match about.strip_prefix("edited ") {
+        Some(edited) => edited.split_once(" · ").map_or("", |(_, rest)| rest),
+        None => about,
+    }
+}
+
+/// The rows, each as `title|subtitle|accessory`, but not when items were
+/// edited.
+fn unedited_rows(session: &Session) -> Vec<String> {
+    let rows = session.rows();
+    let rows = rows.iter();
+    rows.map(|[a, b, c]| [a, unedited(b), c].join("|"))
+        .collect()
+}
+
+/// The rows once `done` accepts them, each as `unedited_rows`.
 fn wait_rows(session: &Session, done: impl Fn(&[String]) -> bool) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let rows: Vec<String> = session.rows().iter().map(|r| r.join("|")).collect();
+        let rows = unedited_rows(session);
         if done(&rows) {
             return rows;
         }
@@ -310,12 +327,25 @@ fn a_planner_that_cannot_be_read_is_told_of() {
     assert!(told.contains("|Planner|There are no reminders: "), "{told}");
 }
 
-/// The day selected, then its rows, with the time of day left out.
+/// The day selected, then its rows. The time of day is left out, and that day
+/// in the rows on it.
 fn shown(session: &Session) -> Vec<String> {
     let mut rows = wait_rows(session, |rows| !rows.is_empty());
-    let day = rows[0].split('|').next().unwrap().to_string();
-    rows[0] = day;
+    rows[0] = leave_out_day(&mut rows);
     rows
+}
+
+/// Leaves the day selected, which it returns, out of the rows on it.
+fn leave_out_day(rows: &mut [String]) -> String {
+    let day = rows[0].split('|').next().unwrap().to_string();
+    for row in &mut rows[1..] {
+        let (about, when) = row.rsplit_once('|').unwrap();
+        let (mark, when) = when.split_at(usize::from(when.starts_with('*')));
+        if let Some(time) = when.strip_prefix(&day) {
+            *row = format!("{about}|{mark}{}", time.trim_start());
+        }
+    }
+    day
 }
 
 /// `rows` without those of other days, whose day is named: overdue or to come.
@@ -424,7 +454,8 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
     session.rn(&["press", "Down"]);
     session.rn(&["press", "Down"]);
     session.rn(&["press", "Right"]);
-    assert_eq!(session.rows()[1][2], "*23:59");
+    let when = format!("*{} 23:59", at.date().succ_opt().unwrap());
+    assert_eq!(session.rows()[1][2], when);
     assert_eq!(titles()[0], "stretch");
 }
 
@@ -497,6 +528,10 @@ fn typing_adds_to_the_selected_day() {
     session.rn(&["press", "Return"]);
     assert_eq!(status(&session), format!("Added: {when}"));
     assert_eq!(of_day(shown(&session)), ["2030-01-07", "call Ana||09:30"]);
+    // Its day is there too, and when it was edited.
+    let [_, edited, when] = &session.rows()[1];
+    assert_eq!(when, "2030-01-07 09:30");
+    assert!(edited.starts_with("edited ") && edited.len() == "edited 09:30".len());
 
     // Emptied, the field adds to the same day.
     session.rn(&["type", "buy milk"]);
@@ -684,16 +719,16 @@ fn items_are_ticked_off_and_deleted_in_the_list() {
     add_text(&mut prepared, "2030-01-07 14:00 call Ana");
     add_text(&mut prepared, "2030-01-07 buy milk");
     drop(prepared);
-    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let rows = || -> Vec<String> { unedited_rows(&session) };
     let press = |key: &str| {
         session.rn(&["press", key]);
         // The actions are no items.
-        let rows = rows();
+        let mut rows = rows();
         if key == "alt+Return" {
-            rows
-        } else {
-            of_day(rows)
+            return rows;
         }
+        leave_out_day(&mut rows);
+        of_day(rows)
     };
     session.rn(&["open", "calendar", "2030-01-07"]);
     press("Return");
@@ -780,7 +815,7 @@ fn details_are_stored_whichever_way_they_close() {
     add_text(&mut prepared, "2030-01-07 buy milk");
     prepared.set_details(ana, "Invoice");
     drop(prepared);
-    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let rows = || -> Vec<String> { unedited_rows(&session) };
     let run = |command: &str, text: &str| {
         session.rn(&[command, text]);
         rows()
@@ -803,7 +838,10 @@ fn details_are_stored_whichever_way_they_close() {
     let saved = run("press", "Escape");
     assert_eq!(
         saved[1..],
-        ["call Ana|Bring: / • the invoice|*14:00", "buy milk||"]
+        [
+            "call Ana|Bring: / • the invoice|*2030-01-07 14:00",
+            "buy milk||2030-01-07"
+        ]
     );
     assert!(saved[0].ends_with('|'), "{saved:?}");
     // Back in the list, whose keys work again; the panel opens them too.
@@ -811,14 +849,17 @@ fn details_are_stored_whichever_way_they_close() {
     assert_eq!(run("press", "alt+Return")[0], "Edit||↵");
     run("press", "Return");
     run("type", "buy milk\nTwo bottles");
-    assert_eq!(run("press", "ctrl+Return")[2], "buy milk|Two bottles|*");
+    assert_eq!(
+        run("press", "ctrl+Return")[2],
+        "buy milk|Two bottles|*2030-01-07"
+    );
 
     // Hiding the window stores them, and so does the end of the daemon.
     run("press", "Tab");
     run("type", "buy milk\nThree");
     session.rn(&["toggle"]);
     assert!(rows().is_empty());
-    assert_eq!(open()[2], "buy milk|Three|");
+    assert_eq!(open()[2], "buy milk|Three|2030-01-07");
     run("press", "Tab");
     run("type", "call Ana\nFour\n\n");
     quit(&session);
@@ -944,7 +985,7 @@ fn a_slash_searches_every_item() {
     prepared.set_details(ana, "Bring:\n- the **invoice**");
     add_text(&mut prepared, "2030-01-08 buy milk");
     drop(prepared);
-    let rows = || -> Vec<String> { session.rows().iter().map(|r| r.join("|")).collect() };
+    let rows = || -> Vec<String> { unedited_rows(&session) };
     let run = |command: &str, text: &str| {
         session.rn(&[command, text]);
         rows()

@@ -209,7 +209,8 @@ pub(super) fn load(conn: &Connection) -> Result<(Vec<Item>, i64), String> {
         let mut items = Vec::new();
         let mut last = 0;
         let mut query = conn.prepare(
-            "SELECT id, title, details, day, time, rrule, done, handled_until, snoozed_until
+            "SELECT id, title, details, day, time, rrule, done, handled_until, snoozed_until,
+                 updated_at
              FROM items ORDER BY id",
         )?;
         let mut rows = query.query([])?;
@@ -244,6 +245,7 @@ pub(super) fn load(conn: &Connection) -> Result<(Vec<Item>, i64), String> {
                 handled_until: row.get(7)?,
                 snoozed_until: row.get(8)?,
                 days: Default::default(),
+                edited_at: row.get(9)?,
             });
         }
         let mut query = conn.prepare("SELECT item, day, state FROM occurrences")?;
@@ -272,10 +274,11 @@ fn store(tx: &Connection, change: &Change) -> rusqlite::Result<()> {
         }
     };
     tx.execute(
-        "INSERT INTO items (id, title, details, day, time, rrule, done, handled_until, snoozed_until)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO items (id, title, details, day, time, rrule, done, handled_until, snoozed_until,
+             updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT (id) DO UPDATE SET title = ?2, details = ?3, day = ?4, time = ?5, rrule = ?6,
-             done = ?7, handled_until = ?8, snoozed_until = ?9, updated_at = unixepoch()",
+             done = ?7, handled_until = ?8, snoozed_until = ?9, updated_at = ?10",
         params![
             item.id,
             item.title,
@@ -286,6 +289,7 @@ fn store(tx: &Connection, change: &Change) -> rusqlite::Result<()> {
             item.done,
             item.handled_until,
             item.snoozed_until,
+            item.edited_at,
         ],
     )?;
     tx.execute("DELETE FROM occurrences WHERE item = ?1", [item.id])?;

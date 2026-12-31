@@ -3243,13 +3243,19 @@ impl Launcher {
         }
     }
 
+    /// `date` in the format of the settings, if they have one.
+    fn written_date(&self, date: chrono::NaiveDate) -> String {
+        let text = self.footer.format_date(date);
+        match text.is_empty() {
+            true => date.to_string(),
+            false => text,
+        }
+    }
+
     fn update_calendar_date_text(&self, valid: bool) {
         let calendar = self.calendar();
         let date = calendar.date();
-        let mut label = self.footer.format_date(date);
-        if label.is_empty() {
-            label = date.to_string();
-        }
+        let mut label = self.written_date(date);
         if let Some(repeat) = self.typed_repeat_hidden() {
             label = repeat;
         }

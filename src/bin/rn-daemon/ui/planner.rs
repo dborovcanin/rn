@@ -11,7 +11,7 @@ use rn::planner::{Draft, Item, Listed, Planner, agenda, search, when};
 const BESIDE_FROM: f32 = 640.0;
 /// The least height of a row, and of all around the list, at the default text
 /// size.
-const ROW_HEIGHT: f32 = 35.0;
+const ROW_HEIGHT: f32 = 56.0;
 const AROUND_ROWS: f32 = 110.0;
 /// Lines about an item below its title.
 const ABOUT_LINES: usize = 2;
@@ -157,16 +157,40 @@ impl Launcher {
         self.show_hints();
     }
 
-    /// The row for what is typed, above the items of `day`. There is always
-    /// one, so that these stay in place while it changes.
     fn agenda_row(&self, listed: &Listed, now: i64) -> Row {
-        let about = listed.about(now, ABOUT_LINES);
+        self.item_row(listed.item, listed.day, listed.about(now, ABOUT_LINES))
+    }
+
+    /// `item` as listed on `day`, with what there is `about` it after when it
+    /// was edited.
+    fn item_row(&self, item: &Item, day: NaiveDate, about: String) -> Row {
+        let done = item.is_done(day);
+        let date = |day| self.written_date(day);
+        let edited = DateTime::from_timestamp(item.edited_at, 0).map(|at| {
+            let at = at.with_timezone(&Local);
+            match at.date_naive() == calendar::today() {
+                true => format!("edited {}", at.format("%H:%M")),
+                false => format!("edited {}", date(at.date_naive())),
+            }
+        });
+        let about = Some(about).filter(|about| !about.is_empty());
+        let about: Vec<String> = edited.into_iter().chain(about).collect();
         Row {
-            accessory: listed.when_with(|day| self.footer.format_date(day)),
-            ..item_row(listed.item, listed.day, about)
+            title: item.title.clone(),
+            subtitle: about.join(" · "),
+            icon: Icon::Name(item_icon(done, item.time.is_some()).into()),
+            accessory: item.when_with(day, date),
+            action: Action::Item {
+                id: item.id,
+                day,
+                done,
+            },
+            card: None,
         }
     }
 
+    /// The row for what is typed, above the items of the day. There is always
+    /// one but for a date alone, so that these stay in place while it changes.
     fn typed_row(&self, typed: &Typed) -> Row {
         let text = self.entry.text().trim().to_string();
         let mut row = Row {
@@ -615,7 +639,8 @@ impl Launcher {
             reminders.read(|planner| {
                 let items = planner.on(day);
                 let on_day: Vec<i64> = items.iter().map(|item| item.id).collect();
-                let row = |item: &&Item| item_row(item, day, item.about(day, now, ABOUT_LINES));
+                let row =
+                    |item: &&Item| self.item_row(item, day, item.about(day, now, ABOUT_LINES));
                 let mut rows: Vec<Row> = items.iter().map(row).collect();
                 self.day_items.set(rows.len());
                 if beside {
@@ -909,26 +934,5 @@ fn item_icon(done: bool, timed: bool) -> &'static str {
         (true, _) => "object-select-symbolic",
         (false, true) => "alarm-symbolic",
         (false, false) => "text-x-generic-symbolic",
-    }
-}
-
-/// An item listed with its day.
-/// `item` as listed on `day`, with what there is `about` it.
-fn item_row(item: &Item, day: NaiveDate, about: String) -> Row {
-    let done = item.is_done(day);
-    Row {
-        title: item.title.clone(),
-        subtitle: about,
-        icon: Icon::Name(item_icon(done, item.time.is_some()).into()),
-        accessory: item
-            .time
-            .map(|time| time.format("%H:%M").to_string())
-            .unwrap_or_default(),
-        action: Action::Item {
-            id: item.id,
-            day,
-            done,
-        },
-        card: None,
     }
 }

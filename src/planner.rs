@@ -13,7 +13,7 @@ pub use due::Due;
 pub use parse::{Draft, parse, parse_when};
 pub use repeat::Repeat;
 
-use chrono::{NaiveDate, NaiveTime};
+use chrono::{NaiveDate, NaiveTime, Utc};
 use std::collections::BTreeMap;
 use std::path::Path;
 use store::{Change, Writer};
@@ -35,6 +35,9 @@ pub struct Item {
     pub handled_until: i64,
     pub snoozed_until: Option<i64>,
     days: BTreeMap<NaiveDate, DayState>,
+    /// Unix seconds: when its text, or the day, time or repeat it is for, was
+    /// changed last. Not when it was ticked off, put off or shown.
+    pub edited_at: i64,
 }
 
 /// What became of one day of a repeat.
@@ -217,6 +220,7 @@ impl Planner {
             handled_until: now,
             snoozed_until: None,
             days: BTreeMap::new(),
+            edited_at: Utc::now().timestamp(),
         };
         item.due_exactly(draft.exactly);
         self.writer.send(Change::Save(Box::new(item.clone())));
@@ -278,8 +282,16 @@ impl Planner {
         };
         let before = self.items[i].clone();
         change(&mut self.items[i]);
-        if self.items[i] != before {
-            let item = Box::new(self.items[i].clone());
+        let item = &mut self.items[i];
+        if *item != before {
+            let when = |item: &Item| (item.day, item.time, item.repeat);
+            if when(item) != when(&before)
+                || item.title != before.title
+                || item.details != before.details
+            {
+                item.edited_at = Utc::now().timestamp();
+            }
+            let item = Box::new(item.clone());
             self.writer.send(Change::Save(item));
         }
     }

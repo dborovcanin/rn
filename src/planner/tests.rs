@@ -152,6 +152,28 @@ fn only_another_time_makes_an_edited_item_due_again() {
 }
 
 #[test]
+fn only_a_change_of_what_an_item_says_is_an_edit() {
+    let dir = Dir::new();
+    let mut planner = dir.open().unwrap();
+    let id = planner.add(draft("9:30 call Ana"), 0);
+    let day = planner.get(id).unwrap().day;
+    planner.items[0].edited_at = 5;
+    planner.set_done(id, day, true);
+    planner.set_done(id, day, false);
+    planner.snooze(id, i64::MAX);
+    planner.edit(id, planner.get(id).unwrap().draft(), 0);
+    planner.set_details(id, "");
+    drop(planner);
+    let mut planner = dir.open().unwrap();
+    assert_eq!(planner.get(id).unwrap().edited_at, 5);
+    planner.set_details(id, "about the invoice");
+    let edited = planner.get(id).unwrap().edited_at;
+    assert!(edited > 5);
+    drop(planner);
+    assert_eq!(dir.open().unwrap().get(id).unwrap().edited_at, edited);
+}
+
+#[test]
 fn a_store_that_cannot_be_used_is_an_error_and_left_alone() {
     let dir = Dir::new();
     let mut planner = dir.open().unwrap();

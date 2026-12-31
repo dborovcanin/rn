@@ -89,15 +89,7 @@ impl Listed<'_> {
 
     /// As `when`, with other days than the next two as `date` writes them.
     pub fn when_with(&self, date: impl Fn(NaiveDate) -> String) -> String {
-        let day = match (self.day - calendar::today()).num_days() {
-            0 => "Today".into(),
-            1 => "Tomorrow".into(),
-            _ => date(self.day),
-        };
-        match self.item.time {
-            Some(time) => format!("{day} {}", time.format("%H:%M")),
-            None => day,
-        }
+        self.item.when_with(self.day, date)
     }
 }
 
@@ -191,6 +183,19 @@ impl Item {
     /// how it repeats, and how its details start.
     pub fn about(&self, day: NaiveDate, now: i64, lines: usize) -> String {
         self.about_with(day, now, first_lines(&self.details, lines))
+    }
+
+    /// As `Listed::when_with`, for `day`.
+    pub fn when_with(&self, day: NaiveDate, date: impl Fn(NaiveDate) -> String) -> String {
+        let day = match (day - calendar::today()).num_days() {
+            0 => "Today".into(),
+            1 => "Tomorrow".into(),
+            _ => date(day),
+        };
+        match self.time {
+            Some(time) => format!("{day} {}", time.format("%H:%M")),
+            None => day,
+        }
     }
 
     fn about_with(&self, day: NaiveDate, now: i64, details: String) -> String {
