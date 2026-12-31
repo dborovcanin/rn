@@ -2135,11 +2135,14 @@ impl Launcher {
         };
         self.entry.set_placeholder_text(placeholder);
         *self.script.borrow_mut() = Some(script.clone());
+        // Its own stay while it runs again.
+        if shown != Some(true) || folder_scope.is_some() {
+            self.rows.set(Vec::new(), false);
+        }
         if let Some((_, path)) = &folder_scope {
             self.folder_pill.set_text(path);
             self.folder_pill.set_tooltip_text(Some(path));
             self.folder_pill.set_visible(true);
-            self.rows.set(Vec::new(), false);
         }
         let fixed_arg = folder_scope.as_ref().map(|(i, _)| *i);
         self.folder_scope.replace(folder_scope);
@@ -3147,6 +3150,7 @@ impl Launcher {
         self.close_details();
         self.close_actions();
         let kind = VIEWS[view].kind;
+        let other = self.kind() != kind;
         let chat = kind == Kind::Ai;
         if VIEWS[self.view.get()].kind == Kind::Ai && !chat {
             self.release_chat();
@@ -3200,6 +3204,10 @@ impl Launcher {
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
         self.rows.set_empty_text("");
+        // Those of another view must not be picked while this one searches.
+        if other {
+            self.rows.set(Vec::new(), false);
+        }
         self.in_day.set(false);
         self.search_pill.set_visible(false);
         if kind == Kind::Calendar {

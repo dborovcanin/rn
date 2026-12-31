@@ -1155,6 +1155,48 @@ fn a_search_that_fails_says_so() {
     }
 }
 
+#[test]
+fn rows_of_the_last_view_are_gone_while_the_next_searches() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    // Enough that a search takes a while.
+    for i in 0..2000 {
+        add_text(&mut prepared, &format!("2030-01-08 buy milk {i}"));
+    }
+    drop(prepared);
+    for (view, text) in [
+        ("reminders", "zebra"),
+        ("calendar", "/zebra"),
+        ("files", "zebra"),
+    ] {
+        session.rn(&["open", "emoji", "smile"]);
+        assert!(listed(&session).len() > 1);
+        session.rn(&["open", view, text]);
+        assert_eq!(session.rows().len(), 0, "{view}");
+        session.rn(&["press", "Down"]);
+        session.rn(&["press", "alt+Return"]);
+        assert_eq!(listed(&session).len(), 0, "{view}");
+        // The rows of its own last query stay.
+        if view != "files" {
+            session.rn(&["type", "milk"]);
+            assert!(listed(&session).len() > 1, "{view}");
+            session.rn(&["type", "zebra"]);
+            assert_eq!(listed(&session).len(), 0, "{view}");
+        }
+    }
+    let slow = "#!/bin/sh\n# @mode live\nsleep 0.5\necho found\n";
+    common::add_script(&session, "slow", slow);
+    session.rn(&["press", "Escape"]);
+    session.rn(&["open", "root", "a"]);
+    session.rn(&["run", "slow"]);
+    session.rn(&["press", "Down"]);
+    session.rn(&["press", "alt+Return"]);
+    assert_eq!(session.rows().len(), 0);
+    session.wait_titles("the script's row", |rows| rows == ["found"]);
+}
+
 /// The date below the month, if that is shown.
 fn calendar_date(session: &Session) -> Option<String> {
     let rows = listed(session);
