@@ -29,7 +29,7 @@ fn edges_belong_to_the_whole_of_what_they_are_in() {
     let text = "# a **b *c* `d`** e\n***f*** *g*\n```\n*h*\n```\n";
     let edges = edges(&looks(text)).into_iter();
     let edges: Vec<_> = edges
-        .map(|(edge, whole)| (&text[edge], &text[whole]))
+        .map(|edge| (&text[edge.at], &text[edge.whole]))
         .collect();
     let expected = [
         ("**", "**b *c* `d`**"),
@@ -51,8 +51,9 @@ fn edges_belong_to_the_whole_of_what_they_are_in() {
 #[test]
 fn lists_quotes_and_code_blocks_have_their_markers() {
     let text = "Bring:\n- one\n  - [x] two č\n  - [ ] three\n\n1. four\n\n> five\n> six\n";
-    let markers = ["-", "-", "[x]", "-", "[ ]", "1.", "> ", "> "];
+    let markers = ["-", "-", "-", "1.", "> ", "> "];
     assert_eq!(parts(text, Look::Marker), markers);
+    assert_eq!(parts(text, Look::Task), ["- [x]", "- [ ]"]);
     assert_eq!(parts(text, Look::Done), ["two č"]);
     assert_eq!(parts(text, Look::Quote), ["> five\n> six\n"]);
     let text = "```sh\nls *a* *b*\n```\nafter\n\n~~~\nopen";
@@ -73,6 +74,25 @@ fn lists_quotes_and_code_blocks_have_their_markers() {
 }
 
 #[test]
+fn the_markup_of_a_task_makes_way_for_a_checkbox() {
+    let read = |text: &str| -> Vec<(String, bool)> {
+        let edges = edges(&looks(text)).into_iter();
+        let edges = edges.inspect(|edge| assert_eq!(&text[edge.whole.clone()], text.trim()));
+        edges.map(|e| (text[e.at].to_string(), e.tick)).collect()
+    };
+    let parts = |parts: [&str; 3]| {
+        let [open, tick, close] = parts.map(String::from);
+        vec![(open, false), (tick, true), (close, false)]
+    };
+    // Also before there is a text.
+    assert_eq!(read("- [ ] "), parts(["- [", " ", "]"]));
+    assert_eq!(read("*  [x] "), parts(["*  [", "x", "]"]));
+    assert!(read("- [ ]").is_empty() && read("- []").is_empty());
+    let numbered = edges(&looks("12. [x] a"));
+    assert_eq!((numbered[0].at.clone(), numbered.len()), (4..5, 3));
+}
+
+#[test]
 fn links_are_found_with_what_they_open() {
     let text = "[a **b**](https://c.d/_e_ \"t\"), <https://f.g>, (see http://h.i/j_(k)_l). \
                 `http://m` [n](o.p) [](http://q) **https://r.s/*t*u**";
@@ -86,7 +106,7 @@ fn links_are_found_with_what_they_open() {
     assert_eq!(parts(text, Look::Link), links);
     assert_eq!(parts(text, Look::Italic), [""; 0]);
     let edges = edges(&looks(text));
-    let edges: Vec<&str> = edges.iter().map(|(at, _)| &text[at.clone()]).collect();
+    let edges: Vec<&str> = edges.iter().map(|e| &text[e.at.clone()]).collect();
     let expected = [
         "**",
         "**",

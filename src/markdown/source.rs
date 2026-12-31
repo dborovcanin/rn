@@ -26,8 +26,10 @@ pub enum Look {
     Link,
     /// The text of a task that is ticked off.
     Done,
-    /// What only says how the rest looks: `#`, `- [ ]`.
+    /// What only says how the rest looks: `#`, `-`.
     Marker,
+    /// The same of a task, `- [ ]`, or `[ ]` where it has a number.
+    Task,
     /// The same around a part of a line: `**`, `` ` ``.
     Edge,
 }
@@ -44,8 +46,8 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
     }
     let line_end = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
     let (mut line, mut in_line) = (line_end(0), 0);
-    // Where the text of a link ends so far.
-    let mut label = None;
+    // Where the last item begins, and where the text of a link ends so far.
+    let (mut item, mut label) = (0, None);
     for (event, range) in Parser::new_ext(text, options()).into_offset_iter() {
         if let Some(end) = label.as_mut().filter(|_| !matches!(event, Event::End(_))) {
             *end = range.end.max(*end);
@@ -123,9 +125,12 @@ pub fn looks(text: &str) -> Vec<(Range<usize>, Look)> {
                 let marker = text[from..].find(char::is_whitespace);
                 let end = marker.map_or(line_end(from), |n| from + n);
                 looks.push((from..end, Look::Marker));
+                item = from;
             }
             Event::TaskListMarker(done) => {
-                looks.push((range.clone(), Look::Marker));
+                let numbered = text[item..].starts_with(|c: char| c.is_ascii_digit());
+                let start = if numbered { range.start } else { item };
+                looks.push((start..range.end, Look::Task));
                 if done {
                     let end = line_end(range.end);
                     looks.push(((range.end + 1).min(end)..end, Look::Done));
@@ -222,14 +227,33 @@ pub fn link_at(text: &str, at: usize) -> Option<String> {
     bare.map(|range| text[range].into())
 }
 
-/// Each edge among `looks`, and what it is an edge of, with all that is in:
-/// away from there it says nothing that cannot be seen.
-pub fn edges(looks: &[(Range<usize>, Look)]) -> Vec<(Range<usize>, Range<usize>)> {
+/// Markup that says nothing that cannot be seen without it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edge {
+    pub at: Range<usize>,
+    /// What it is an edge of, with all that is in: there it is needed.
+    pub whole: Range<usize>,
+    /// The letter that ticks a task off, or the space for it.
+    pub tick: bool,
+}
+
+/// Each edge among `looks`, and the markup of each task.
+pub fn edges(looks: &[(Range<usize>, Look)]) -> Vec<Edge> {
     let mut whole = 0..0;
     let mut edges = Vec::new();
     for (range, look) in looks {
+        let mut push = |at, whole: &Range<usize>, tick| {
+            let whole = whole.clone();
+            edges.push(Edge { at, whole, tick });
+        };
         match look {
-            Look::Edge => edges.push((range.clone(), whole.clone())),
+            Look::Edge => push(range.clone(), &whole, false),
+            Look::Task => {
+                let tick = range.end - 2;
+                push(range.start..tick, range, false);
+                push(tick..tick + 1, range, true);
+                push(tick + 1..range.end, range, false);
+            }
             Look::Bold | Look::Italic | Look::Strike | Look::Code | Look::Link
                 if range.start >= whole.end =>
             {

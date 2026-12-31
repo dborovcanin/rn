@@ -3,7 +3,7 @@
 //! not right any more.
 
 use gtk4::prelude::*;
-use gtk4::{self as gtk, gdk, glib, pango};
+use gtk4::{self as gtk, gdk, glib, graphene, pango};
 use rn::markdown::source::{self, Look};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 /// Later ones win where they overlap.
-const LOOKS: [Look; 12] = [
+const LOOKS: [Look; 13] = [
     Look::Quote,
     Look::Title,
     Look::Heading,
@@ -24,12 +24,17 @@ const LOOKS: [Look; 12] = [
     Look::Link,
     Look::Done,
     Look::Marker,
+    Look::Task,
     Look::Edge,
 ];
 /// The tag of an edge that is out of sight: too small to take any room. What
 /// GTK calls invisible it leaves out of the line, and then puts a click on the
 /// next letter inside of it.
 const HIDDEN: &str = "Hidden";
+/// That of the letter a checkbox is drawn over. It has the room for one.
+const BOX: &str = "Box";
+/// The side of a checkbox, to the height of a line.
+const BOX_SIDE: f32 = 0.78;
 
 /// Where something looks other than plain, in characters.
 type Part = (i32, i32, Look);
@@ -38,7 +43,23 @@ type Part = (i32, i32, Look);
 struct Edge {
     at: Range<i32>,
     whole: Range<i32>,
+    /// With a checkbox in its place, rather than nothing.
+    tick: bool,
     hidden: bool,
+}
+
+impl Edge {
+    fn tag(&self) -> &'static str {
+        if self.tick { BOX } else { HIDDEN }
+    }
+}
+
+pub struct Checkbox {
+    /// Where the letter is that ticks it off, in characters.
+    pub at: i32,
+    /// In the text, as it is scrolled.
+    pub place: graphene::Rect,
+    pub done: bool,
 }
 
 /// What of a text of `len` characters no edit has touched: so many from its
@@ -73,7 +94,8 @@ pub struct Styles {
     /// What the tags say, in order.
     parts: RefCell<Vec<Part>>,
     /// The edges of bold, italic, struck out text, code and links, hidden
-    /// unless the cursor or the selection touches that text.
+    /// unless the cursor or the selection touches that text; and the markup of
+    /// tasks, unless they touch it.
     edges: RefCell<Vec<Edge>>,
     /// Since the tags were right.
     untouched: Cell<Option<Untouched>>,
@@ -84,6 +106,10 @@ pub struct Styles {
     presses: Cell<u32>,
     /// The first line is a title, and no Markdown.
     pub titled: Cell<bool>,
+    /// Of an empty checkbox, and of a ticked one.
+    pub colors: Cell<Option<(gdk::RGBA, gdk::RGBA)>>,
+    /// Of a checkbox.
+    side: Cell<f32>,
 }
 
 impl Styles {
@@ -102,6 +128,9 @@ impl Styles {
         let hidden = gtk::TextTag::builder().name(HIDDEN).scale(0.001).build();
         hidden.set_foreground_rgba(Some(&gdk::RGBA::TRANSPARENT));
         buffer.tag_table().add(&hidden);
+        let letter = gtk::TextTag::builder().name(BOX).family("monospace");
+        let letter = letter.foreground_rgba(&gdk::RGBA::TRANSPARENT).build();
+        buffer.tag_table().add(&letter);
         let this = self.clone();
         buffer.connect_insert_text(move |buffer, at, _| {
             this.touch(buffer, at.offset(), at.offset());
@@ -195,18 +224,20 @@ impl Styles {
         let hidden = self.edges.take().into_iter().filter(|edge| edge.hidden);
         let hidden = hidden.map(|edge| untouched.moved(edge.at.start, edge.at.end, len));
         let hidden: HashSet<(i32, i32)> = hidden.collect();
-        let edges = source::edges(&looks).into_iter().map(|(edge, whole)| {
-            let edge = at[edge.start]..at[edge.end];
-            let mut hidden = hidden.contains(&(edge.start, edge.end));
-            if hidden && edge.start < stale.end && stale.start < edge.end {
-                buffer.remove_tag_by_name(HIDDEN, &iter(edge.start), &iter(edge.end));
-                hidden = false;
+        let edges = source::edges(&looks).into_iter().map(|edge| {
+            let mut edge = Edge {
+                at: at[edge.at.start]..at[edge.at.end],
+                whole: at[edge.whole.start]..at[edge.whole.end],
+                tick: edge.tick,
+                hidden: false,
+            };
+            let (start, end) = (edge.at.start, edge.at.end);
+            edge.hidden = hidden.contains(&(start, end));
+            if edge.hidden && start < stale.end && stale.start < end {
+                buffer.remove_tag_by_name(edge.tag(), &iter(start), &iter(end));
+                edge.hidden = false;
             }
-            Edge {
-                at: edge,
-                whole: at[whole.start]..at[whole.end],
-                hidden,
-            }
+            edge
         });
         self.edges.replace(edges.collect());
         self.parts.replace(parts);
@@ -227,8 +258,8 @@ impl Styles {
             let start = buffer.iter_at_offset(edge.at.start);
             let end = buffer.iter_at_offset(edge.at.end);
             match hide {
-                true => buffer.apply_tag_by_name(HIDDEN, &start, &end),
-                false => buffer.remove_tag_by_name(HIDDEN, &start, &end),
+                true => buffer.apply_tag_by_name(edge.tag(), &start, &end),
+                false => buffer.remove_tag_by_name(edge.tag(), &start, &end),
             }
         }
     }
@@ -238,6 +269,29 @@ impl Styles {
         if self.held.replace(false) {
             self.show_edges(buffer);
         }
+    }
+
+    /// The checkboxes in sight.
+    pub fn checkboxes(&self, view: &gtk::TextView) -> Vec<Checkbox> {
+        let seen = view.visible_rect();
+        let first = view.line_at_y(seen.y()).0.offset();
+        let mut last = view.line_at_y(seen.y() + seen.height()).0;
+        last.forward_to_line_end();
+        let (seen, side) = (first..=last.offset(), self.side.get());
+        let edges = self.edges.borrow();
+        let ticks = edges.iter().filter(|edge| edge.tick && edge.hidden);
+        let ticks = ticks.filter(|edge| seen.contains(&edge.at.start));
+        let checkbox = |edge: &Edge| {
+            let iter = view.buffer().iter_at_offset(edge.at.start);
+            let letter = view.iter_location(&iter);
+            let top = letter.y() as f32 + ((letter.height() as f32 - side) / 2.0).round();
+            Checkbox {
+                at: edge.at.start,
+                place: graphene::Rect::new(letter.x() as f32, top, side, side),
+                done: iter.char() != ' ',
+            }
+        };
+        ticks.map(checkbox).collect()
     }
 
     /// The address that the link at `at` opens.
@@ -253,16 +307,28 @@ impl Styles {
         source::link_at(&text, buffer.text(&start, at, true).len())
     }
 
-    /// Has links be `accent`, and the faint parts go with the color of the
-    /// text.
+    /// Has links and ticked checkboxes be `accent`, the faint parts go with
+    /// the color of the text, and checkboxes with its size.
     pub fn match_text(&self, view: &gtk::TextView, accent: gdk::RGBA) {
         let mut faint = view.color();
         faint.set_alpha(0.45);
+        self.colors.set(Some((faint, accent)));
         let tag = |name: &str| view.buffer().tag_table().lookup(name).expect("a tag");
-        for look in [Look::Marker, Look::Edge, Look::Done] {
+        for look in [Look::Marker, Look::Task, Look::Edge, Look::Done] {
             tag(&format!("{look:?}")).set_foreground_rgba(Some(&faint));
         }
         tag("Link").set_foreground_rgba(Some(&accent));
+
+        let context = view.pango_context();
+        let metrics = context.metrics(None, None);
+        let height = (metrics.ascent() + metrics.descent()) / pango::SCALE;
+        let side = (height as f32 * BOX_SIDE).round();
+        self.side.set(side);
+        let letter = view.create_pango_layout(Some("x"));
+        let mut font = context.font_description().unwrap_or_default();
+        font.set_family("monospace");
+        letter.set_font_description(Some(&font));
+        tag(BOX).set_letter_spacing(side as i32 * pango::SCALE - letter.size().0);
     }
 }
 
@@ -313,7 +379,7 @@ fn tag(look: Look) -> gtk::TextTag {
             tag.set_background_rgba(Some(&gdk::RGBA::new(0.5, 0.5, 0.5, 0.2)));
         }
         Look::Link => tag.set_underline(pango::Underline::Single),
-        Look::Marker | Look::Edge => {
+        Look::Marker | Look::Task | Look::Edge => {
             tag.set_strikethrough(false);
             tag.set_underline(pango::Underline::None);
         }
