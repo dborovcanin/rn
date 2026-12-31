@@ -346,6 +346,7 @@ fn stored_details_are_found_by_how_their_words_start() {
         "- [ ] the **invoice** 24/7",
         "voice",
         "Čaj, MacBook",
+        "Øresund, Cafe\u{301}ine, Phạm",
     ];
     for text in texts {
         let id = planner.add(draft("note"), 0);
@@ -371,6 +372,15 @@ fn stored_details_are_found_by_how_their_words_start() {
         assert_eq!(found(planner, "prvak-đak"), [1]);
         assert_eq!(found(planner, "macb"), [4]);
         assert_eq!(found(planner, "book"), [0; 0]);
+        assert_eq!(found(planner, "øres"), [5]);
+        assert_eq!(found(planner, "oresund"), [0; 0]);
+        assert_eq!(found(planner, "cafeine"), [5]);
+        assert_eq!(found(planner, "caféi"), [5]);
+        assert_eq!(found(planner, "cafe\u{301}i"), [5]);
+        assert_eq!(found(planner, "ine"), [0; 0]);
+        assert_eq!(found(planner, "cafeine \u{301}"), [5]);
+        assert_eq!(found(planner, "pham"), [5]);
+        assert_eq!(found(planner, "phom"), [0; 0]);
         assert_eq!(found(planner, "\"invoice"), [2]);
         assert_eq!(found(planner, "\" *"), [0; 0]);
     };
@@ -390,6 +400,34 @@ fn stored_details_are_found_by_how_their_words_start() {
     changed(&planner);
     drop(planner);
     changed(&dir.open().unwrap());
+}
+
+#[test]
+fn letters_are_the_same_here_and_in_the_index() {
+    use unicode_normalization::UnicodeNormalization;
+    let index = store::in_memory().unwrap();
+    let mut find = index
+        .prepare("SELECT count(*) FROM words WHERE words MATCH ?1")
+        .unwrap();
+    // Latin, Greek and Cyrillic ones, also with their accents apart.
+    let letters = ('\u{c0}'..'\u{250}').chain('\u{370}'..'\u{530}');
+    let letters = letters.chain('\u{1e00}'..'\u{1f00}');
+    // SQLite's table is older than these.
+    let known = |c: &char| c.is_alphabetic() && !"ǠǡͿԨԪԬԮ".contains(*c);
+    for letter in letters.filter(known) {
+        let apart: String = letter.nfd().collect();
+        for text in [letter.to_string(), apart] {
+            let plain: String = crate::rank::plain_letters(&text).into_iter().collect();
+            index.execute("DELETE FROM items", []).unwrap();
+            let item = "INSERT INTO items (title, details, day, done, handled_until)
+                        VALUES ('', ?1, '', 0, 0)";
+            index.execute(item, [&text]).unwrap();
+            let found: i64 = find
+                .query_row([format!("\"{plain}\"")], |row| row.get(0))
+                .unwrap();
+            assert_eq!(found, 1, "{text} as {plain}");
+        }
+    }
 }
 
 #[test]

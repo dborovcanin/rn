@@ -10,6 +10,7 @@ use nucleo_matcher::chars::{normalize, to_lower_case};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::ops::Range;
+use unicode_normalization::char::decompose_canonical;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Something a view lists and a query can find.
@@ -219,40 +220,72 @@ impl Ranker {
 
 /// The words of `query`, as the planner's index splits them.
 pub(crate) fn words(query: &str) -> impl Iterator<Item = &str> {
-    let words = query.split(|c: char| !c.is_alphanumeric());
-    words.filter(|word| !word.is_empty())
+    let words = query.split(|c: char| !in_word(c));
+    words.filter(|word| !word.chars().all(is_accent))
+}
+
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || is_accent(c)
+}
+
+/// Whether `c` is an accent of the letter before it, written on its own.
+pub(crate) fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}')
+}
+
+/// A letter in lower case and without its accent, as the planner's index has it:
+/// other than Latin ones keep theirs, and of what is no accent, as in an ø, only
+/// that of a đ is left out. The matcher's own `normalize` takes an ạ for an o.
+pub(crate) fn plain(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    let mut letter = None;
+    decompose_canonical(c, |part| {
+        letter.get_or_insert(part);
+    });
+    match letter {
+        Some(letter) if letter.is_ascii_alphabetic() => letter.to_ascii_lowercase(),
+        _ if matches!(c, 'đ' | 'Đ') => 'd',
+        _ => to_lower_case(c),
+    }
+}
+
+/// The letters of `text`, each `plain`, without accents of their own.
+pub(crate) fn plain_letters(text: &str) -> Vec<char> {
+    text.chars().filter(|c| !is_accent(*c)).map(plain).collect()
+}
+
+/// How many characters at the start of `text` are `letters`, which are `plain`,
+/// if it starts with them.
+pub(crate) fn starts_with(text: &str, letters: &[char]) -> Option<usize> {
+    let mut chars = text.chars().enumerate().filter(|(_, c)| !is_accent(*c));
+    let mut same = |wanted: &char| chars.next().is_some_and(|(_, c)| plain(c) == *wanted);
+    let starts = letters.iter().all(&mut same);
+    starts.then(|| {
+        chars
+            .next()
+            .map_or_else(|| text.chars().count(), |(at, _)| at)
+    })
 }
 
 /// Where the first word of `query` starts one of `text`, if all of them do. As
 /// the planner's index tells it, which does not know of accents nor that "Book"
 /// starts a word in "MacBook".
 pub(crate) fn words_start(text: &str, query: &str) -> Option<usize> {
-    let mut starts = words(query).map(|word| {
-        let word: Vec<char> = word.chars().map(|c| normalize(to_lower_case(c))).collect();
-        word_start(text, &word)
-    });
+    let mut starts = words(query).map(|word| word_start(text, &plain_letters(word)));
     let first = starts.next()??;
     starts.all(|start| start.is_some()).then_some(first)
 }
 
-/// Where a word of `text` starts with `word`, which is in lower case and without
-/// accents.
+/// Where a word of `text` starts with `word`, which is `plain`.
 fn word_start(text: &str, word: &[char]) -> Option<usize> {
-    let same = |c: char, wanted: char| match c.is_ascii() {
-        true => c.to_ascii_lowercase() == wanted,
-        // `normalize` does not know every capital letter.
-        false => normalize(to_lower_case(c)) == wanted,
-    };
     let first = word.first()?;
     let starts = |at: &usize| {
         let at = *at;
         // Whether a word starts there is told faster than which letter it is.
         let last = text[..at].chars().next_back();
-        let mut chars = text[at..].chars();
-        last.is_none_or(|last| !last.is_alphanumeric())
-            && word
-                .iter()
-                .all(|w| chars.next().is_some_and(|c| same(c, *w)))
+        last.is_none_or(|last| !in_word(last)) && starts_with(&text[at..], word).is_some()
     };
     // Only bytes that a letter like the first can start with are looked at;
     // no text has the byte 255.
