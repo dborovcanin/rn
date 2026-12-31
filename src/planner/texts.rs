@@ -3,6 +3,7 @@
 //! connection of its own.
 
 use super::{Item, store};
+use crate::rank;
 use rusqlite::Connection;
 use std::io::Read;
 use std::path::Path;
@@ -72,10 +73,8 @@ impl Texts {
     /// The ids, in order, of the items whose stored details have words that
     /// start with those of `query`.
     pub(super) fn with_words(&self, query: &str) -> Result<Vec<i64>, String> {
-        let words = query.split(|c: char| !c.is_alphanumeric());
-        let words = words.filter(|word| !word.is_empty());
         // As the index has them (see `store::SCHEMA`).
-        let words: Vec<String> = words
+        let words: Vec<String> = rank::words(query)
             .map(|word| format!("\"{}\"*", word.replace(['đ', 'Đ'], "d")))
             .collect();
         let Some(store) = self.store.as_ref().filter(|_| !words.is_empty()) else {

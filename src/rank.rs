@@ -217,26 +217,31 @@ impl Ranker {
     }
 }
 
-/// Where the first word of `query` starts one of `text`, if all of them do.
+/// The words of `query`, as the planner's index splits them.
+pub(crate) fn words(query: &str) -> impl Iterator<Item = &str> {
+    let words = query.split(|c: char| !c.is_alphanumeric());
+    words.filter(|word| !word.is_empty())
+}
+
+/// Where the first word of `query` starts one of `text`, if all of them do. As
+/// the planner's index tells it, which does not know of accents nor that "Book"
+/// starts a word in "MacBook".
 pub(crate) fn words_start(text: &str, query: &str) -> Option<usize> {
-    let mut starts = query.split_whitespace().map(|word| {
-        let word: Vec<char> = word.chars().map(to_lower_case).collect();
+    let mut starts = words(query).map(|word| {
+        let word: Vec<char> = word.chars().map(|c| normalize(to_lower_case(c))).collect();
         word_start(text, &word)
     });
     let first = starts.next()??;
     starts.all(|start| start.is_some()).then_some(first)
 }
 
-/// Where a word of `text` starts with `word`, which is in lower case. As with
-/// the matcher, a letter without an accent finds those with one too.
+/// Where a word of `text` starts with `word`, which is in lower case and without
+/// accents.
 fn word_start(text: &str, word: &[char]) -> Option<usize> {
     let same = |c: char, wanted: char| match c.is_ascii() {
         true => c.to_ascii_lowercase() == wanted,
-        false => {
-            // `normalize` does not know every capital letter.
-            let c = to_lower_case(c);
-            c == wanted || normalize(c) == wanted
-        }
+        // `normalize` does not know every capital letter.
+        false => normalize(to_lower_case(c)) == wanted,
     };
     let first = word.first()?;
     let starts = |at: &usize| {
@@ -244,12 +249,10 @@ fn word_start(text: &str, word: &[char]) -> Option<usize> {
         // Whether a word starts there is told faster than which letter it is.
         let last = text[..at].chars().next_back();
         let mut chars = text[at..].chars();
-        last.is_none_or(|last| {
-            let upper = || text[at..].starts_with(char::is_uppercase);
-            !last.is_alphanumeric() || last.is_lowercase() && upper()
-        }) && word
-            .iter()
-            .all(|w| chars.next().is_some_and(|c| same(c, *w)))
+        last.is_none_or(|last| !last.is_alphanumeric())
+            && word
+                .iter()
+                .all(|w| chars.next().is_some_and(|c| same(c, *w)))
     };
     // Only bytes that a letter like the first can start with are looked at;
     // no text has the byte 255.
@@ -487,17 +490,19 @@ mod tests {
             ("ŽURKA an", "Žurka"),
             ("cedu kaf", "Čedu"),
             ("čedu", "Čedu"),
-            ("ćedu", ""),
+            ("ćedu", "Čedu"),
             ("bar", "bar"),
-            ("book", "Book"),
-            ("(hit", "(hitno"),
+            ("bar/kafić", "bar"),
+            ("mac", "MacBook"),
+            ("book", ""),
+            ("(hit", "hitno"),
             ("ozovi", ""),
             ("zurka sutra", ""),
             // Only the first letters of words.
             ("zpa", ""),
             // One byte, as Unicode counts, but two in the text.
             ("«", ""),
-            ("ž«", ""),
+            ("ž«", "Žurka"),
         ] {
             let at = text.find(found).filter(|_| !found.is_empty());
             assert_eq!(words_start(text, query), at, "{query}");
