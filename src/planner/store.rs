@@ -440,6 +440,9 @@ impl Writer {
         left: Vec<Change>,
         failed: async_channel::Sender<String>,
     ) -> Result<Self, String> {
+        // From here on it only writes, which needs little of the file at hand.
+        let _ = conn.pragma_update(None, "cache_size", -256);
+        let _ = conn.release_memory();
         let (changes, received) = mpsc::channel::<Change>();
         let left = left.into_iter().map(|change| (change.item(), change));
         let (left, unsaved): (BTreeMap<_, _>, PathBuf) = (left.collect(), dir.join(UNSAVED));

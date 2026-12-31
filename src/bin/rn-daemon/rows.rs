@@ -554,6 +554,16 @@ impl RowList {
         }
     }
 
+    /// Lets go of all it shows, and of all but the first page's widgets.
+    pub fn forget(&self) {
+        self.set(Vec::new(), false);
+        let mut slots = self.slots.borrow_mut();
+        let from = slots.len().min(PAGE);
+        for slot in slots.drain(from..) {
+            self.list.remove(&slot.row);
+        }
+    }
+
     pub fn action(&self, i: usize) -> Option<Action> {
         self.rows.borrow().get(i).map(|r| r.action.clone())
     }

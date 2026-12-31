@@ -527,6 +527,40 @@ fn what_is_overdue_and_to_come_is_below_the_day() {
 }
 
 #[test]
+fn a_window_hidden_for_a_while_lets_go_of_its_rows() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    for i in 0..150 {
+        add(&mut prepared, &format!("item {i}"), (i + 2) * 24 * 3600);
+    }
+    drop(prepared);
+    // Those that the window has, hidden or not.
+    let held = || -> usize {
+        let told = session.rn(&["mem"]).0;
+        let count = told.split(", rows ").nth(1).unwrap();
+        count.split(',').next().unwrap().parse().unwrap()
+    };
+    for view in ["calendar", "reminders", "emoji"] {
+        session.rn(&["open", view, ""]);
+        let shown = listed(&session);
+        assert!(shown.len() > 20, "{view}: {} rows", shown.len());
+        session.rn(&["press", "Escape"]);
+        // Not at once: it may be shown again soon.
+        assert!(held() > 20, "{view}");
+        let hidden = Instant::now();
+        while held() > 0 {
+            assert!(hidden.elapsed() < Duration::from_secs(10), "{view}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        session.rn(&["open", view, ""]);
+        assert_eq!(listed(&session), shown, "{view}");
+        session.rn(&["press", "Escape"]);
+    }
+}
+
+#[test]
 fn a_long_list_goes_on_as_the_selection_moves_down() {
     let Some(session) = Session::try_start() else {
         return;

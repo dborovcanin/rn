@@ -62,6 +62,13 @@ impl Texts {
         read().unwrap_or_default()
     }
 
+    /// Lets go of what it keeps in memory, for a hidden window.
+    pub fn release(&self) {
+        if let Some(store) = &self.store {
+            let _ = store.release_memory();
+        }
+    }
+
     /// The ids, in order, of the items whose stored details have words that
     /// start with those of `query`.
     pub(super) fn with_words(&self, query: &str) -> Result<Vec<i64>, String> {

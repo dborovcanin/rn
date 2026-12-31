@@ -409,6 +409,7 @@ fn of_long_details_only_the_start_is_read() {
     let starts = ids.map(|id| planner.texts().start_of(planner.get(id).unwrap()));
     assert_eq!(starts[0], format!("a{}", "č".repeat(2047)));
     assert_eq!(starts[1..], ["short", ""]);
+    planner.texts().release();
     assert_eq!(planner.texts().of(planner.get(ids[0]).unwrap()), Ok(long));
 }
 

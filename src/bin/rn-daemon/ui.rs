@@ -125,6 +125,9 @@ struct Menu {
     preview: Option<PathBuf>,
 }
 
+/// How long the window is hidden before `drop_caches`; tests do not wait.
+const IDLE: Duration = Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 60 });
+
 pub struct Launcher {
     window: gtk::Window,
     /// When the window was hidden, as `prefault::since_boot`.
@@ -3111,6 +3114,32 @@ impl Launcher {
                 unsafe { libc::malloc_trim(0) };
             }
         });
+        let me = self.me.clone();
+        glib::timeout_add_local_once(IDLE, move || {
+            if let Some(this) = me.upgrade() {
+                this.drop_caches();
+            }
+        });
+    }
+
+    /// After a while hidden: what is quickly made again is worth less than
+    /// its memory.
+    fn drop_caches(&self) {
+        let hidden = prefault::since_boot().saturating_sub(self.hidden_since.get());
+        if self.window.is_visible() || hidden < IDLE {
+            return;
+        }
+        // The chat has no rows, and stays as it was left.
+        if self.kind() != Kind::Ai {
+            self.rows.forget();
+            // Listed again when shown.
+            self.settled.set(false);
+        }
+        if let Some(reminders) = self.reminders.get() {
+            let _ = reminders.read(|planner| planner.texts().release());
+        }
+        // SAFETY: malloc_trim coordinates with other allocation threads.
+        unsafe { libc::malloc_trim(0) };
     }
 
     fn set_view(&self, view: usize) {
