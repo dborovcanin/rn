@@ -79,22 +79,39 @@ impl Lines {
     }
 
     /// Calls `each` with every line from `start`, where one begins, to `end`,
-    /// and where it is, until it returns `None`. What cannot be read is left
-    /// out, as is a last line that does not end.
+    /// and where it is, until it returns `None` or it is `cancelled`, which is
+    /// asked at every piece. What cannot be read is left out, as is a last line
+    /// that does not end.
     fn each(
         &self,
         start: usize,
         end: usize,
+        cancelled: &(dyn Fn() -> bool + Sync),
         mut each: impl FnMut(usize, &[u8]) -> Option<()>,
     ) -> Option<()> {
+        let mut at = start;
         let file = match self {
             Self::File(file, _) => file,
-            Self::Bytes(bytes) => return each_of(&bytes[start..end], start, &mut each),
+            Self::Bytes(bytes) => {
+                while at < end {
+                    if cancelled() {
+                        return None;
+                    }
+                    let far = (at + PIECE).min(end);
+                    let next = memchr(b'\n', &bytes[far - 1..end]).map_or(end, |i| far + i);
+                    each_of(&bytes[at..next], at, &mut each)?;
+                    at = next;
+                }
+                return Some(());
+            }
         };
         let mut buf = vec![0; PIECE];
         // The line that the last piece cut off comes first in the next one.
-        let (mut at, mut kept) = (start, 0);
+        let mut kept = 0;
         while at + kept < end {
+            if cancelled() {
+                return None;
+            }
             if kept == buf.len() {
                 buf.resize(2 * kept, 0);
             }
@@ -118,7 +135,7 @@ impl Lines {
     /// The end of the line that `at` is in.
     fn line_end(&self, at: usize) -> usize {
         let mut end = self.len();
-        self.each(at, end, |at, line| {
+        self.each(at, end, &|| false, |at, line| {
             end = at + line.len() + 1;
             None
         });
@@ -206,7 +223,7 @@ impl FileIndex {
     /// The number of paths.
     pub fn len(&self) -> usize {
         let mut count = 0;
-        self.lines.each(0, self.lines.len(), |_, _| {
+        self.lines.each(0, self.lines.len(), &|| false, |_, _| {
             count += 1;
             Some(())
         });
@@ -218,7 +235,7 @@ impl FileIndex {
     }
 
     /// The best `limit` paths for `query`, best first. `cancelled` is asked
-    /// now and then; when it says yes the search stops and returns `None`.
+    /// at every step; when it says yes the search stops and returns `None`.
     pub fn search(
         &self,
         query: &str,
@@ -241,6 +258,9 @@ impl FileIndex {
         let lines = &self.lines;
         if query.trim().is_empty() || self.is_empty() || limit == 0 {
             return Some(Vec::new());
+        }
+        if cancelled() {
+            return None;
         }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let needles = if prefilter {
@@ -295,28 +315,26 @@ impl FileIndex {
         all.extend(qualified);
         all.sort_by(|a, b| b.cmp(a));
         all.truncate(limit);
-        Some(
-            all.into_iter()
-                .filter_map(|(tier, _, _, start, len, score)| {
-                    let line = lines.at(start, len as usize)?;
-                    let is_dir = line.ends_with(b"/");
-                    let line = if is_dir {
-                        &line[..line.len() - 1]
-                    } else {
-                        &line
-                    };
-                    let path = String::from_utf8_lossy(line).into_owned();
-                    let name = path.rsplit('/').next().unwrap_or_default();
-                    Some(Hit {
-                        closeness: closeness(name, query),
-                        path,
-                        is_dir,
-                        name_match: tier == NAME,
-                        score,
-                    })
-                })
-                .collect(),
-        )
+        let mut hits = Vec::with_capacity(all.len());
+        for (tier, _, _, start, len, score) in all {
+            if cancelled() {
+                return None;
+            }
+            let Some(line) = lines.at(start, len as usize) else {
+                continue;
+            };
+            let path = line.strip_suffix(b"/").unwrap_or(&line);
+            let path = String::from_utf8_lossy(path).into_owned();
+            let name = path.rsplit('/').next().unwrap_or_default();
+            hits.push(Hit {
+                closeness: closeness(name, query),
+                path,
+                is_dir: line.ends_with(b"/"),
+                name_match: tier == NAME,
+                score,
+            });
+        }
+        Some(hits)
     }
 
     /// How many paths `query` finds in all: `search` skips those that cannot
@@ -330,6 +348,9 @@ impl FileIndex {
     ) -> Option<usize> {
         if query.trim().is_empty() || self.is_empty() {
             return Some(0);
+        }
+        if cancelled() {
+            return None;
         }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let needles = needles(query);
@@ -599,7 +620,6 @@ fn search_chunk(
     };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
     let mut qualified = Heap::new();
-    let mut seen = 0u32;
     let keep = |heap: &mut Heap, entry: Entry| {
         if heap.len() < limit {
             heap.push(Reverse(entry));
@@ -608,11 +628,7 @@ fn search_chunk(
             heap.push(Reverse(entry));
         }
     };
-    lines.each(start, end, |at, line| {
-        seen = seen.wrapping_add(1);
-        if seen.is_multiple_of(16384) && cancelled() {
-            return None;
-        }
+    lines.each(start, end, cancelled, |at, line| {
         let trimmed = line.strip_suffix(b"/").unwrap_or(line);
         let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
         let len = line.len() as u32;
@@ -675,11 +691,9 @@ fn count_lines(
             })
     };
     let (mut count, mut told, mut seen) = (0, 0, 0usize);
-    chunk.lines.each(chunk.start, chunk.end, |_, line| {
+    let Chunk { start, end, .. } = chunk;
+    chunk.lines.each(start, end, cancelled, |_, line| {
         if seen.is_multiple_of(4096) {
-            if cancelled() {
-                return None;
-            }
             found.fetch_add(count - told, Ordering::Relaxed);
             told = count;
         }
@@ -886,6 +900,32 @@ mod tests {
         let paths: Vec<String> = (0..100_000).map(|i| format!("/x/file{i}")).collect();
         let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
         assert!(index(&refs).search("file", 10, &|| true).is_none());
+    }
+
+    #[test]
+    fn a_search_stops_as_soon_as_it_is_too_old() {
+        let text: String = (0..500)
+            .map(|i| format!("/home/u/report{i}.md\n"))
+            .collect();
+        let copy = FileIndex::from_bytes(text.as_bytes());
+        for index in [in_a_file("stale", text.as_bytes()), copy] {
+            let found = AtomicUsize::new(0);
+            type Run<'a> = &'a dyn Fn(&(dyn Fn() -> bool + Sync)) -> bool;
+            let search: Run = &|stale| index.search("report", 50, stale).is_some();
+            let count: Run = &|stale| index.count("report", &found, stale).is_some();
+            for (run, least) in [(search, 150), (count, 100)] {
+                // Asked before it starts, at every piece and for every result.
+                let asked = AtomicUsize::new(0);
+                assert!(run(&|| asked.fetch_add(1, Ordering::Relaxed) == usize::MAX));
+                let all = asked.into_inner();
+                assert!(all > least, "asked {all} times");
+                for last in [0, 1, all / 2, all - 1] {
+                    let asked = AtomicUsize::new(0);
+                    assert!(!run(&|| asked.fetch_add(1, Ordering::Relaxed) >= last));
+                    assert_eq!(asked.into_inner(), last + 1, "goes on after {last}");
+                }
+            }
+        }
     }
 
     #[test]

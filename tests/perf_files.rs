@@ -4,8 +4,7 @@
 //!
 //! `RN_INDEX=/path/to/files.idx make perf` also times a real index.
 
-use rn::files::FileIndex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use rn::files::{CANDIDATES_PER_RESULT, FileIndex};
 use std::time::{Duration, Instant};
 
 /// Typing "report" and "main rs", one query per key, plus a miss.
@@ -93,33 +92,49 @@ fn time_typing(index: &FileIndex, rounds: usize) -> (Duration, Duration) {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
 fn searching_a_million_paths_fits_a_keystroke() {
-    let file = std::env::temp_dir().join(format!("rn-perf-search-{}.idx", std::process::id()));
-    std::fs::write(&file, synthetic_index(1_000_000)).unwrap();
-    let index = FileIndex::open(&file);
-    std::fs::remove_file(&file).unwrap();
+    let index = million_paths("search");
     let (median, max) = time_typing(&index, 3);
     eprintln!(
         "perf files search 1M: median {median:?}, max {max:?} (budget {BUDGET_SEARCH_1M_MS} ms)"
     );
     assert!(median <= Duration::from_millis(BUDGET_SEARCH_1M_MS));
-
-    // Asked by every thread now and then while it reads.
-    let (before, most) = (resident_mb(), AtomicU64::new(0));
-    for query in TYPING {
-        let look = || most.fetch_max(resident_mb(), Ordering::Relaxed) == u64::MAX;
-        std::hint::black_box(index.search(query, 200, &look));
-    }
-    let more = most.into_inner().saturating_sub(before);
-    eprintln!(
-        "perf files search 1M: {more} MB more while searching (budget {BUDGET_SEARCH_MB} MB)"
-    );
-    assert!(more <= BUDGET_SEARCH_MB);
 }
 
-/// All that counts as this process's memory, files it has mapped too.
-fn resident_mb() -> u64 {
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn searching_a_million_paths_takes_little_memory() {
+    // As many as root and the files view ask for.
+    for limit in [100, 1000].map(|shown| shown * CANDIDATES_PER_RESULT) {
+        // Opened again: what a search leaves behind would hide what it took.
+        let index = million_paths("memory");
+        // Has the kernel forget the most there was so far.
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let before = resident_mb("VmRSS:");
+        for query in TYPING {
+            std::hint::black_box(index.search(query, limit, &|| false));
+        }
+        let more = resident_mb("VmHWM:").saturating_sub(before);
+        eprintln!(
+            "perf files memory 1M: {more} MB more for {limit} (budget {BUDGET_SEARCH_MB} MB)"
+        );
+        assert!(more <= BUDGET_SEARCH_MB);
+    }
+}
+
+/// An index in a file, as the daemon has it.
+fn million_paths(name: &str) -> FileIndex {
+    let file = std::env::temp_dir().join(format!("rn-perf-{name}-{}.idx", std::process::id()));
+    std::fs::write(&file, synthetic_index(1_000_000)).unwrap();
+    let index = FileIndex::open(&file);
+    std::fs::remove_file(&file).unwrap();
+    index
+}
+
+/// All that counts as this process's memory, files it has mapped too: as it is
+/// now, or the most it was.
+fn resident_mb(name: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    let line = status.lines().find_map(|line| line.strip_prefix(name));
     let kb = line.unwrap().trim().trim_end_matches(" kB");
     kb.parse::<u64>().unwrap() / 1024
 }
