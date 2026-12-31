@@ -5,6 +5,7 @@
 //! `RN_INDEX=/path/to/files.idx make perf` also times a real index.
 
 use rn::files::FileIndex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Typing "report" and "main rs", one query per key, plus a miss.
@@ -16,6 +17,8 @@ const TYPING: &[&str] = &[
 /// Median per keystroke over 1 000 000 synthetic paths (about 70 MB):
 /// measured 10 ms. (A real home of 760 000 paths, 74 MB: 8 ms.)
 const BUDGET_SEARCH_1M_MS: u64 = 30;
+/// Memory that searching those takes, of an index of 70 MB.
+const BUDGET_SEARCH_MB: u64 = 16;
 /// Building an index of 50 000 files in a temporary tree, warm cache:
 /// measured 9 ms.
 const BUDGET_BUILD_50K_MS: u64 = 100;
@@ -90,12 +93,35 @@ fn time_typing(index: &FileIndex, rounds: usize) -> (Duration, Duration) {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
 fn searching_a_million_paths_fits_a_keystroke() {
-    let index = FileIndex::from_bytes(&synthetic_index(1_000_000));
+    let file = std::env::temp_dir().join(format!("rn-perf-search-{}.idx", std::process::id()));
+    std::fs::write(&file, synthetic_index(1_000_000)).unwrap();
+    let index = FileIndex::open(&file);
+    std::fs::remove_file(&file).unwrap();
     let (median, max) = time_typing(&index, 3);
     eprintln!(
         "perf files search 1M: median {median:?}, max {max:?} (budget {BUDGET_SEARCH_1M_MS} ms)"
     );
     assert!(median <= Duration::from_millis(BUDGET_SEARCH_1M_MS));
+
+    // Asked by every thread now and then while it reads.
+    let (before, most) = (resident_mb(), AtomicU64::new(0));
+    for query in TYPING {
+        let look = || most.fetch_max(resident_mb(), Ordering::Relaxed) == u64::MAX;
+        std::hint::black_box(index.search(query, 200, &look));
+    }
+    let more = most.into_inner().saturating_sub(before);
+    eprintln!(
+        "perf files search 1M: {more} MB more while searching (budget {BUDGET_SEARCH_MB} MB)"
+    );
+    assert!(more <= BUDGET_SEARCH_MB);
+}
+
+/// All that counts as this process's memory, files it has mapped too.
+fn resident_mb() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let line = status.lines().find_map(|line| line.strip_prefix("VmRSS:"));
+    let kb = line.unwrap().trim().trim_end_matches(" kB");
+    kb.parse::<u64>().unwrap() / 1024
 }
 
 #[test]

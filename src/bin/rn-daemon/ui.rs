@@ -1010,8 +1010,7 @@ impl Launcher {
             if self.window.is_visible() {
                 self.refresh_inner(true);
             } else {
-                // Listed again when shown: a file search now would keep the
-                // index mapped until the next hide.
+                // Listed again when shown.
                 self.settled.set(false);
             }
         }
@@ -3094,7 +3093,6 @@ impl Launcher {
         self.rows_stale.set(false);
         self.first_pick.set(None);
         self.files.cancel(self.next_generation());
-        self.files.release();
         self.items.release();
         self.cancel_lookup();
         self.calc_pending.borrow_mut().take();

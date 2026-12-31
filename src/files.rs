@@ -1,16 +1,19 @@
-//! File search over the mapped index. Paths whose name matches the query
-//! rank above paths where only the directories do. The index's pages are
-//! file-backed and clean, so the kernel can drop them and they never reach
-//! swap; nothing of it is copied into the heap. A query is matched by every
-//! core at once, each over a slice of the file, after a byte prefilter that
-//! rejects most lines before any scoring.
+//! File search over the index. Paths whose name matches the query rank above
+//! paths where only the directories do. Letters can match anywhere in a path,
+//! so each query reads all of the index, a piece at a time: mapped, all of it
+//! would count as this process's memory. A query is matched by every core at
+//! once, each over a part of the file, after a byte prefilter that rejects
+//! most lines before any scoring.
 
 use memchr::{memchr, memchr_iter, memchr2, memrchr};
-use memmap2::Mmap;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher};
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::fs::File;
+use std::io::ErrorKind;
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -18,6 +21,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub const CANDIDATES_PER_RESULT: usize = 4;
 /// Counting every match leaves the other cores to searches.
 const COUNT_THREADS: usize = 4;
+/// How much of the index a thread reads at a time.
+const PIECE: usize = if cfg!(test) { 64 } else { 64 << 10 };
 
 /// One path a query found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,15 +62,103 @@ fn word_closeness(name: &str, query: &str) -> u8 {
     }
 }
 
-/// The index, mapped read-only. Empty when there is no index yet.
+/// The lines of an index.
+enum Lines {
+    /// With its length. An index is replaced by rename, never written in
+    /// place, so this stays as it was opened.
+    File(File, usize),
+    Bytes(Vec<u8>),
+}
+
+impl Lines {
+    fn len(&self) -> usize {
+        match self {
+            Self::File(_, len) => *len,
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
+
+    /// Calls `each` with every line from `start`, where one begins, to `end`,
+    /// and where it is, until it returns `None`. What cannot be read is left
+    /// out, as is a last line that does not end.
+    fn each(
+        &self,
+        start: usize,
+        end: usize,
+        mut each: impl FnMut(usize, &[u8]) -> Option<()>,
+    ) -> Option<()> {
+        let file = match self {
+            Self::File(file, _) => file,
+            Self::Bytes(bytes) => return each_of(&bytes[start..end], start, &mut each),
+        };
+        let mut buf = vec![0; PIECE];
+        // The line that the last piece cut off comes first in the next one.
+        let (mut at, mut kept) = (start, 0);
+        while at + kept < end {
+            if kept == buf.len() {
+                buf.resize(2 * kept, 0);
+            }
+            let wanted = buf.len().min(end - at);
+            let filled = match file.read_at(&mut buf[kept..wanted], (at + kept) as u64) {
+                Ok(0) => break,
+                Ok(read) => kept + read,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            let whole = memrchr(b'\n', &buf[kept..filled]).map_or(0, |i| kept + i + 1);
+            if whole > 0 {
+                each_of(&buf[..whole], at, &mut each)?;
+                buf.copy_within(whole..filled, 0);
+            }
+            (at, kept) = (at + whole, filled - whole);
+        }
+        Some(())
+    }
+
+    /// The end of the line that `at` is in.
+    fn line_end(&self, at: usize) -> usize {
+        let mut end = self.len();
+        self.each(at, end, |at, line| {
+            end = at + line.len() + 1;
+            None
+        });
+        end
+    }
+
+    /// `len` bytes from `start` on.
+    fn at(&self, start: usize, len: usize) -> Option<Cow<'_, [u8]>> {
+        match self {
+            Self::File(file, _) => {
+                let mut line = vec![0; len];
+                file.read_exact_at(&mut line, start as u64).ok()?;
+                Some(line.into())
+            }
+            Self::Bytes(bytes) => Some(bytes[start..start + len].into()),
+        }
+    }
+}
+
+/// Calls `each` with every line of `piece`, which starts `at`, as `Lines::each`
+/// does.
+fn each_of(
+    piece: &[u8],
+    at: usize,
+    each: &mut impl FnMut(usize, &[u8]) -> Option<()>,
+) -> Option<()> {
+    let mut start = 0;
+    for end in memchr_iter(b'\n', piece) {
+        each(at + start, &piece[start..end])?;
+        start = end + 1;
+    }
+    Some(())
+}
+
+/// The index. Empty when there is none yet.
 pub struct FileIndex {
-    map: Option<Mmap>,
+    lines: Lines,
     /// Left out when matching directories: `$HOME/`, which every path in a
     /// home index starts with and whose letters would match any query.
     prefix: Vec<u8>,
-    /// Mapped from the index file, not copied into anonymous memory: only
-    /// then can its pages be let go and read back.
-    from_file: bool,
 }
 
 /// `$HOME/`, or nothing without a home.
@@ -84,18 +177,14 @@ fn home_prefix() -> Vec<u8> {
 
 impl FileIndex {
     pub fn open(path: &Path) -> Self {
-        let map = std::fs::File::open(path).ok().and_then(|file| {
-            // SAFETY: the index is replaced by rename, never written in
-            // place, so the mapped file does not change under us.
-            unsafe { Mmap::map(&file) }.ok()
-        });
-        if let Some(map) = &map {
-            let _ = map.advise(memmap2::Advice::Random);
-        }
+        let open = || {
+            let file = File::open(path).ok()?;
+            let len = file.metadata().ok()?.len() as usize;
+            Some(Lines::File(file, len))
+        };
         Self {
-            map,
+            lines: open().unwrap_or(Lines::Bytes(Vec::new())),
             prefix: home_prefix(),
-            from_file: true,
         }
     }
 
@@ -105,47 +194,27 @@ impl FileIndex {
         self
     }
 
-    /// An index of the lines in `bytes`, held in an anonymous mapping: for
-    /// tests, and for matching a handful of paths with the same rules.
+    /// An index of the lines in `bytes`: for tests, and for matching a handful
+    /// of paths with the same rules.
     pub fn from_bytes(bytes: &[u8]) -> Self {
-        let mut map = memmap2::MmapMut::map_anon(bytes.len().max(1)).unwrap();
-        map[..bytes.len()].copy_from_slice(bytes);
-        let mut index = Self {
-            map: Some(map.make_read_only().unwrap()),
+        Self {
+            lines: Lines::Bytes(bytes.to_vec()),
             prefix: home_prefix(),
-            from_file: false,
-        };
-        if bytes.is_empty() {
-            index.map = None;
         }
-        index
-    }
-
-    /// Lets go of the index pages this process holds. Every search reads
-    /// the whole index, so after one all of it (74 MB for a home of 760k
-    /// paths) counts as this process's memory, though it is clean page
-    /// cache. The pages stay in the cache; the next search maps them again
-    /// for a millisecond or two.
-    pub fn release(&self) {
-        if let Some(map) = self.map.as_ref().filter(|_| self.from_file) {
-            // SAFETY: the mapping is read-only and backed by a file that is
-            // replaced by rename, never written: dropping its pages loses
-            // nothing, they are read back from the file when touched.
-            let _ = unsafe { map.unchecked_advise(memmap2::UncheckedAdvice::DontNeed) };
-        }
-    }
-
-    fn bytes(&self) -> &[u8] {
-        self.map.as_deref().unwrap_or_default()
     }
 
     /// The number of paths.
     pub fn len(&self) -> usize {
-        memchr_iter(b'\n', self.bytes()).count()
+        let mut count = 0;
+        self.lines.each(0, self.lines.len(), |_, _| {
+            count += 1;
+            Some(())
+        });
+        count
     }
 
     pub fn is_empty(&self) -> bool {
-        self.bytes().is_empty()
+        self.lines.len() == 0
     }
 
     /// The best `limit` paths for `query`, best first. `cancelled` is asked
@@ -169,8 +238,8 @@ impl FileIndex {
         cancelled: &(dyn Fn() -> bool + Sync),
         prefilter: bool,
     ) -> Option<Vec<Hit>> {
-        let bytes = self.bytes();
-        if query.trim().is_empty() || bytes.is_empty() || limit == 0 {
+        let lines = &self.lines;
+        if query.trim().is_empty() || self.is_empty() || limit == 0 {
             return Some(Vec::new());
         }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
@@ -181,8 +250,8 @@ impl FileIndex {
         };
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
-            .min(bytes.len() / (256 << 10) + 1);
-        let chunks = split(bytes, threads);
+            .min(lines.len() / (256 << 10) + 1);
+        let chunks = split(lines, threads);
         let name_hits = AtomicUsize::new(0);
         let heaps: Vec<Option<(Heap, Heap)>> = std::thread::scope(|scope| {
             let workers: Vec<_> = chunks
@@ -191,7 +260,7 @@ impl FileIndex {
                     let (pattern, needles, name_hits) = (&pattern, &needles, &name_hits);
                     scope.spawn(move || {
                         let chunk = Chunk {
-                            bytes,
+                            lines,
                             start,
                             end,
                             query,
@@ -228,23 +297,23 @@ impl FileIndex {
         all.truncate(limit);
         Some(
             all.into_iter()
-                .map(|(tier, _, _, start, len, score)| {
-                    let line = &bytes[start..start + len as usize];
+                .filter_map(|(tier, _, _, start, len, score)| {
+                    let line = lines.at(start, len as usize)?;
                     let is_dir = line.ends_with(b"/");
                     let line = if is_dir {
                         &line[..line.len() - 1]
                     } else {
-                        line
+                        &line
                     };
                     let path = String::from_utf8_lossy(line).into_owned();
                     let name = path.rsplit('/').next().unwrap_or_default();
-                    Hit {
+                    Some(Hit {
                         closeness: closeness(name, query),
                         path,
                         is_dir,
                         name_match: tier == NAME,
                         score,
-                    }
+                    })
                 })
                 .collect(),
         )
@@ -259,22 +328,29 @@ impl FileIndex {
         found: &AtomicUsize,
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Option<usize> {
-        let bytes = self.bytes();
-        if query.trim().is_empty() || bytes.is_empty() {
+        if query.trim().is_empty() || self.is_empty() {
             return Some(0);
         }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let needles = needles(query);
-        let threads = COUNT_THREADS.min(bytes.len() / (256 << 10) + 1);
+        let lines = &self.lines;
+        let threads = COUNT_THREADS.min(lines.len() / (256 << 10) + 1);
         std::thread::scope(|scope| {
-            let workers: Vec<_> = split(bytes, threads)
+            let workers: Vec<_> = split(lines, threads)
                 .into_iter()
                 .map(|(start, end)| {
                     let (pattern, needles) = (&pattern, &needles);
-                    let lines = &bytes[start..end];
-                    scope.spawn(move || {
-                        count_lines(lines, pattern, needles, &self.prefix, found, cancelled)
-                    })
+                    let chunk = Chunk {
+                        lines,
+                        start,
+                        end,
+                        query,
+                        pattern,
+                        needles,
+                        limit: 0,
+                        prefix: &self.prefix,
+                    };
+                    scope.spawn(move || count_lines(chunk, found, cancelled))
                 })
                 .collect();
             workers
@@ -481,7 +557,7 @@ type Heap = BinaryHeap<Reverse<Entry>>;
 
 /// One thread's share of a search.
 struct Chunk<'a> {
-    bytes: &'a [u8],
+    lines: &'a Lines,
     start: usize,
     end: usize,
     query: &'a str,
@@ -502,7 +578,7 @@ fn search_chunk(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<(Heap, Heap)> {
     let Chunk {
-        bytes,
+        lines,
         start,
         end,
         query,
@@ -523,7 +599,6 @@ fn search_chunk(
     };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
     let mut qualified = Heap::new();
-    let mut line_start = start;
     let mut seen = 0u32;
     let keep = |heap: &mut Heap, entry: Entry| {
         if heap.len() < limit {
@@ -533,11 +608,7 @@ fn search_chunk(
             heap.push(Reverse(entry));
         }
     };
-    for nl in memchr_iter(b'\n', &bytes[start..end]) {
-        let line_end = start + nl;
-        let line = &bytes[line_start..line_end];
-        let at = line_start;
-        line_start = line_end + 1;
+    lines.each(start, end, |at, line| {
         seen = seen.wrapping_add(1);
         if seen.is_multiple_of(16384) && cancelled() {
             return None;
@@ -555,7 +626,7 @@ fn search_chunk(
             let weight = weighted(score, closeness(text, query), trimmed);
             let weight = (weight * 1024.0) as u32;
             keep(&mut heap, (NAME, weight, Reverse(len), at, len, score));
-            continue;
+            return Some(());
         }
         // In "projects rn", the parent can supply "projects" while "rn" is
         // the whole name. Such names count even when there are already
@@ -563,11 +634,11 @@ fn search_chunk(
         // here, and the prefilter below drops most of them for less.
         let is_word = || words.len() > 1 && words.iter().any(|w| name.eq_ignore_ascii_case(w));
         if name_hits.load(Ordering::Relaxed) >= limit && !is_word() {
-            continue;
+            return Some(());
         }
         let rest = line.strip_prefix(prefix).unwrap_or(line);
         if rest.is_ascii() && !needles.iter().all(|n| has_subsequence(rest, n)) {
-            continue;
+            return Some(());
         }
         if let Ok(text) = std::str::from_utf8(rest)
             && let Some(score) = score(text)
@@ -581,17 +652,15 @@ fn search_chunk(
             let weight = (weighted(score, close, trimmed) * 1024.0) as u32;
             keep(heap, (tier, weight, Reverse(len), at, len, score));
         }
-    }
+        Some(())
+    })?;
     Some((heap, qualified))
 }
 
-/// How many of `lines` match as in `search_chunk`: by name, or with their
+/// How many lines match as in `search_chunk`: by name, or with their
 /// directories. `found` grows by them along the way.
 fn count_lines(
-    lines: &[u8],
-    pattern: &Pattern,
-    needles: &[Vec<u8>],
-    prefix: &[u8],
+    chunk: Chunk,
     found: &AtomicUsize,
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<usize> {
@@ -599,50 +668,47 @@ fn count_lines(
     let mut buf = Vec::new();
     let mut indices = Vec::new();
     let mut matches = |text: &[u8]| {
-        (!text.is_ascii() || needles.iter().all(|n| has_subsequence(text, n)))
+        (!text.is_ascii() || chunk.needles.iter().all(|n| has_subsequence(text, n)))
             && std::str::from_utf8(text).is_ok_and(|text| {
                 let text = crate::rank::matchable(text, &mut buf);
-                crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
+                crate::rank::tight_score(chunk.pattern, text, &mut matcher, &mut indices).is_some()
             })
     };
-    let (mut count, mut told, mut line_start) = (0, 0, 0);
-    for (seen, line_end) in memchr_iter(b'\n', lines).enumerate() {
-        if seen % 4096 == 0 {
+    let (mut count, mut told, mut seen) = (0, 0, 0usize);
+    chunk.lines.each(chunk.start, chunk.end, |_, line| {
+        if seen.is_multiple_of(4096) {
             if cancelled() {
                 return None;
             }
             found.fetch_add(count - told, Ordering::Relaxed);
             told = count;
         }
-        let line = &lines[line_start..line_end];
-        line_start = line_end + 1;
+        seen += 1;
         let trimmed = line.strip_suffix(b"/").unwrap_or(line);
         let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
-        if matches(name) || matches(line.strip_prefix(prefix).unwrap_or(line)) {
+        if matches(name) || matches(line.strip_prefix(chunk.prefix).unwrap_or(line)) {
             count += 1;
         }
-    }
+        Some(())
+    })?;
     found.fetch_add(count - told, Ordering::Relaxed);
     Some(count)
 }
 
-/// `threads` byte ranges covering `bytes`, each ending at a line end.
-fn split(bytes: &[u8], threads: usize) -> Vec<(usize, usize)> {
+/// `threads` byte ranges covering `lines`, each ending at a line end.
+fn split(lines: &Lines, threads: usize) -> Vec<(usize, usize)> {
     let mut chunks = Vec::with_capacity(threads);
     let mut start = 0;
     for i in 1..=threads {
-        let mut end = bytes.len() * i / threads;
+        let mut end = lines.len() * i / threads;
         if i < threads {
-            match memchr(b'\n', &bytes[end.max(start)..]) {
-                Some(nl) => end = end.max(start) + nl + 1,
-                None => end = bytes.len(),
-            }
+            end = lines.line_end(end.max(start));
         }
         if end > start {
             chunks.push((start, end));
         }
         start = end;
-        if start >= bytes.len() {
+        if start >= lines.len() {
             break;
         }
     }
@@ -826,7 +892,7 @@ mod tests {
     fn chunks_cover_everything_on_line_ends() {
         let text = b"aa\nbbbb\nc\ndddddd\ne\n";
         for threads in 1..8 {
-            let chunks = split(text, threads);
+            let chunks = split(&Lines::Bytes(text.to_vec()), threads);
             assert_eq!(chunks.first().unwrap().0, 0);
             assert_eq!(chunks.last().unwrap().1, text.len());
             for pair in chunks.windows(2) {
@@ -1051,58 +1117,67 @@ mod tests {
         assert!(with_times(found, &go_on).unwrap()[0].modified.is_some());
     }
 
-    #[test]
-    fn released_pages_read_back_and_copies_are_kept() {
-        let file = std::env::temp_dir().join(format!("rn-release-{}.idx", std::process::id()));
-        std::fs::write(&file, "/a/report.md\n/b/notes.txt\n").unwrap();
-        let index = FileIndex::open(&file);
-        let found = |index: &FileIndex| index.search("notes", 5, &|| false).unwrap().len();
-        assert_eq!(found(&index), 1);
-        index.release();
-        assert_eq!(found(&index), 1, "read back from the file");
-        let copy = FileIndex::from_bytes(b"/a/report.md\n");
-        copy.release();
-        assert_eq!(
-            copy.search("report", 5, &|| false).unwrap().len(),
-            1,
-            "a copy is never dropped"
-        );
-        std::fs::remove_file(file).unwrap();
-    }
-
-    /// Resident kB of this process's mapping of `file`, from smaps.
-    fn resident_kb(file: &std::path::Path) -> u64 {
-        let smaps = std::fs::read_to_string("/proc/self/smaps").unwrap();
-        let name = file.to_string_lossy();
-        let mut inside = false;
-        let mut kb = 0;
-        for line in smaps.lines() {
-            if line.contains('-') && line.split_whitespace().nth(1).is_some_and(|p| p.len() == 4) {
-                inside = line.ends_with(name.as_ref());
-            } else if inside && let Some(rest) = line.strip_prefix("Rss:") {
-                kb += rest
-                    .trim()
-                    .trim_end_matches(" kB")
-                    .parse::<u64>()
-                    .unwrap_or(0);
-            }
-        }
-        kb
-    }
-
-    #[test]
-    fn a_search_leaves_no_index_pages_behind_once_released() {
-        let file = std::env::temp_dir().join(format!("rn-resident-{}.idx", std::process::id()));
-        let text: String = (0..100_000)
-            .map(|i| format!("/home/u/dir{}/file{i}.txt\n", i % 97))
-            .collect();
+    /// An index of `text` in a file, which is read in pieces of a few bytes.
+    fn in_a_file(name: &str, text: &[u8]) -> FileIndex {
+        let file = std::env::temp_dir().join(format!("rn-{name}-{}.idx", std::process::id()));
         std::fs::write(&file, text).unwrap();
         let index = FileIndex::open(&file);
-        index.search("file9", 10, &|| false).unwrap();
-        assert!(resident_kb(&file) > 1000, "a search reads the whole index");
-        index.release();
-        assert_eq!(resident_kb(&file), 0);
+        // It stays open.
         std::fs::remove_file(file).unwrap();
+        index
+    }
+
+    #[test]
+    fn a_file_is_searched_as_its_text_is() {
+        let long = format!("/home/u/{}/report", "deep/".repeat(3 * PIECE));
+        let mut text = String::new();
+        // Every length, so that every part of a line is cut somewhere.
+        for i in 0..2 * PIECE {
+            let pad = "x".repeat(i);
+            text += &format!("/home/u/{pad}/Žurka {i}.md\n/home/u/reports/{pad}/\n\n");
+        }
+        text += &format!("{long}\n/home/u/projects/rn/\n/home/u/é/report.md\n/home/u/cut report");
+        for text in [
+            text.as_str(),
+            &format!("{long}\n"),
+            "/a/report\n",
+            "report",
+            "\n",
+            "",
+        ] {
+            let (file, copy) = (
+                in_a_file("pieces", text.as_bytes()),
+                FileIndex::from_bytes(text.as_bytes()),
+            );
+            assert_eq!(file.len(), text.matches('\n').count());
+            assert_eq!(file.is_empty(), text.is_empty());
+            for query in [
+                "report",
+                "zurka 7",
+                "reports xx",
+                "projects rn",
+                "md$",
+                "zq",
+            ] {
+                let hits = file.search(query, 40, &never);
+                assert_eq!(hits, copy.search(query, 40, &never), "{query:?}");
+                let count = |index: &FileIndex| index.count(query, &AtomicUsize::new(0), &never);
+                assert_eq!(count(&file), count(&copy), "{query:?}");
+            }
+        }
+        assert!(FileIndex::open(Path::new("/nonexistent/files.idx")).is_empty());
+    }
+
+    #[test]
+    fn threads_share_a_file_at_its_line_ends() {
+        let text: Vec<u8> = (0..60)
+            .flat_map(|i| [vec![b'a'; i * 5], vec![b'\n']].concat())
+            .collect();
+        let file = in_a_file("split", &text);
+        for threads in 1..40 {
+            let copy = Lines::Bytes(text.clone());
+            assert_eq!(split(&file.lines, threads), split(&copy, threads));
+        }
     }
 
     #[test]
