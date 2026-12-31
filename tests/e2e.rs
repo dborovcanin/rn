@@ -41,6 +41,18 @@ fn a_partial_daemon_request_does_not_delay_another_client() {
 }
 
 #[test]
+fn a_second_daemon_leaves_the_first_alone() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "root", "2+3"]);
+    let shown = session.wait_titles("the result", |t| t.len() == 1);
+    let (told, _) = session.rn(&["daemon"]);
+    assert_eq!(told, "rn: the daemon is already running\n");
+    session.wait_titles("the same rows", |t| t == shown);
+}
+
+#[test]
 fn help_and_version_tell_the_running_daemon_without_starting_one() {
     let Some(session) = Session::try_start() else {
         return;
@@ -2272,7 +2284,7 @@ fn dmenu_prints_the_pick_or_what_was_typed() {
     session.rn(&["toggle"]);
     let menu = dmenu(
         &session,
-        &["-p", "Fruit", "--no-quick-look"],
+        &["-p", "Fruit"],
         "apple\nbanana\tyellow\t\tB\ncherry\n",
     );
     let titles = session.wait_titles("menu", |t| t.len() == 3);

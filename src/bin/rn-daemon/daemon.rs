@@ -9,7 +9,7 @@ use rn::ipc::{self, Request};
 use rn::views;
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,12 +64,7 @@ pub fn run() -> ExitCode {
         eprintln!("rn: cannot start GTK: {error}");
         return ExitCode::FAILURE;
     }
-    // Also respect a running daemon from before the lock was introduced.
-    if UnixStream::connect(&path).is_ok() {
-        eprintln!("rn: the daemon is already running");
-        return ExitCode::FAILURE;
-    }
-    // Nothing answers: a socket file left by a daemon that crashed.
+    // One left by a daemon that crashed: a running one has the lock.
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,

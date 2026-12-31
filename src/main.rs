@@ -213,7 +213,6 @@ fn dmenu(options: &[&str]) -> ExitCode {
         let target = match *option {
             "-p" | "--placeholder" => &mut placeholder,
             "-n" | "--navigation-title" => &mut title,
-            "--no-quick-look" => continue,
             "--preview" => {
                 let dir = std::env::current_dir().unwrap_or_else(|_| "/".into());
                 preview = Some(dir.to_string_lossy().into_owned());
