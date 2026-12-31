@@ -30,7 +30,7 @@ Usable day to day:
 - **Files**: `rn index` walks the directories in `[files] dirs` (your home
   by default) at idle priority, honouring `.gitignore` and skipping caches,
   `node_modules`, `target`, the names and paths in `[files] exclude` and the
-  like, into a flat list of paths; the daemon maps it and searches it on
+  like, into a flat list, each folder with its files; the daemon maps it and searches it on
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
   With an empty query, Files lists files and folders picked in rn, newest first.
   Beside the list, Files shows the selected picture, the start of a text, or
@@ -72,13 +72,18 @@ Usable day to day:
   after typing. The text is sent to Google when you pause typing.
 - **Calendar**: `cal:` opens an offline month grid. Below the grid, the
   selected date sits beside a live clock showing local time. Enter a date in your
-  configured format, `YYYY-MM`, or `YYYY-MM-DD`. Relative inputs include
-  `tomorrow`, `in 3w`, `in 5d`, `in 10h`, and `3 days ago`. For hour and
+  configured format, `YYYY-MM`, `YYYY-MM-DD`, `31 dec`, or `31.12.`. Relative
+  inputs include `tomorrow`, `friday`, `next friday`, `in 3w`, `in 5d`, `in 10h`,
+  and `3 days ago`. For hour and
   minute offsets, the grid selects the resulting date and the calendar
   clock highlights the calculated time in the accent color. At 17:54, `in 5h` shows 22:54
   while the clock at the left of the footer still shows 17:54. Click a date to
   select it or use the arrow keys with the field empty. Page Up and Page Down change the
-  month, Shift changes the year, and Enter copies the selected ISO date.
+  month, Shift changes the year, Ctrl+C copies the selected ISO date, and
+  Enter opens the day (see Planner). In the date below the grid, click the day,
+  the month or the year to see the one before and after it, and go there with a
+  click, Up and Down or the mouse wheel, which also works without the click.
+  What you type goes to the search field.
   Click Today or press Ctrl+Home to return to today.
   Date arithmetic such as `today + 30 days` or `2024-03-31 - 1 month` selects
   the resulting date. `week 42` selects Monday of that ISO week in the current
@@ -121,6 +126,65 @@ Usable day to day:
   skipped times at daylight-saving transitions are rejected. Bare timestamps
   use 10 digits for seconds or 13 for milliseconds. For other lengths use
   `to date` or `ms to date`.
+- **Planner**: reminders and notes on the calendar's days, kept by rn. Beside
+  the month, `cal:` lists what is on the selected day, then what is overdue and
+  to come on others, more of it as you scroll. Each has its day at the end, and below its
+  title when it was edited and how its text starts. Days with items have a dot.
+  In a narrow window the day's list takes the month's place once you open the
+  day. Type what to add, with the day and the time first or last:
+
+  | After `cal:` | Adds |
+  | --- | --- |
+  | `buy milk` | a note on the selected day |
+  | `14:00 call Ana`, `call Ana at 2pm` | a reminder on the selected day; once that time of today has passed, tomorrow |
+  | `friday 9am send invoice`, `31 dec party` | the same on another day |
+  | `in 20m check the oven` | a reminder in 20 minutes |
+  | `every weekday 9:30 standup` | a reminder that repeats |
+  | `every month from 2027-01-31 rent` | a repeat with its first day; in shorter months it is on the last one |
+
+  A repeat is `every` with `day`, `weekday`, `week`, `month`, `year` or
+  weekdays (`every mon, wed and friday`); others, as `every 2 weeks`, are not
+  understood and stay in the title. What the calendar answers itself, such as
+  `9am Paris to London`, is no item.
+
+  Press `/`, or type while the list has the focus, to search all items, past and
+  done too: the best titles first, then texts, each with what was edited last
+  first. A word is found by how it starts, with or without its accents. With
+  nothing typed all are listed by when they are due. Escape, or Backspace with nothing
+  typed, goes back to the month.
+
+  Return or a click opens an item to edit it. Above its text is when it is:
+  Ctrl+D goes there, to type another day, time or repeat, or to leave the time
+  out for a note; the footer says how it is understood. The first line of the
+  text is the title. Escape saves the item and goes back. For a new one, click
+  **+**, press Alt+N, or press Return on a day without items; without a text it
+  is not kept. The item under the mouse has buttons to edit and to delete it, in
+  place of its time; a right click lists all its actions.
+
+  Below the title the text can be as long as an agenda or notes need. It is
+  Markdown, which looks like what it says while you type: headings, bold,
+  italic, strikethrough, code, links, quotes, lists and tasks. The markup is
+  fainter, and what is around a word, such as `**`, is hidden until the cursor
+  is there. Return continues a list and Tab nests its item. `- [ ]` shows as a
+  checkbox, which a click ticks off. Of `[text](address)` only the text shows,
+  underlined; point at it to see the address, and Ctrl+click opens it, as it
+  does an address without a text. A text over 16 KB stays plain.
+
+  Ctrl+F finds in the text, also inside words and whatever the case and the
+  accents: every place is marked, and Return or Down goes to the next one,
+  Shift+Return or Up to the one before. Escape goes back to the text, with the
+  place shown selected.
+
+  `rem:` lists what is overdue, for a week, and what is to come. Type there to
+  search, or a text with a time to add it. For a status bar there is
+  `rn query --json reminders`.
+
+  A reminder is a notification with buttons to open its day, snooze it or tick
+  it off, shown with `notify-send`. `rn-daemon` has to run for it: what was due
+  while it did not run, or while the computer slept, is shown when it is back.
+  Of a repeat that is only the last one. rn does not wake a sleeping computer.
+  How the buttons show is up to the notification service: dunst has them in its
+  context menu.
 - **Emoji**: `e:` lists every emoji in Unicode 18, by name, with its
   GitHub shortcode. A name, a shortcode (`joy`), a group (`animals`) or the
   emoji itself finds it; Return copies it. The ones you pick come first.
@@ -219,7 +283,7 @@ Used when present, each for one feature:
 |---|---|
 | `curl` | weather, translation |
 | `bash`, `fish` or `zsh` | `!` commands, in the one you use |
-| `notify-send` | a script's failure |
+| `notify-send` | reminders, a script's failure |
 | `foot`, or `[files] terminal` | Open terminal on a file or folder |
 | `codex`, `claude` | the AI chat, signed in with your own account |
 
@@ -242,9 +306,10 @@ for the current release without publishing; `make aur` also pushes it.
 
 ```sh
 rn                    # show or hide the window on root search
-rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, emoji, ai
+rn toggle clipboard   # show or hide it on a view: apps, files, clipboard, calc, scripts, weather, translate, calendar, reminders, emoji, ai
 rn open files notes   # show a view with a query typed
 rn run text           # open or run a script by name, with arguments after it
+rn open --size 1200x800 calendar   # this time as large; also for toggle and run
 rn quick power        # a menu of your own shortcuts, one key each (Quick actions below)
 rn dmenu -p "Pick"    # a menu of stdin's lines; prints the one picked
 rn clip pause         # stop recording the clipboard; resume, toggle, status
@@ -296,16 +361,17 @@ directory other than `$XDG_DATA_HOME/rn`. `rn query [--json] [--limit N]
   `width` and `height`. Pass `next_before` back as `before`, unread; it is
   `null` on the last page. `get` gives a file copy as paths, one a line.
 - **Search items:** `view`, `provider`, `title`, `subtitle`, `icon`,
-  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web`,
-  `clipboard`) and
+  `kind` (`app`, `file`, `calc`, `weather`, `calendar`, `reminder`, `note`,
+  `emoji`, `web`, `clipboard`) and
   `value`, best first; `limit` is at most 50. A prefix in `query` (`f:`,
   `gh:`) switches views as in the window. Weather comes from the cache
   only; nothing is ever fetched. Calendar returns the selected ISO date or the copyable values for a
-  conversion or day count. An empty query returns today's date. `root` gives
-  calculations, apps and files only: the window's rows for quick action
-  menus, scripts, Weather, Calendar and Emoji are not in it. Weather,
-  Calendar and Emoji are views to search by name; menus, scripts and Translate
-  are not.
+  conversion or day count. An empty query returns today's date. Reminders
+  come by time, overdue ones first, with the local day and time as `value`.
+  `root` gives calculations, apps and files only: the window's rows for quick
+  action menus, scripts, Weather, Calendar, Reminders and Emoji are not in it.
+  Weather, Calendar, Reminders and Emoji are views to search by name; menus,
+  scripts and Translate are not.
 - **Errors:** `{"result":"error","message":"…"}`, so a client always gets
   a line to show.
 
@@ -327,7 +393,7 @@ bindsym $mod+c exec rn toggle clipboard
 
 | Prefix | View | Lists |
 |---|---|---|
-| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Emoji and Translate whose name matches, in one ranking, a name with a word that starts with the query first; the same matched by a word of their description or keywords; files (from 2 characters) |
+| | root | calculations and time conversions; apps, quick action menus, scripts, Weather, Calendar, Reminders, Emoji and Translate whose name matches, in one ranking, a name with a word that starts with the query first; the same matched by a word of their description or keywords; files (from 2 characters) |
 | `a:` | Applications | apps; all of them, most used first, before you type |
 | `f:` | Files | files and directories, with a preview and details of the selected one |
 | `c:` | Clipboard | the history, newest first, with a preview |
@@ -337,7 +403,8 @@ bindsym $mod+c exec rn toggle clipboard
 | `w:` | Weather | now, the next 12 hours and 3 days at home, the first of `[weather] places`; with more places, each one's reading first; `w: Paris` for another place |
 | `l:` | Translate | the text typed in each of `[translate] languages`; `l: thanks to French` for another |
 | `e:` | Emoji | every emoji, by name, shortcode or group; the ones you pick first |
-| `cal:` | Calendar | a month grid, date arithmetic, timezones and Unix timestamps |
+| `cal:` | Calendar | a month grid with each day's reminders and notes, date arithmetic, timezones and Unix timestamps |
+| `rem:` | Reminders | reminders and notes overdue and to come |
 | `ai:` | Quick AI | a chat with what follows as the question (Tab in root does the same) |
 | `web:` | Web search | opens the default engine's search page (DuckDuckGo); `gh:`, `aw:`, `rs:` for GitHub, Arch Wiki, docs.rs |
 | `:` | | the views, web search engines and scripts with a prefix |
@@ -375,6 +442,18 @@ conflicts.
 | Tab | ask AI about the root query, except for `!` commands |
 | Ctrl+N, Ctrl+M | in the chat: a new chat; the model list |
 | Return | in the chat: send; with the input empty, stop the reply |
+| Return, Backspace | in the calendar: open the selected day's list, or the item selected there; go back to the month |
+| Tab | in the calendar: from the field to the list of notes and reminders, and back |
+| / | in the calendar, with nothing typed: search all notes and reminders; Escape goes back |
+| Alt+N | in the calendar: write a new note on the selected day |
+| Left, Right | in the calendar: the previous or next day, also in a day's list |
+| Space, Delete | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one) |
+| Tab | on an item in `rem:` or found by a search: edit it |
+| Ctrl+D | in an open item: go to its day and time, and back to the text |
+| Ctrl+F | in an open item: find in its text; Return and Shift+Return go to the next and the previous place |
+| Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+E | in an item's text: bold, italic, strikethrough, code, on and off |
+| Ctrl+T | in an item's text: make the line a task, then tick it off and not again |
+| Escape, Ctrl+Return | in an open item: save it and go back; hiding rn saves it too |
 | Escape | close the action menu first, otherwise hide rn and stop any command streaming output |
 
 ### Shell commands
@@ -421,6 +500,7 @@ also work without the panel. Escape closes it.
 | Calculation with an alternate copy format | Copy result, copy with expression |
 | Clipboard entry | Copy, pin or unpin, delete, pause or resume recording |
 | `!` command | Run, run silently, run in a terminal |
+| Reminder or note | Edit, open its day (in `rem:`), tick off, snooze a reminder that is due, delete |
 
 **Search text** requires the [live script named `text`](#scripts) with a
 directory argument. For temperatures, **Copy with expression** copies the
@@ -601,7 +681,7 @@ cp config.example.toml ~/.config/rn/config.toml
 | `[clipboard]` | recording, retention, and link favicons |
 | `[footer]` | `time_format` for the footer and calendar clocks and `date_format` for the footer's date and the calendar's selected date, in strftime-style codes. An empty `time_format` hides both clocks. An empty `date_format` uses the ISO date. `show_date = false` leaves the date out of the footer. |
 | `[window]` | width, full height, compact mode, animations |
-| `[views.<name>]` | `compact` and `prefix` for a single view |
+| `[views.<name>]` | `width`, `height`, `compact` and `prefix` for a single view |
 | `[weather]` | on or off, the places (the first is home), units |
 | `[translate]` | the languages a text is translated into |
 | `[web]` | the default engine and each engine's URL and prefix |
@@ -613,6 +693,28 @@ Set `[window]` `width` and `height` in logical pixels. The defaults are
 960 × 620. Compact search uses the configured width and shows only the
 search field until results appear. GTK may grow the window to fit its
 contents if a dimension is too small.
+
+A view can have a size of its own. A dimension left out is the one in
+`[window]`:
+
+```toml
+[views.calendar]
+width = 1200
+height = 800
+```
+
+The window is centred for the size of each view, so the search field moves
+when you go to a view of another height. Scripts, web engines, quick action
+menus and `rn dmenu` have the size in `[window]`.
+
+`--size` sets it for one call of `rn toggle`, `rn open` or `rn run`, before
+the name of the view or script, and goes before `[views]`. It lasts until you
+go to another view or open this one again without it:
+
+```
+bindsym $mod+Shift+c exec rn toggle --size 1400x900 calendar
+bindsym $mod+n exec rn run --size 1000x700 notes
+```
 
 With `[window] compact = false`, root opens full with Suggestions: what you
 use most, then your other apps. Typing replaces them in place with Results and
@@ -671,7 +773,7 @@ icon_theme = "Papirus-Dark"
 |---|---|
 | `~/.cache/rn/files.idx` | the file index |
 | `~/.cache/rn/weather*.json`, `rates` | the forecasts, the currency rates |
-| `~/.local/share/rn/` | the clipboard history and the use counts behind the ranking |
+| `~/.local/share/rn/` | the clipboard history, the planner (`planner.db`) and the use counts behind the ranking |
 | `~/.local/state/rn/` | the values last typed into script fields |
 
 Each follows its XDG variable when set.
@@ -709,6 +811,8 @@ set:
 | A key typed into a calculation, worst | 0.3 ms | 1 ms |
 | A runaway calculation (`2^100000000`) given up | 100 ms | 150 ms |
 | Recording a copy | 0.6 ms | 2 ms |
+| A key typed for the planner, worst | 3.5 µs | 20 µs |
+| A key searching 1,000 planner items | 0.3 ms | 1 ms |
 | Cold start to shown | 70 ms | 300 ms |
 | Memory with apps shown | 58 MB | 120 MB |
 | Memory growth over 40 show and hide cycles | 0 MB | 4 MB |

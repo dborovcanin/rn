@@ -93,7 +93,7 @@ fn load_from(dirs: Vec<PathBuf>, desktops: &[String]) -> (Vec<App>, Vec<PathBuf>
     (apps, directories)
 }
 
-fn data_dirs() -> Vec<PathBuf> {
+pub(crate) fn data_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));

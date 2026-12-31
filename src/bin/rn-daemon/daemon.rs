@@ -3,13 +3,13 @@
 
 #[cfg(any(debug_assertions, feature = "diagnostics"))]
 use crate::mem;
-use crate::{background::Background, prefault, ui};
+use crate::{background::Background, prefault, reminders::Reminders, ui};
 use gtk4::{gio, glib, prelude::*};
 use rn::ipc::{self, Request};
 use rn::views;
 use std::cell::{Cell, RefCell};
 use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixListener;
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,12 +64,7 @@ pub fn run() -> ExitCode {
         eprintln!("rn: cannot start GTK: {error}");
         return ExitCode::FAILURE;
     }
-    // Also respect a running daemon from before the lock was introduced.
-    if UnixStream::connect(&path).is_ok() {
-        eprintln!("rn: the daemon is already running");
-        return ExitCode::FAILURE;
-    }
-    // Nothing answers: a socket file left by a daemon that crashed.
+    // One left by a daemon that crashed: a running one has the lock.
     let _ = std::fs::remove_file(&path);
     let listener = match UnixListener::bind(&path) {
         Ok(listener) => listener,
@@ -89,6 +84,21 @@ pub fn run() -> ExitCode {
         }
     });
     launcher.set_background(background.clone());
+    let open = Rc::downgrade(&launcher);
+    let changed = open.clone();
+    let reminders = Reminders::start(
+        move |day| {
+            if let Some(launcher) = open.upgrade() {
+                launcher.open_day(day, None);
+            }
+        },
+        move || {
+            if let Some(launcher) = changed.upgrade() {
+                launcher.planner_changed();
+            }
+        },
+    );
+    launcher.set_reminders(reminders.clone());
     let exiting = launcher.clone();
     let main_loop = glib::MainLoop::new(None, false);
     let fd = listener.as_raw_fd();
@@ -125,6 +135,10 @@ pub fn run() -> ExitCode {
     main_loop.run();
     background.stop();
     exiting.finish_writes();
+    let reply = match reminders.close() {
+        Ok(()) => "\n".to_string(),
+        Err(error) => format!("error: the last changes to the planner are lost: {error}\n"),
+    };
     let _ = std::fs::remove_file(&path);
     drop(lock);
     // Only now: a command run after `rn quit` returns must neither reach
@@ -132,7 +146,7 @@ pub fn run() -> ExitCode {
     for connection in quitting.take() {
         let _ = connection
             .output_stream()
-            .write_all(b"\n", gio::Cancellable::NONE);
+            .write_all(reply.as_bytes(), gio::Cancellable::NONE);
     }
     ExitCode::SUCCESS
 }
@@ -189,9 +203,11 @@ async fn serve(launcher: &Rc<ui::Launcher>, connection: &gio::SocketConnection) 
         prefault::run(idle);
     }
     let reply = match request {
-        Ok(Request::Toggle { view }) => with_view(&view, |v| launcher.toggle(v)),
-        Ok(Request::Open { view, query }) => with_view(&view, |v| launcher.open(v, &query)),
-        Ok(Request::Run { script, args }) => launcher.run_script(&script, args),
+        Ok(Request::Toggle { view, size }) => with_view(&view, |v| launcher.toggle(v, size)),
+        Ok(Request::Open { view, query, size }) => {
+            with_view(&view, |v| launcher.open(v, &query, size))
+        }
+        Ok(Request::Run { script, args, size }) => launcher.run_script(&script, args, size),
         Ok(Request::Quick { menu }) => launcher.toggle_quick(&menu),
         // Answered when the menu closes.
         Ok(Request::Dmenu {

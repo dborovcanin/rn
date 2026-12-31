@@ -196,6 +196,7 @@ window.rn {{ background: transparent; }}
   background: {accent_hex}; color: {on_accent}; border-radius: 8px;
   padding: 2px 10px; font-weight: bold;
 }}
+.search-pill {{ background: {pill}; border-radius: 8px; padding: 2px 10px; }}
 .rule {{ min-width: 20px; margin: 6px -10px 0 -10px; box-shadow: inset 0 -1px {line}; }}
 .rule {{ color: {accent_hex}; }}
 .body {{ margin-top: 8px; }}
@@ -250,16 +251,23 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-panel .calendar-today-button {{
   border-color: {line}; min-height: 1.65em; padding: 0 0.65em;
 }}
-.calendar-header button {{ min-width: 1.7em; min-height: 1.8em; }}
-.calendar-header button:not(.calendar-heading) {{ opacity: 0.7; }}
-.calendar-header .calendar-heading label {{ font-size: {entry}; font-weight: 600; }}
+.calendar-header {{ min-height: 1.9em; }}
+.calendar-header .calendar-new {{
+  min-width: 1.7em; min-height: 1.7em; border-radius: 4px;
+  background: {accent_soft}; border-color: {accent_line}; color: {accent_hex};
+}}
+.calendar-header .calendar-new:hover {{ background: {accent_line}; }}
+.calendar-header .calendar-new label {{ font-size: 1.3em; }}
+.calendar-heading {{ font-size: {entry}; font-weight: 600; }}
 .calendar-weekday {{ opacity: 0.6; font-size: {small}; }}
 .calendar-panel .calendar-day {{ min-width: 2.1em; min-height: 2.1em; }}
 .calendar-compact .calendar-panel {{ padding-top: 0; padding-bottom: 0; }}
-.calendar-compact .calendar-header button,
 .calendar-compact .calendar-panel .calendar-today-button {{ min-height: 1.35em; }}
-.calendar-compact .calendar-header button:not(.calendar-heading) {{ min-width: 1.5em; }}
+.calendar-compact .calendar-header {{ min-height: 0; }}
+.calendar-compact .calendar-header .calendar-new {{ min-width: 1.4em; min-height: 1.4em; }}
 .calendar-compact .calendar-panel .calendar-day {{ min-width: 1.6em; min-height: 1.6em; }}
+.calendar-beside:not(.calendar-large) .calendar-heading {{ font-size: 1em; }}
+.calendar-medium .calendar-panel .calendar-day {{ min-height: 2.6em; min-width: 2.4em; }}
 .calendar-large .calendar-selection {{ margin-top: 4px; }}
 .calendar-large .calendar-selected-date {{ font-size: {entry}; }}
 .calendar-large .calendar-panel .calendar-day {{ min-width: 3em; min-height: 3em; }}
@@ -269,6 +277,39 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .calendar-panel .calendar-day.selected {{
   background: {accent_hex}; color: {on_accent}; font-weight: 600;
 }}
+.calendar-panel .calendar-day.planned {{
+  background-image: radial-gradient(circle, {accent_hex} 2px, transparent 2.6px);
+  background-size: 6px 6px; background-position: 50% 90%; background-repeat: no-repeat;
+}}
+.calendar-panel .calendar-day.planned.selected {{
+  background-image: radial-gradient(circle, {on_accent} 2px, transparent 2.6px);
+}}
+.calendar-beside {{ border-right: 1px solid {line}; margin-right: 10px; }}
+.item-details {{ padding: 2px 10px 6px; }}
+.item-details separator {{ background: {line}; min-height: 1px; }}
+.item-when {{ caret-color: {accent_hex}; color: {accent_hex}; }}
+.item-find {{
+  background: {hover}; border-radius: 4px; padding: 1px 6px;
+  caret-color: {accent_hex}; font-size: {small};
+}}
+.item-find > placeholder {{ color: {placeholder}; }}
+.item-found {{ opacity: 0.7; padding: 0 4px; font-size: {small}; }}
+.item-details button {{
+  min-width: 1.9em; min-height: 1.6em; padding: 0; opacity: 0.7;
+  background: none; border: none; box-shadow: none; color: inherit; font-size: {small};
+}}
+.item-details button:hover {{ background: {hover}; opacity: 1; }}
+.item-details textview {{ caret-color: {accent_hex}; }}
+.item > image {{ margin-top: 2px; }}
+.item .subtitle {{ margin-left: -30px; min-width: 30px; }}
+.item .accessory {{ margin-top: 0.3em; min-width: 52px; }}
+.row-tools button {{
+  background: transparent; border: none; box-shadow: none; color: inherit;
+  min-width: 26px; min-height: 24px; padding: 0; border-radius: {item}px; opacity: 0.8;
+}}
+.row-tools button:hover {{ background: {hover}; color: {accent_hex}; opacity: 1; }}
+.row-tools button.delete:hover {{ color: {danger_hex}; }}
+.rows-empty {{ opacity: 0.6; padding: 24px 12px; }}
 .footer {{
   margin: 8px -10px -10px -10px; padding: 6px 14px;
   border-top: 1px solid {line}; background: {footer}; font-size: {small};
@@ -321,6 +362,13 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .frame popover listview > row {{ border-radius: {item}px; padding: 4px 8px; }}
 .frame popover listview > row:hover {{ background: {hover}; }}
 .frame popover listview > row:selected {{ background: {selected}; color: inherit; }}
+.frame popover.date-wheel > contents {{ font-size: 1em; }}
+.frame popover.date-wheel button {{
+  background: transparent; border: none; box-shadow: none; outline: none; color: inherit;
+  border-radius: {item}px; min-height: 0; padding: 4px 10px; opacity: 0.55;
+}}
+.frame popover.date-wheel button:hover {{ background: {hover}; opacity: 1; }}
+.frame popover.date-wheel button.selected {{ color: {accent_hex}; font-weight: 600; opacity: 1; }}
 .chat-input entry selection, .messages label selection {{ background: {entry_selection}; }}
 @keyframes appear {{ from {{ opacity: 0; }} to {{ opacity: 1; }} }}
 .dialog-shade {{
@@ -359,6 +407,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
             placeholder = fg.alpha(0.5),
             danger_hex = danger.hex(),
             danger_soft = danger.alpha(0.15),
+            accent_soft = accent.alpha(0.15),
+            accent_line = accent.alpha(0.35),
             danger_line = danger.alpha(0.35),
             shade = background.alpha(0.70),
             inner_radius = radius.saturating_sub(bw),

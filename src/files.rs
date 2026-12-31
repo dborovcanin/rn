@@ -1,14 +1,15 @@
-//! File search over the mapped index. Paths whose name matches the query
-//! rank above paths where only the directories do. The index's pages are
-//! file-backed and clean, so the kernel can drop them and they never reach
-//! swap; nothing of it is copied into the heap. A query is matched by every
-//! core at once, each over a slice of the file, after a byte prefilter that
-//! rejects most lines before any scoring.
+//! File search over the mapped index. A line of it is a whole path if it starts
+//! with `/`, and otherwise the name of a file in the same folder as the line
+//! before. Paths whose name matches the query rank above paths where only the
+//! directories do. The index's pages are file-backed and clean, so the kernel
+//! can drop them and they never reach swap; nothing of it is copied into the
+//! heap. A query is matched by every core at once, each over a slice of the
+//! file, after a byte prefilter that rejects most lines before any scoring.
 
-use memchr::{memchr, memchr_iter, memchr2, memrchr};
+use memchr::{memchr, memchr_iter, memchr2, memmem, memrchr};
 use memmap2::Mmap;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
-use nucleo_matcher::{Config, Matcher, Utf32Str};
+use nucleo_matcher::{Config, Matcher};
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 use std::path::Path;
@@ -18,6 +19,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub const CANDIDATES_PER_RESULT: usize = 4;
 /// Counting every match leaves the other cores to searches.
 const COUNT_THREADS: usize = 4;
+/// So many bytes a thread searches before it asks again whether to stop.
+const SHARE: usize = if cfg!(test) { 64 } else { 16 << 10 };
+/// An index is searched by one thread for each of so many bytes.
+const THREAD_BYTES: usize = 256 << 10;
 
 /// One path a query found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +127,7 @@ impl FileIndex {
     }
 
     /// Lets go of the index pages this process holds. Every search reads
-    /// the whole index, so after one all of it (74 MB for a home of 760k
+    /// the whole index, so after one all of it (31 MB for a home of 860k
     /// paths) counts as this process's memory, though it is clean page
     /// cache. The pages stay in the cache; the next search maps them again
     /// for a millisecond or two.
@@ -149,7 +154,7 @@ impl FileIndex {
     }
 
     /// The best `limit` paths for `query`, best first. `cancelled` is asked
-    /// now and then; when it says yes the search stops and returns `None`.
+    /// at every step; when it says yes the search stops and returns `None`.
     pub fn search(
         &self,
         query: &str,
@@ -173,6 +178,9 @@ impl FileIndex {
         if query.trim().is_empty() || bytes.is_empty() || limit == 0 {
             return Some(Vec::new());
         }
+        if cancelled() {
+            return None;
+        }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let needles = if prefilter {
             needles(query)
@@ -181,29 +189,12 @@ impl FileIndex {
         };
         let threads = std::thread::available_parallelism()
             .map_or(1, |n| n.get())
-            .min(bytes.len() / (256 << 10) + 1);
-        let chunks = split(bytes, threads);
+            .min(bytes.len() / THREAD_BYTES + 1);
+        let shares = Shares::new(bytes, &needles, &self.prefix, cancelled);
         let name_hits = AtomicUsize::new(0);
         let heaps: Vec<Option<(Heap, Heap)>> = std::thread::scope(|scope| {
-            let workers: Vec<_> = chunks
-                .iter()
-                .map(|&(start, end)| {
-                    let (pattern, needles, name_hits) = (&pattern, &needles, &name_hits);
-                    scope.spawn(move || {
-                        let chunk = Chunk {
-                            bytes,
-                            start,
-                            end,
-                            query,
-                            pattern,
-                            needles,
-                            limit,
-                            prefix: &self.prefix,
-                        };
-                        search_chunk(chunk, name_hits, cancelled)
-                    })
-                })
-                .collect();
+            let search = || search_shares(&shares, query, &pattern, limit, &name_hits);
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(search)).collect();
             workers
                 .into_iter()
                 .map(|w| w.join().ok().flatten())
@@ -226,28 +217,28 @@ impl FileIndex {
         all.extend(qualified);
         all.sort_by(|a, b| b.cmp(a));
         all.truncate(limit);
-        Some(
-            all.into_iter()
-                .map(|(tier, _, _, start, len, score)| {
-                    let line = &bytes[start..start + len as usize];
-                    let is_dir = line.ends_with(b"/");
-                    let line = if is_dir {
-                        &line[..line.len() - 1]
-                    } else {
-                        line
-                    };
-                    let path = String::from_utf8_lossy(line).into_owned();
-                    let name = path.rsplit('/').next().unwrap_or_default();
-                    Hit {
-                        closeness: closeness(name, query),
-                        path,
-                        is_dir,
-                        name_match: tier == NAME,
-                        score,
-                    }
-                })
-                .collect(),
-        )
+        let mut hits = Vec::with_capacity(all.len());
+        for (tier, _, _, at, last_whole, score) in all {
+            if cancelled() {
+                return None;
+            }
+            let line = line_at(bytes, at);
+            let folder = match line.starts_with(b"/") {
+                true => b"",
+                false => folder(line_at(bytes, last_whole)),
+            };
+            let path = [folder, line.strip_suffix(b"/").unwrap_or(line)].concat();
+            let path = String::from_utf8_lossy(&path).into_owned();
+            let name = path.rsplit('/').next().unwrap_or_default();
+            hits.push(Hit {
+                closeness: closeness(name, query),
+                path,
+                is_dir: line.ends_with(b"/"),
+                name_match: tier == NAME,
+                score,
+            });
+        }
+        Some(hits)
     }
 
     /// How many paths `query` finds in all: `search` skips those that cannot
@@ -263,20 +254,16 @@ impl FileIndex {
         if query.trim().is_empty() || bytes.is_empty() {
             return Some(0);
         }
+        if cancelled() {
+            return None;
+        }
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let needles = needles(query);
-        let threads = COUNT_THREADS.min(bytes.len() / (256 << 10) + 1);
+        let threads = COUNT_THREADS.min(bytes.len() / THREAD_BYTES + 1);
+        let shares = Shares::new(bytes, &needles, &self.prefix, cancelled);
         std::thread::scope(|scope| {
-            let workers: Vec<_> = split(bytes, threads)
-                .into_iter()
-                .map(|(start, end)| {
-                    let (pattern, needles) = (&pattern, &needles);
-                    let lines = &bytes[start..end];
-                    scope.spawn(move || {
-                        count_lines(lines, pattern, needles, &self.prefix, found, cancelled)
-                    })
-                })
-                .collect();
+            let count = || count_shares(&shares, &pattern, found);
+            let workers: Vec<_> = (0..threads).map(|_| scope.spawn(count)).collect();
             workers
                 .into_iter()
                 .map(|w| w.join().ok().flatten())
@@ -364,13 +351,17 @@ pub fn with_times(hits: Vec<Hit>, cancelled: &dyn Fn() -> bool) -> Option<Vec<Ca
 const DEEPER: f64 = 0.85;
 
 /// A match `score` weighted up for a name the query matches closely
-/// (`closeness`) and down for each folder level of `path` (`DEEPER`). The
+/// (`closeness`) and down for each folder level of its path (`DEEPER`). The
 /// index picks its candidates by it too, so that a close match is not
 /// dropped for a long path before it is ranked.
-fn weighted(score: u32, closeness: u8, path: &[u8]) -> f64 {
+fn weighted(score: u32, closeness: u8, depth: usize) -> f64 {
     let close = [1.0, 1.15, 1.3, 1.5][closeness.min(3) as usize];
-    let depth = memchr_iter(b'/', path).count() as i32;
-    score as f64 * close * DEEPER.powi(depth)
+    score as f64 * close * DEEPER.powi(depth as i32)
+}
+
+/// How many folder levels `path` goes down.
+fn depth(path: &[u8]) -> usize {
+    memchr_iter(b'/', path).count()
 }
 
 /// The best `limit` of `candidates`: name matches first, then by match
@@ -394,7 +385,7 @@ pub fn rank(
             };
             let boost = crate::rank::boost(&signals, crate::rank::Weights::FILES, now);
             let len = c.hit.path.len();
-            let weight = weighted(c.hit.score, c.hit.closeness, c.hit.path.as_bytes());
+            let weight = weighted(c.hit.score, c.hit.closeness, depth(c.hit.path.as_bytes()));
             let score = weight * (1.0 + boost);
             (c.hit.name_match, score, len, c)
         })
@@ -472,45 +463,195 @@ pub fn match_paths<'a>(
 
 /// Tier (the name matches, or only the directories), `weighted` score (in
 /// 1/1024ths), then shorter first (as `Reverse` length), then position:
-/// the order of results. Last, the line's length and its match score.
-type Entry = (u8, u32, Reverse<u32>, usize, u32, u32);
+/// the order of results. Last, where the last whole path is, and the match score.
+type Entry = (u8, u32, Reverse<u32>, usize, usize, u32);
 const NAME: u8 = 1;
 const PATH: u8 = 0;
 /// The best entries so far, the worst on top so it can be dropped.
 type Heap = BinaryHeap<Reverse<Entry>>;
 
-/// One thread's share of a search.
-struct Chunk<'a> {
-    bytes: &'a [u8],
-    start: usize,
-    end: usize,
-    query: &'a str,
-    pattern: &'a Pattern,
-    needles: &'a [Vec<u8>],
-    limit: usize,
-    prefix: &'a [u8],
+/// The line that starts `at`.
+fn line_at(bytes: &[u8], at: usize) -> &[u8] {
+    let line = &bytes[at..];
+    &line[..memchr(b'\n', line).unwrap_or(line.len())]
 }
 
-/// `name_hits` counts name matches over all threads: once it reaches
-/// `limit`, no thread needs to score directory-only matches, which could
-/// not make the results. Returns the best entries and, apart from them,
-/// the names that are a whole word of the query and match it only with
-/// their directories.
-fn search_chunk(
-    chunk: Chunk,
+/// The folder of a whole path, or that it is, with its `/`.
+fn folder(path: &[u8]) -> &[u8] {
+    &path[..memrchr(b'/', path).map_or(0, |i| i + 1)]
+}
+
+/// An index as threads search it, a share after the other. Were each given an
+/// equal part, one with a folder that matches would keep the others waiting.
+struct Shares<'a> {
+    bytes: &'a [u8],
+    needles: &'a [Vec<u8>],
+    /// Left out when matching directories.
+    prefix: &'a [u8],
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    taken: AtomicUsize,
+}
+
+impl<'a> Shares<'a> {
+    fn new(
+        bytes: &'a [u8],
+        needles: &'a [Vec<u8>],
+        prefix: &'a [u8],
+        cancelled: &'a (dyn Fn() -> bool + Sync),
+    ) -> Self {
+        Self {
+            bytes,
+            needles,
+            prefix,
+            cancelled,
+            taken: AtomicUsize::new(0),
+        }
+    }
+
+    /// Where the first line from `at` on starts.
+    fn line_from(&self, at: usize) -> usize {
+        let len = self.bytes.len();
+        match at {
+            0 => 0,
+            _ if at >= len => len,
+            _ => memchr(b'\n', &self.bytes[at - 1..]).map_or(len, |i| at + i),
+        }
+    }
+
+    /// The next share to search: its lines' start and end. `None` when there is
+    /// no more, `Some(None)` when it is cancelled.
+    fn take(&self) -> Option<Option<(usize, usize)>> {
+        loop {
+            if (self.cancelled)() {
+                return Some(None);
+            }
+            let at = self.taken.fetch_add(1, Ordering::Relaxed) * SHARE;
+            if at >= self.bytes.len() {
+                return None;
+            }
+            let (start, end) = (self.line_from(at), self.line_from(at + SHARE));
+            // A line can be longer than a share.
+            if start < end {
+                return Some(Some((start, end)));
+            }
+        }
+    }
+}
+
+/// A line of the index, and what its folder means for a search: told once for
+/// all the names in it.
+struct Place<'a> {
+    shares: &'a Shares<'a>,
+    at: usize,
+    line: &'a [u8],
+    /// Where the last whole path starts, and its folder.
+    last_whole: usize,
+    folder: &'a [u8],
+    /// What the folder does not have of each needle, once a name asked, and
+    /// whether that is less for any, or could be for the matcher.
+    left: Vec<&'a [u8]>,
+    helps: bool,
+    accents: bool,
+    /// The path that the matcher sees.
+    path: Vec<u8>,
+}
+
+impl<'a> Place<'a> {
+    /// Where a line starts, which can be a name in a folder told before.
+    fn new(shares: &'a Shares<'a>, start: usize) -> Self {
+        let last_whole = memmem::rfind(&shares.bytes[..start], b"\n/").map_or(0, |i| i + 1);
+        Self {
+            shares,
+            at: start,
+            line: b"",
+            last_whole,
+            folder: folder(line_at(shares.bytes, last_whole)),
+            left: Vec::new(),
+            helps: false,
+            accents: false,
+            path: Vec::new(),
+        }
+    }
+
+    /// Goes on to the line that starts `at` and ends at `end`.
+    fn go(&mut self, at: usize, end: usize) {
+        (self.at, self.line) = (at, &self.shares.bytes[at..end]);
+        if self.is_whole() {
+            (self.last_whole, self.folder) = (at, folder(self.line));
+            self.left.clear();
+        }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.line.starts_with(b"/")
+    }
+
+    /// The line's own name.
+    fn name(&self) -> &'a [u8] {
+        if !self.is_whole() {
+            return self.line;
+        }
+        let path = self.line.strip_suffix(b"/").unwrap_or(self.line);
+        &path[folder(path).len()..]
+    }
+
+    fn len(&self) -> usize {
+        match self.is_whole() {
+            true => self.line.len(),
+            false => self.folder.len() + self.line.len(),
+        }
+    }
+
+    fn depth(&self) -> usize {
+        // A folder is not in itself.
+        depth(self.folder) - usize::from(self.is_whole() && self.line.ends_with(b"/"))
+    }
+
+    /// The whole path for the matcher; `None` when the prefilter tells that it
+    /// does not match, or it is no text. `likely` is what it told of the name.
+    fn path(&mut self, likely: bool) -> Option<&str> {
+        let Shares {
+            needles, prefix, ..
+        } = *self.shares;
+        let own = |path: &'a [u8]| path.strip_prefix(prefix).unwrap_or(path);
+        if self.is_whole() {
+            let path = own(self.line);
+            let likely = likely || needles_in(path, needles);
+            return std::str::from_utf8(path).ok().filter(|_| likely);
+        }
+        let folder = own(self.folder);
+        if !likely {
+            if self.left.is_empty() {
+                let left = needles.iter().map(|n| after_subsequence(folder, n));
+                self.left.extend(left);
+                let mut both = self.left.iter().zip(needles);
+                self.helps = both.any(|(left, needle)| left.len() < needle.len());
+                self.accents = !folder.is_ascii();
+            }
+            let has_all = || self.left.iter().all(|n| has_subsequence(self.line, n));
+            if !self.accents && !(self.helps && has_all()) {
+                return None;
+            }
+        }
+        self.path.clear();
+        self.path.extend_from_slice(folder);
+        self.path.extend_from_slice(self.line);
+        std::str::from_utf8(&self.path).ok()
+    }
+}
+
+/// Searches what `shares` it gets. `name_hits` counts name matches over all
+/// threads: once it reaches `limit`, no thread needs to score directory-only
+/// matches, which could not make the results. Returns the best entries and,
+/// apart from them, the names that are a whole word of the query and match it
+/// only with their directories.
+fn search_shares(
+    shares: &Shares,
+    query: &str,
+    pattern: &Pattern,
+    limit: usize,
     name_hits: &AtomicUsize,
-    cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Option<(Heap, Heap)> {
-    let Chunk {
-        bytes,
-        start,
-        end,
-        query,
-        pattern,
-        needles,
-        limit,
-        prefix,
-    } = chunk;
     let words: Vec<&[u8]> = query.split_whitespace().map(str::as_bytes).collect();
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
@@ -518,14 +659,15 @@ fn search_chunk(
     // Letters picked one by one out of a long name or path ("slate" across
     // "@babel-plugin-proposal-private-property…") are noise.
     let mut score = |text: &str| {
-        let text = Utf32Str::new(text, &mut buf);
+        let text = crate::rank::matchable(text, &mut buf);
         crate::rank::tight_score(pattern, text, &mut matcher, &mut indices)
     };
     let mut heap = Heap::with_capacity(limit.min(4096) + 1);
     let mut qualified = Heap::new();
-    let mut line_start = start;
-    let mut seen = 0u32;
-    let keep = |heap: &mut Heap, entry: Entry| {
+    let keep = |heap: &mut Heap, place: &Place, tier: u8, score: u32, close: u8| {
+        let weight = (weighted(score, close, place.depth()) * 1024.0) as u32;
+        let len = Reverse(place.len() as u32);
+        let entry = (tier, weight, len, place.at, place.last_whole, score);
         if heap.len() < limit {
             heap.push(Reverse(entry));
         } else if heap.peek().is_some_and(|Reverse(worst)| entry > *worst) {
@@ -533,120 +675,75 @@ fn search_chunk(
             heap.push(Reverse(entry));
         }
     };
-    for nl in memchr_iter(b'\n', &bytes[start..end]) {
-        let line_end = start + nl;
-        let line = &bytes[line_start..line_end];
-        let at = line_start;
-        line_start = line_end + 1;
-        seen = seen.wrapping_add(1);
-        if seen.is_multiple_of(16384) && cancelled() {
-            return None;
-        }
-        let trimmed = line.strip_suffix(b"/").unwrap_or(line);
-        let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
-        let len = line.len() as u32;
-        // Non-ASCII text goes to the matcher regardless: it folds accents,
-        // which the byte prefilter cannot.
-        if (!name.is_ascii() || needles.iter().all(|n| has_subsequence(name, n)))
-            && let Ok(text) = std::str::from_utf8(name)
-            && let Some(score) = score(text)
-        {
-            name_hits.fetch_add(1, Ordering::Relaxed);
-            let weight = weighted(score, closeness(text, query), trimmed);
-            let weight = (weight * 1024.0) as u32;
-            keep(&mut heap, (NAME, weight, Reverse(len), at, len, score));
-            continue;
-        }
-        // In "projects rn", the parent can supply "projects" while "rn" is
-        // the whole name. Such names count even when there are already
-        // enough that match the full query. Until then every line gets
-        // here, and the prefilter below drops most of them for less.
-        let is_word = || words.len() > 1 && words.iter().any(|w| name.eq_ignore_ascii_case(w));
-        if name_hits.load(Ordering::Relaxed) >= limit && !is_word() {
-            continue;
-        }
-        let rest = line.strip_prefix(prefix).unwrap_or(line);
-        if rest.is_ascii() && !needles.iter().all(|n| has_subsequence(rest, n)) {
-            continue;
-        }
-        if let Ok(text) = std::str::from_utf8(rest)
-            && let Some(score) = score(text)
-        {
-            let (heap, tier) = if is_word() {
-                (&mut qualified, NAME)
-            } else {
-                (&mut heap, PATH)
-            };
-            let close = std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
-            let weight = (weighted(score, close, trimmed) * 1024.0) as u32;
-            keep(heap, (tier, weight, Reverse(len), at, len, score));
+    while let Some(share) = shares.take() {
+        let (start, end) = share?;
+        let mut place = Place::new(shares, start);
+        let mut line_start = start;
+        for nl in memchr_iter(b'\n', &shares.bytes[start..end]) {
+            place.go(line_start, start + nl);
+            line_start = start + nl + 1;
+            let name = place.name();
+            let likely = needles_in(name, shares.needles);
+            if likely
+                && let Ok(text) = std::str::from_utf8(name)
+                && let Some(score) = score(text)
+            {
+                name_hits.fetch_add(1, Ordering::Relaxed);
+                keep(&mut heap, &place, NAME, score, closeness(text, query));
+                continue;
+            }
+            // In "projects rn", the parent can supply "projects" while "rn" is
+            // the whole name. Such names count even when there are already
+            // enough that match the full query. Until then every line gets
+            // here, and the prefilter drops most of them for less.
+            let is_word = || words.len() > 1 && words.iter().any(|w| name.eq_ignore_ascii_case(w));
+            if name_hits.load(Ordering::Relaxed) >= limit && !is_word() {
+                continue;
+            }
+            if let Some(score) = place.path(likely).and_then(&mut score) {
+                let (heap, tier) = if is_word() {
+                    (&mut qualified, NAME)
+                } else {
+                    (&mut heap, PATH)
+                };
+                let close = std::str::from_utf8(name).map_or(0, |name| closeness(name, query));
+                keep(heap, &place, tier, score, close);
+            }
         }
     }
     Some((heap, qualified))
 }
 
-/// How many of `lines` match as in `search_chunk`: by name, or with their
-/// directories. `found` grows by them along the way.
-fn count_lines(
-    lines: &[u8],
-    pattern: &Pattern,
-    needles: &[Vec<u8>],
-    prefix: &[u8],
-    found: &AtomicUsize,
-    cancelled: &(dyn Fn() -> bool + Sync),
-) -> Option<usize> {
+/// How many lines of the `shares` it gets match as in `search_shares`: by name,
+/// or with their directories. `found` grows by them along the way.
+fn count_shares(shares: &Shares, pattern: &Pattern, found: &AtomicUsize) -> Option<usize> {
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
     let mut indices = Vec::new();
-    let mut matches = |text: &[u8]| {
-        (!text.is_ascii() || needles.iter().all(|n| has_subsequence(text, n)))
-            && std::str::from_utf8(text).is_ok_and(|text| {
-                let text = Utf32Str::new(text, &mut buf);
-                crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
-            })
+    let mut matches = |text: &str| {
+        let text = crate::rank::matchable(text, &mut buf);
+        crate::rank::tight_score(pattern, text, &mut matcher, &mut indices).is_some()
     };
-    let (mut count, mut told, mut line_start) = (0, 0, 0);
-    for (seen, line_end) in memchr_iter(b'\n', lines).enumerate() {
-        if seen % 4096 == 0 {
-            if cancelled() {
-                return None;
-            }
-            found.fetch_add(count - told, Ordering::Relaxed);
-            told = count;
-        }
-        let line = &lines[line_start..line_end];
-        line_start = line_end + 1;
-        let trimmed = line.strip_suffix(b"/").unwrap_or(line);
-        let name = &trimmed[memrchr(b'/', trimmed).map_or(0, |i| i + 1)..];
-        if matches(name) || matches(line.strip_prefix(prefix).unwrap_or(line)) {
-            count += 1;
-        }
-    }
-    found.fetch_add(count - told, Ordering::Relaxed);
-    Some(count)
-}
-
-/// `threads` byte ranges covering `bytes`, each ending at a line end.
-fn split(bytes: &[u8], threads: usize) -> Vec<(usize, usize)> {
-    let mut chunks = Vec::with_capacity(threads);
-    let mut start = 0;
-    for i in 1..=threads {
-        let mut end = bytes.len() * i / threads;
-        if i < threads {
-            match memchr(b'\n', &bytes[end.max(start)..]) {
-                Some(nl) => end = end.max(start) + nl + 1,
-                None => end = bytes.len(),
+    let mut all = 0;
+    while let Some(share) = shares.take() {
+        let (start, end) = share?;
+        let mut place = Place::new(shares, start);
+        let (mut line_start, mut count) = (start, 0);
+        for nl in memchr_iter(b'\n', &shares.bytes[start..end]) {
+            place.go(line_start, start + nl);
+            line_start = start + nl + 1;
+            let name = place.name();
+            let likely = needles_in(name, shares.needles);
+            if likely && std::str::from_utf8(name).is_ok_and(&mut matches)
+                || place.path(likely).is_some_and(&mut matches)
+            {
+                count += 1;
             }
         }
-        if end > start {
-            chunks.push((start, end));
-        }
-        start = end;
-        if start >= bytes.len() {
-            break;
-        }
+        found.fetch_add(count, Ordering::Relaxed);
+        all += count;
     }
-    chunks
+    Some(all)
 }
 
 /// Lowercase ASCII words of the query that every match must contain in
@@ -672,11 +769,23 @@ fn needles(query: &str) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// Whether the prefilter lets `text` through. What is not ASCII goes to the
+/// matcher regardless: it folds accents, which bytes do not tell.
+fn needles_in(text: &[u8], needles: &[Vec<u8>]) -> bool {
+    needles.iter().all(|n| has_subsequence(text, n)) || !text.is_ascii()
+}
+
 /// Whether `needle` (lowercase) appears in `hay` in order, ignoring ASCII
 /// case.
 pub fn has_subsequence(hay: &[u8], needle: &[u8]) -> bool {
+    after_subsequence(hay, needle).is_empty()
+}
+
+/// What of `needle` is left after as much of it as appears in `hay`: that has
+/// to be in what comes after `hay`.
+fn after_subsequence<'n>(hay: &[u8], needle: &'n [u8]) -> &'n [u8] {
     let mut at = 0;
-    for &c in needle {
+    for (i, &c) in needle.iter().enumerate() {
         let rest = &hay[at..];
         let found = if c.is_ascii_lowercase() {
             memchr2(c, c.to_ascii_uppercase(), rest)
@@ -684,11 +793,11 @@ pub fn has_subsequence(hay: &[u8], needle: &[u8]) -> bool {
             memchr(c, rest)
         };
         match found {
-            Some(i) => at += i + 1,
-            None => return false,
+            Some(found) => at += found + 1,
+            None => return &needle[i..],
         }
     }
-    true
+    b""
 }
 
 #[cfg(test)]
@@ -823,23 +932,130 @@ mod tests {
     }
 
     #[test]
-    fn chunks_cover_everything_on_line_ends() {
-        let text = b"aa\nbbbb\nc\ndddddd\ne\n";
-        for threads in 1..8 {
-            let chunks = split(text, threads);
-            assert_eq!(chunks.first().unwrap().0, 0);
-            assert_eq!(chunks.last().unwrap().1, text.len());
-            for pair in chunks.windows(2) {
-                assert_eq!(pair[0].1, pair[1].0);
-                assert_eq!(text[pair[0].1 - 1], b'\n');
+    fn a_search_stops_as_soon_as_it_is_too_old() {
+        let text: String = (0..500)
+            .map(|i| format!("/home/u/report{i}.md\n"))
+            .collect();
+        let index = FileIndex::from_bytes(text.as_bytes());
+        let found = AtomicUsize::new(0);
+        type Run<'a> = &'a dyn Fn(&(dyn Fn() -> bool + Sync)) -> bool;
+        let search: Run = &|stale| index.search("report", 50, stale).is_some();
+        let count: Run = &|stale| index.count("report", &found, stale).is_some();
+        for (run, least) in [(search, 150), (count, 100)] {
+            // Asked before it starts, at every piece and for every result.
+            let asked = AtomicUsize::new(0);
+            assert!(run(&|| asked.fetch_add(1, Ordering::Relaxed) == usize::MAX));
+            let all = asked.into_inner();
+            assert!(all > least, "asked {all} times");
+            for last in [0, 1, all / 2, all - 1] {
+                let asked = AtomicUsize::new(0);
+                assert!(!run(&|| asked.fetch_add(1, Ordering::Relaxed) >= last));
+                assert_eq!(asked.into_inner(), last + 1, "goes on after {last}");
             }
+        }
+    }
+
+    /// Every line of `text` as a whole path.
+    fn written_out(text: &str) -> String {
+        let (mut folder, mut whole) = ("", String::new());
+        for line in text.lines() {
+            if line.starts_with('/') {
+                folder = &line[..=line.rfind('/').unwrap()];
+                whole += &format!("{line}\n");
+            } else {
+                whole += &format!("{folder}{line}\n");
+            }
+        }
+        whole
+    }
+
+    #[test]
+    fn names_under_their_folder_are_found_as_whole_paths() {
+        let mut text = String::from("alone.md\n/h/.bashrc\n.profile\nreport\n/h/Žurke/2026/\n");
+        for i in 0..300 {
+            text += &format!("report {i}.md\nŽurka-{i}\n");
+            if i % 40 == 0 {
+                text += &format!("/h/projects{i}/deep/rn/\nrn\nREADME\n/srv/é{i}/rn/\n");
+            }
+        }
+        let whole = written_out(&text);
+        assert!(
+            whole.starts_with("alone.md\n/h/.bashrc\n/h/.profile\n/h/report\n/h/Žurke/2026/\n")
+        );
+        let index = |text: &str| FileIndex::from_bytes(text.as_bytes()).with_prefix("/h/");
+        let (short, whole) = (index(&text), index(&whole));
+        assert_eq!(short.len(), whole.len());
+        for query in [
+            "report",
+            "rep 7",
+            "projects rn",
+            "zurke 2026 report",
+            "deep readme",
+            "srv",
+            "bashrc",
+            "h",
+            "Ž",
+            "rn",
+            "é",
+            "^h",
+            "md$",
+            "!md",
+            "profile",
+            "alone",
+            "26rep",
+        ] {
+            for limit in [1, 7, 1000] {
+                let hits = short.search(query, limit, &never).unwrap();
+                assert_eq!(hits, whole.search(query, limit, &never).unwrap(), "{query}");
+                let all = short.search_with(query, limit, &never, false).unwrap();
+                assert_eq!(hits, all, "{query} without the prefilter");
+            }
+            let count = |index: &FileIndex| index.count(query, &AtomicUsize::new(0), &never);
+            assert_eq!(count(&short), count(&whole), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_thread_can_start_inside_a_folder() {
+        let text = b"a\n/b/\nc\n/d/e\nf\ng\n";
+        let shares = Shares::new(text, &[], b"", &never);
+        let starts = [0, 2, 6, 8, 13, 15];
+        let folders = starts.map(|at| {
+            let mut place = Place::new(&shares, at);
+            place.go(at, at + line_at(text, at).len());
+            [place.folder, place.name()].concat()
+        });
+        let expected = ["a", "/b/b", "/b/c", "/d/e", "/d/f", "/d/g"];
+        assert_eq!(folders, expected.map(|path| path.as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn shares_cover_every_line_once() {
+        let long = "x".repeat(5 * SHARE);
+        let text: String = (0..200)
+            .map(|i| match i % 50 {
+                49 => format!("{long}\n"),
+                _ => format!("{}\n", "y".repeat(i % 7)),
+            })
+            .collect();
+        for text in [text.as_str(), &text[..text.len() - 1], "a", ""] {
+            let shares = Shares::new(text.as_bytes(), &[], b"", &never);
+            let mut at = 0;
+            while let Some((start, end)) = shares.take().map(Option::unwrap) {
+                assert_eq!(start, at);
+                assert!(end == text.len() || text.as_bytes()[end - 1] == b'\n');
+                at = end;
+            }
+            assert_eq!(at, text.len());
         }
     }
 
     #[test]
     fn prefilter_agrees_with_the_matcher_on_odd_queries() {
         // Found by the file_search fuzz target.
-        let index = FileIndex::from_bytes("\u{1}-\n\r\n/a/b&c\n/x/Résumé.pdf\n/a b/c\n".as_bytes());
+        let index = FileIndex::from_bytes(
+            "\u{1}-\n\r\n/a/b&c\n/x/Résumé.pdf\n/a b/c\n/x/Šifra.txt\n".as_bytes(),
+        );
         for query in [
             "!\n&", "!4", "resume", "^/a", "c$", "'b&", "a\\ b", "!x", "\t",
         ] {
@@ -850,6 +1066,7 @@ mod tests {
             );
         }
         assert_eq!(found(&index, "resume"), ["/x/Résumé.pdf"]);
+        assert_eq!(found(&index, "sifra"), ["/x/Šifra.txt"]);
     }
 
     #[test]

@@ -19,19 +19,26 @@ pub const NOT_RUNNING: &str = "the daemon is not running";
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     /// Show the window on `view`; hide it when it already shows that view.
+    /// `size` is its width and full height, as set for the view without.
     Toggle {
         view: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(i32, i32)>,
     },
     /// Show the window on `view` with `query` typed.
     Open {
         view: String,
         query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(i32, i32)>,
     },
     /// Run the script `script` (its name, as `rn check` lists it) with
     /// `args`.
     Run {
         script: String,
         args: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<(i32, i32)>,
     },
     /// Show the quick action menu `menu`; hide it when already shown.
     Quick {
@@ -97,6 +104,13 @@ impl Request {
             _ => true,
         }
     }
+}
+
+/// `--size`'s width and height: `1200x800`.
+pub fn window_size(text: &str) -> Option<(i32, i32)> {
+    let (width, height) = text.split_once('x')?;
+    let side = |text: &str| text.parse().ok().filter(|n| *n > 0);
+    Some((side(width)?, side(height)?))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +233,30 @@ mod tests {
                 "{request}"
             );
         }
+    }
+
+    #[test]
+    fn a_window_size_is_two_positive_numbers() {
+        assert_eq!(window_size("1200x800"), Some((1200, 800)));
+        for wrong in [
+            "",
+            "1200",
+            "x800",
+            "1200x",
+            "0x800",
+            "1200x-1",
+            "1200x800x2",
+        ] {
+            assert_eq!(window_size(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_request_without_a_size_is_as_before() {
+        let line = r#"{"cmd":"toggle","view":"apps"}"#;
+        let request: Request = serde_json::from_str(line).unwrap();
+        assert!(matches!(request, Request::Toggle { size: None, .. }));
+        assert_eq!(serde_json::to_string(&request).unwrap(), line);
     }
 
     #[test]

@@ -10,7 +10,6 @@
 //! go first; pinned entries never go and count toward neither limit.
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
-use std::cell::Cell;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -117,11 +116,12 @@ impl Limits {
 pub struct Store {
     conn: Connection,
     dir: PathBuf,
-    stable_ids: Cell<bool>,
 }
 
+const VERSION: i64 = 1;
+
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS entries (
+CREATE TABLE entries (
     id INTEGER PRIMARY KEY,
     hash TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
@@ -135,22 +135,19 @@ CREATE TABLE IF NOT EXISTS entries (
     created_at INTEGER NOT NULL,
     used_at INTEGER NOT NULL,
     uses INTEGER NOT NULL DEFAULT 1,
-    pinned INTEGER NOT NULL DEFAULT 0
+    pinned INTEGER NOT NULL DEFAULT 0,
+    copy_order INTEGER NOT NULL
 );
-";
-
-const STABLE_IDS: &str = "
-ALTER TABLE entries ADD COLUMN copy_order INTEGER NOT NULL DEFAULT 0;
-UPDATE entries SET copy_order = id;
-DROP INDEX IF EXISTS entries_order;
 CREATE INDEX entries_order ON entries (pinned DESC, used_at DESC, copy_order DESC);
 CREATE TABLE clipboard_sequence (last_copy INTEGER NOT NULL);
-INSERT INTO clipboard_sequence SELECT COALESCE(MAX(id), 0) FROM entries;
+INSERT INTO clipboard_sequence VALUES (0);
+CREATE TABLE deleted_clipboard (hash TEXT PRIMARY KEY);
+CREATE TABLE clipboard_watcher (id INTEGER PRIMARY KEY, started INTEGER NOT NULL);
 PRAGMA user_version = 1;
 ";
 
 const COLUMNS: &str = "id, hash, kind, mime, preview, excerpt, size, width, height, created_at, \
-                       used_at, uses, pinned";
+                       used_at, uses, pinned, copy_order";
 
 impl Store {
     /// The store in `dir` (normally `dirs::data()`), created if needed.
@@ -161,22 +158,17 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_secs(2))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        if !has_stable_ids(&conn)? {
+        if !has_tables(&conn)? {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if !has_stable_ids(&tx)? {
+            // Another copy may have been first.
+            if !has_tables(&tx)? {
                 tx.execute_batch(SCHEMA)?;
-                tx.execute_batch(STABLE_IDS)?;
             }
             tx.commit()?;
         }
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS deleted_clipboard (hash TEXT PRIMARY KEY);
-             CREATE TABLE IF NOT EXISTS clipboard_watcher (id INTEGER PRIMARY KEY, started INTEGER NOT NULL)",
-        )?;
         Ok(Self {
             conn,
             dir: dir.to_path_buf(),
-            stable_ids: Cell::new(true),
         })
     }
 
@@ -193,24 +185,9 @@ impl Store {
         )
         .ok()?;
         conn.busy_timeout(std::time::Duration::from_secs(2)).ok()?;
-        let stable_ids = has_stable_ids(&conn).ok()?;
         Some(Self {
             conn,
             dir: dir.to_path_buf(),
-            stable_ids: Cell::new(stable_ids),
-        })
-    }
-
-    /// Read legacy histories before the first write. A long-lived reader
-    /// switches to the new order as soon as the writer migrates the database.
-    fn order_column(&self) -> rusqlite::Result<&'static str> {
-        if !self.stable_ids.get() {
-            self.stable_ids.set(has_stable_ids(&self.conn)?);
-        }
-        Ok(if self.stable_ids.get() {
-            "copy_order"
-        } else {
-            "id"
         })
     }
 
@@ -345,12 +322,11 @@ impl Store {
         before: Option<(bool, i64, i64)>,
         limit: i64,
     ) -> rusqlite::Result<Vec<Entry>> {
-        let order = self.order_column()?;
-        let select = format!("SELECT {COLUMNS}, {order} FROM entries");
-        let sort = format!("ORDER BY pinned DESC, used_at DESC, {order} DESC");
+        let select = format!("SELECT {COLUMNS} FROM entries");
+        let sort = "ORDER BY pinned DESC, used_at DESC, copy_order DESC";
         if let Some((pinned, time, sequence)) = before {
             let mut statement = self.conn.prepare_cached(&format!(
-                "{select} WHERE (pinned, used_at, {order}) < (?1, ?2, ?3) {sort} LIMIT ?4"
+                "{select} WHERE (pinned, used_at, copy_order) < (?1, ?2, ?3) {sort} LIMIT ?4"
             ))?;
             statement
                 .query_map(params![pinned, time, sequence, limit], entry_from_row)?
@@ -364,10 +340,9 @@ impl Store {
     }
 
     pub fn get(&self, id: i64) -> rusqlite::Result<Option<Entry>> {
-        let order = self.order_column()?;
         self.conn
             .query_row(
-                &format!("SELECT {COLUMNS}, {order} FROM entries WHERE id = ?1"),
+                &format!("SELECT {COLUMNS} FROM entries WHERE id = ?1"),
                 [id],
                 entry_from_row,
             )
@@ -510,9 +485,9 @@ impl Store {
     }
 }
 
-fn has_stable_ids(conn: &Connection) -> rusqlite::Result<bool> {
+fn has_tables(conn: &Connection) -> rusqlite::Result<bool> {
     conn.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
-        .map(|version| version >= 1)
+        .map(|version| version >= VERSION)
 }
 
 fn entry_from_row(row: &rusqlite::Row) -> rusqlite::Result<Entry> {
@@ -1045,35 +1020,18 @@ mod tests {
     }
 
     #[test]
-    fn legacy_entries_keep_their_ids_and_deleted_ids_are_not_reused() {
-        let dir = std::env::temp_dir().join(format!("rn-clip-legacy-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let db = Connection::open(dir.join("clipboard.db")).unwrap();
-        db.execute_batch(SCHEMA).unwrap();
-        db.execute(
-            "INSERT INTO entries (id, hash, kind, mime, preview, excerpt, text, size, created_at,
-                                  used_at)
-             VALUES (42, ?1, 'text', 'text/plain', 'old', 'old', 'old', 3, 10, 10)",
-            [hash("text/plain", b"old")],
-        )
-        .unwrap();
-        drop(db);
-        let reader = Store::open_read_only(&dir).unwrap();
-        assert_eq!(reader.list().unwrap()[0].id, 42);
-
-        let mut writer = Store::open(&dir).unwrap();
-        assert_eq!(
-            writer.insert("text/plain", b"old", 10, NO_LIMITS).unwrap(),
-            Some(42)
-        );
-        assert_eq!(reader.get(42).unwrap().unwrap().copy_order, 43);
-        assert_eq!(reader.content(42).unwrap().unwrap().1, b"old");
-        writer.delete(42).unwrap();
-        assert_eq!(
-            writer.insert("text/plain", b"new", 10, NO_LIMITS).unwrap(),
-            Some(44)
-        );
-        assert!(reader.get(42).unwrap().is_none());
+    fn deleted_ids_are_not_reused() {
+        let (mut store, dir) = store("deleted-ids");
+        let copy = |text: &str, store: &mut Store| {
+            let id = store.insert("text/plain", text.as_bytes(), 10, NO_LIMITS);
+            id.unwrap().unwrap()
+        };
+        let old = copy("old", &mut store);
+        // Copied again it keeps its id, and the next one is later than that.
+        assert_eq!(copy("old", &mut store), old);
+        store.delete(old).unwrap();
+        assert_eq!(copy("new", &mut store), old + 2);
+        assert!(store.get(old).unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

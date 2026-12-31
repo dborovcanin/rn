@@ -474,7 +474,9 @@ fn notify_failure(script: &Script, outcome: &Outcome) {
 fn notify(summary: &str, body: &str) {
     eprintln!("rn: {summary}: {body}");
     let _ = Command::new("notify-send")
-        .args(["--app-name=rn", "--icon=rn", "--", summary, body])
+        .arg("--app-name=rn")
+        .arg(crate::icons::notify_option())
+        .args(["--", summary, body])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

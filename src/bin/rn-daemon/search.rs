@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 /// How long a file query waits for the next key.
-pub const DEBOUNCE: Duration = Duration::from_millis(50);
+const DEBOUNCE: Duration = Duration::from_millis(50);
 
 pub struct Found {
     pub generation: u64,
@@ -182,7 +182,7 @@ impl FileSearch {
 
     /// Lets go of the index pages the searches mapped in, for a hidden
     /// window: clean page cache, but counted as this process's memory while
-    /// mapped (74 MB for a home of 760k paths).
+    /// mapped (31 MB for a home of 860k paths).
     pub fn release(&self) {
         self.index.borrow().release();
     }

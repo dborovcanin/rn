@@ -9,11 +9,15 @@ use gtk4::{self as gtk, gdk, gio, glib, pango};
 use rn::clipboard::Edit as ClipEdit;
 use rn::rank::Ranker;
 use rn::theme::Color;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use tools::{OnTool, Tools};
 
 use crate::{favicons, icons};
+
+mod tools;
+pub use tools::Tool;
 
 const ICON_SIZE: i32 = 32;
 /// In a list of actions.
@@ -29,8 +33,10 @@ const RETAINED_SLOTS: usize = 100;
 const PAGE: usize = 24;
 /// The selection this close to the last row with widgets adds a page.
 const PAGE_AHEAD: usize = 8;
-/// Lines a long translation wraps to before it is cut.
+/// Lines a long translation wraps to before it is cut, and an item of the
+/// planner.
 const TRANSLATION_LINES: i32 = 6;
+const ITEM_LINES: i32 = 3;
 pub const PINNED_STAR: char = '★';
 
 #[derive(Debug, Clone, PartialEq)]
@@ -118,8 +124,35 @@ pub enum Action {
     Quick(usize),
     /// A quick action whose app or script is missing.
     Unavailable,
+    /// What is typed in the calendar: Return adds or saves it, or opens the
+    /// day it names.
+    Typed,
+    /// An item of the planner on this day; a `done` one is dimmed.
+    Item {
+        id: i64,
+        day: chrono::NaiveDate,
+        done: bool,
+    },
+    /// Edits the longer text of this item.
+    ItemDetails(i64, chrono::NaiveDate),
+    ChangeItem {
+        id: i64,
+        day: chrono::NaiveDate,
+        change: ItemChange,
+    },
     /// Shown only, as a calculator error.
     Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ItemChange {
+    Done(bool),
+    /// Shows a reminder again in this many minutes.
+    Snooze(i64),
+    /// Leaves its day out of a repeat; asks first.
+    Skip,
+    /// Asks first.
+    Delete,
 }
 
 impl Action {
@@ -179,6 +212,8 @@ pub enum Headings {
     All(&'static str),
     /// Root's: calculations, then "Results" and "Files" with their numbers.
     Results,
+    /// So many rows without one, then so many overdue, then what is to come.
+    Agenda(usize, usize),
 }
 
 impl Headings {
@@ -194,6 +229,17 @@ impl Headings {
             _ if rows.is_empty() => Vec::new(),
             Self::None => Vec::new(),
             Self::All(name) => vec![(0, name.into())],
+            Self::Agenda(first, overdue) => {
+                let to_come = first + overdue;
+                let mut sections = Vec::new();
+                if overdue > 0 {
+                    sections.push((first, "Overdue".into()));
+                }
+                if to_come < rows.len() {
+                    sections.push((to_come, "To come".into()));
+                }
+                sections
+            }
             Self::Results => {
                 let mut sections = Vec::new();
                 let mut start = 0;
@@ -226,6 +272,9 @@ struct CardSlot {
     to_label: gtk::Label,
 }
 
+/// Makes the next so many rows of a long list, fewer only at its end.
+pub type More = Box<dyn FnMut(usize) -> Vec<Row>>;
+
 /// Called with the new selection.
 type OnSelect = Box<dyn Fn(Option<usize>)>;
 
@@ -251,8 +300,12 @@ pub struct RowList {
     menu: bool,
     pub scroller: gtk::ScrolledWindow,
     list: gtk::ListBox,
+    /// In place of rows, when there are none.
+    empty: gtk::Label,
     slots: RefCell<Vec<Slot>>,
     rows: RefCell<Vec<Row>>,
+    /// Those that follow `rows`, which are made a page before they get slots.
+    more: RefCell<Option<More>>,
     /// How many of `rows`, from the first, have a slot filled.
     filled: Cell<usize>,
     /// A page is about to be added.
@@ -265,6 +318,8 @@ pub struct RowList {
     sections: Rc<RefCell<Vec<(usize, String)>>>,
     favicons: RefCell<HashMap<i64, gdk::MemoryTexture>>,
     on_select: RefCell<Option<OnSelect>>,
+    tools: OnceCell<Tools>,
+    on_tool: OnceCell<(Weak<Self>, OnTool)>,
 }
 
 impl RowList {
@@ -283,6 +338,11 @@ impl RowList {
         list.set_selection_mode(gtk::SelectionMode::None);
         list.set_activate_on_single_click(true);
         list.set_valign(gtk::Align::Start);
+        let empty = gtk::Label::new(None);
+        empty.add_css_class("rows-empty");
+        empty.set_wrap(true);
+        empty.set_visible(false);
+        list.set_placeholder(Some(&empty));
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .hexpand(true)
@@ -292,8 +352,10 @@ impl RowList {
             menu,
             scroller,
             list,
+            empty,
             slots: RefCell::default(),
             rows: RefCell::default(),
+            more: RefCell::default(),
             filled: Cell::new(0),
             growing: Cell::new(false),
             selected: Cell::new(None),
@@ -302,6 +364,8 @@ impl RowList {
             sections: Rc::default(),
             favicons: RefCell::default(),
             on_select: RefCell::default(),
+            tools: OnceCell::new(),
+            on_tool: OnceCell::new(),
         });
         let adjustment = this.scroller.vadjustment();
         let me = Rc::downgrade(&this);
@@ -325,11 +389,12 @@ impl RowList {
         let page = adjustment.page_size();
         self.filled.get() < self.len()
             && page > 0.0
-            && adjustment.value() + 2.0 * page >= adjustment.upper()
+            && adjustment.value() + 1.5 * page >= adjustment.upper()
     }
 
-    /// Adds a page once less than a screen of rows is left below. Later,
-    /// since this may be called while GTK lays the list out.
+    /// Adds a page once less than half a screen of rows is left below: early
+    /// enough not to wait there, yet the end can be reached. Later, since this
+    /// may be called while GTK lays the list out.
     fn grow_near_end(self: &Rc<Self>) {
         if !self.needs_page() || self.growing.replace(true) {
             return;
@@ -352,6 +417,7 @@ impl RowList {
 
     /// Fills slots for the rows up to `end`, those past `filled` only.
     fn fill_to(&self, end: usize) {
+        self.make_to(end + 1);
         let rows = self.rows.borrow();
         let (from, end) = (self.filled.get(), end.min(rows.len()));
         if end <= from {
@@ -361,10 +427,35 @@ impl RowList {
         self.filled.set(end);
     }
 
+    /// Makes the rows up to `end` that a long list still has to make.
+    pub fn make_to(&self, end: usize) {
+        let missing = end.saturating_sub(self.len());
+        let made = match self.more.borrow_mut().as_mut() {
+            Some(more) if missing > 0 => more(missing),
+            _ => return,
+        };
+        let mut rows = self.rows.borrow_mut();
+        rows.extend(made);
+        self.regroup(&rows);
+    }
+
     /// `activate(i)` on a click on row `i`.
     pub fn connect_activate(&self, activate: impl Fn(usize) + 'static) {
         self.list
             .connect_row_activated(move |_, row| activate(row.index().max(0) as usize));
+    }
+
+    /// `clicked(row)` with the right mouse button.
+    pub fn connect_right_click(&self, clicked: impl Fn(usize) + 'static) {
+        let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY);
+        let (click, list) = (click.build(), self.list.downgrade());
+        click.connect_pressed(move |_, _, _, y| {
+            let row = list.upgrade().and_then(|list| list.row_at_y(y as i32));
+            if let Some(row) = row {
+                clicked(row.index().max(0) as usize);
+            }
+        });
+        self.list.add_controller(click);
     }
 
     /// `changed(selected)` whenever the selection moves.
@@ -421,6 +512,12 @@ impl RowList {
         self.rows.borrow().len()
     }
 
+    /// What to say while there are no rows; nothing by default.
+    pub fn set_empty_text(&self, text: &str) {
+        set_text(&self.empty, text);
+        self.empty.set_visible(!text.is_empty());
+    }
+
     /// How many files and other results are listed, and whether a row offers
     /// more files.
     pub fn count(&self) -> (usize, usize, bool) {
@@ -454,6 +551,16 @@ impl RowList {
             for slot in slots.drain(keep..) {
                 self.list.remove(&slot.row);
             }
+        }
+    }
+
+    /// Lets go of all it shows, and of all but the first page's widgets.
+    pub fn forget(&self) {
+        self.set(Vec::new(), false);
+        let mut slots = self.slots.borrow_mut();
+        let from = slots.len().min(PAGE);
+        for slot in slots.drain(from..) {
+            self.list.remove(&slot.row);
         }
     }
 
@@ -567,7 +674,13 @@ impl RowList {
         self.rows
             .borrow()
             .iter()
-            .map(|r| [r.title.clone(), r.subtitle.clone(), r.accessory.clone()])
+            .map(|r| {
+                [
+                    r.title.clone(),
+                    r.subtitle.replace('\n', " / "),
+                    r.accessory.clone(),
+                ]
+            })
             .collect()
     }
 
@@ -587,10 +700,21 @@ impl RowList {
         }
     }
 
+    /// As `set`, for `rows` and then those that `more` makes, as many as are
+    /// needed for now.
+    pub fn set_long(&self, mut rows: Vec<Row>, mut more: More, keep_selection: bool) {
+        let shown = if keep_selection { self.len() } else { 0 };
+        let wanted = shown.max(PAGE + 1);
+        rows.extend(more(wanted.saturating_sub(rows.len())));
+        self.set(rows, keep_selection);
+        self.more.replace(Some(more));
+    }
+
     /// Shows `rows`. The first is selected and the list scrolled to the top,
     /// unless `keep_selection` and the selected row still exists (results
     /// added below what is shown).
     pub fn set(&self, rows: Vec<Row>, keep_selection: bool) {
+        self.more.take();
         // Rows added below what is shown leave the pages added so far.
         let end = if keep_selection {
             self.filled.get().max(PAGE)
@@ -612,6 +736,7 @@ impl RowList {
             self.select(if count == 0 { None } else { Some(0) });
             self.scroller.vadjustment().set_value(0.0);
         }
+        self.show_tools();
     }
 
     /// Shows `rows[from..end]` in their slots, making those missing.
@@ -623,18 +748,23 @@ impl RowList {
             slots.push(slot);
         }
         for (slot, row) in slots.iter().zip(rows).take(end).skip(from) {
-            slot.row
-                .set_opacity(if matches!(row.action, Action::Unavailable) {
-                    0.5
-                } else {
-                    1.0
-                });
+            slot.row.set_opacity(match row.action {
+                Action::Unavailable | Action::Item { done: true, .. } => 0.5,
+                _ => 1.0,
+            });
             if matches!(row.action, Action::Countdown(_)) {
                 slot.row.add_css_class("countdown");
             } else {
                 slot.row.remove_css_class("countdown");
             }
-            if matches!(row.action, Action::EditClip(_, ClipEdit::Delete)) {
+            if matches!(
+                row.action,
+                Action::EditClip(_, ClipEdit::Delete)
+                    | Action::ChangeItem {
+                        change: ItemChange::Skip | ItemChange::Delete,
+                        ..
+                    }
+            ) {
                 slot.row.add_css_class("danger");
             } else {
                 slot.row.remove_css_class("danger");
@@ -644,16 +774,48 @@ impl RowList {
                 slot.row.set_visible(true);
                 continue;
             }
-            // A translation shows in full, up to a point.
-            let wrap = matches!(row.action, Action::Translation(_));
-            if slot.title.wraps() != wrap {
-                slot.title.set_wrap(wrap);
-                slot.title
-                    .set_lines(if wrap { TRANSLATION_LINES } else { -1 });
+            // These show in full, up to a point.
+            let lines = match row.action {
+                Action::Translation(_) => TRANSLATION_LINES,
+                Action::Item { .. } | Action::Typed => ITEM_LINES,
+                _ => -1,
+            };
+            if slot.title.lines() != lines {
+                slot.title.set_wrap(lines > 0);
+                slot.title.set_lines(lines);
+                // When an item is due is worth more than the rest of its text.
+                slot.accessory.set_ellipsize(match lines {
+                    ITEM_LINES => pango::EllipsizeMode::None,
+                    _ => pango::EllipsizeMode::End,
+                });
             }
+            let small = self.menu || lines == ITEM_LINES;
+            slot.icon
+                .set_pixel_size(if small { MENU_ICON_SIZE } else { ICON_SIZE });
             set_text(&slot.title, &row.title);
             if slot.title.attributes().is_some() {
                 slot.title.set_attributes(None);
+            }
+            // The lines below an item's title start under its icon.
+            let item = lines == ITEM_LINES && !self.menu;
+            let about = match row.subtitle.contains('\n') {
+                _ if !item => -1,
+                // Pango counts them for each paragraph.
+                true => 1,
+                false => 2,
+            };
+            if slot.subtitle.lines() != about {
+                slot.subtitle.set_wrap(item);
+                slot.subtitle.set_lines(about);
+                if item {
+                    slot.icon.set_valign(gtk::Align::Start);
+                    slot.accessory.set_valign(gtk::Align::Start);
+                    slot.line.add_css_class("item");
+                } else {
+                    slot.icon.set_valign(gtk::Align::Fill);
+                    slot.accessory.set_valign(gtk::Align::Center);
+                    slot.line.remove_css_class("item");
+                }
             }
             set_text(&slot.subtitle, &row.subtitle);
             // An app without a subtitle is as tall as the others, so rows
@@ -709,6 +871,7 @@ impl RowList {
             self.scroll_to(&slot.row);
         }
         drop(slots);
+        self.show_tools();
         if let Some(changed) = self.on_select.borrow().as_ref() {
             changed(index);
         }
@@ -724,6 +887,7 @@ impl RowList {
             None => 0,
             Some(i) => (i as i64 + by as i64).clamp(0, count as i64 - 1) as usize,
         };
+        self.end_hover();
         self.select(Some(next));
     }
 
@@ -1080,6 +1244,18 @@ mod tests {
     }
 
     #[test]
+    fn only_what_is_overdue_is_under_that_heading() {
+        let rows = rows(&[Action::Typed, Action::Unavailable, Action::Unavailable]);
+        let sections = |first, overdue| Headings::Agenda(first, overdue).sections(&rows, 0, 0);
+        let (late, next) = (|i| (i, "Overdue".to_string()), |i| (i, "To come".into()));
+        assert_eq!(sections(0, 0), [next(0)]);
+        assert_eq!(sections(1, 0), [next(1)]);
+        assert_eq!(sections(1, 1), [late(1), next(2)]);
+        assert_eq!(sections(0, 3), [late(0)]);
+        assert_eq!(sections(3, 0), []);
+    }
+
+    #[test]
     fn rows_with_the_same_action_keep_their_own_selection() {
         let tea = || Action::Countdown("Tea".into());
         let old = rows(&[Action::Unavailable, Action::Unavailable, tea(), tea()]);
@@ -1143,6 +1319,8 @@ mod tests {
         reusing_a_hidden_calculator_slot_restores_the_line();
         headings_follow_the_groups_without_being_rows();
         scrolling_near_the_end_adds_a_page();
+        super::tools::tests::the_buttons_are_for_the_item_under_the_mouse();
+        crate::details::styles::tests::an_edited_text_looks_like_a_new_one();
     }
 
     fn headings_follow_the_groups_without_being_rows() {

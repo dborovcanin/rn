@@ -41,6 +41,18 @@ fn a_partial_daemon_request_does_not_delay_another_client() {
 }
 
 #[test]
+fn a_second_daemon_leaves_the_first_alone() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    session.rn(&["open", "root", "2+3"]);
+    let shown = session.wait_titles("the result", |t| t.len() == 1);
+    let (told, _) = session.rn(&["daemon"]);
+    assert_eq!(told, "rn: the daemon is already running\n");
+    session.wait_titles("the same rows", |t| t == shown);
+}
+
+#[test]
 fn help_and_version_tell_the_running_daemon_without_starting_one() {
     let Some(session) = Session::try_start() else {
         return;
@@ -1482,7 +1494,7 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     let (_, expected_date) = result.trim_end().rsplit_once('\t').unwrap();
     assert!(chrono::NaiveDate::parse_from_str(expected_date, "%F").is_ok());
     session.rn(&["type", "3 days ago"]);
-    session.rn(&["press", "Return"]);
+    session.rn(&["press", "ctrl+c"]);
     let clipboard = session
         .command("wl-paste")
         .arg("--no-newline")
@@ -1491,6 +1503,25 @@ fn calendar_prefix_opens_a_month_and_copies_the_navigated_date() {
     assert!(clipboard.status.success());
     assert_eq!(clipboard.stdout, expected_date.as_bytes());
     assert!(session.rn(&["footer"]).0.trim().is_empty());
+}
+
+/// Waits until the window's surface has a size that `matches`.
+fn wait_size(session: &Session, matches: &dyn Fn(u32, u32) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let (mem, _) = session.rn(&["mem"]);
+        if let Some((width, height)) = mem
+            .split_once("surface ")
+            .and_then(|(_, rest)| rest.split_once(','))
+            .and_then(|(size, _)| size.split_once('x'))
+            .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
+            && matches(width, height)
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{mem}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]
@@ -1503,23 +1534,7 @@ fn window_dimensions_apply_to_full_and_compact_views() {
     let config = dir.join("config.toml");
     std::fs::write(&config, "[window]\nwidth = 760\nheight = 440\n").unwrap();
 
-    let wait_size = |matches: &dyn Fn(u32, u32) -> bool| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let (mem, _) = session.rn(&["mem"]);
-            if let Some((width, height)) = mem
-                .split_once("surface ")
-                .and_then(|(_, rest)| rest.split_once(','))
-                .and_then(|(size, _)| size.split_once('x'))
-                .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
-                && matches(width, height)
-            {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "{mem}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
+    let wait_size = |matches: &dyn Fn(u32, u32) -> bool| wait_size(&session, matches);
     session.rn(&["open", "root", ""]);
     wait_size(&|w, h| w == 760 && h < 150);
     session.rn(&["type", "report"]);
@@ -1541,6 +1556,118 @@ fn window_dimensions_apply_to_full_and_compact_views() {
     session.rn(&["reload"]);
     session.rn(&["open", "root", ""]);
     wait_size(&|w, h| (w, h) == (960, 620));
+}
+
+#[test]
+fn views_open_at_their_own_size() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    common::add_script(
+        &session,
+        "names",
+        "#!/bin/sh\n# @title Names\n# @mode list\necho one\n",
+    );
+    let config = session.path("config/rn/config.toml");
+    let general = "[window]\nwidth = 760\nheight = 440\ncompact = false\n";
+    let views = "[views.root]\nwidth = 700\n[views.files]\nheight = 500\n\
+                 [views.calc]\nwidth = 640\nheight = 420\n";
+    let calendar = "[views.calendar]\nwidth = 1000\nheight = 640\n";
+    std::fs::write(&config, format!("{general}{views}{calendar}")).unwrap();
+    let is = |width, height| wait_size(&session, &|w, h| (w, h) == (width, height));
+
+    session.rn(&["open", "root", ""]);
+    is(700, 440);
+    session.rn(&["open", "files", ""]);
+    is(760, 500);
+    session.rn(&["open", "calendar", ""]);
+    is(1000, 640);
+    // Back to root, and to the calendar by its prefix.
+    session.rn(&["press", "BackSpace"]);
+    is(700, 440);
+    session.rn(&["type", "cal: "]);
+    is(1000, 640);
+
+    // Compact: its own width, and its height once something is typed.
+    session.rn(&["open", "calc", ""]);
+    wait_size(&session, &|w, h| w == 640 && h < 150);
+    session.rn(&["type", "2+2"]);
+    is(640, 420);
+
+    // A script's view is no part of root's settings.
+    session.rn(&["run", "names"]);
+    is(760, 440);
+    session.rn(&["open", "root", ""]);
+    is(700, 440);
+
+    // A new size applies to the view shown, and to no other.
+    session.rn(&["open", "calendar", ""]);
+    is(1000, 640);
+    let calendar = "[views.calendar]\nwidth = 900\nheight = 600\n";
+    std::fs::write(&config, format!("{general}{views}{calendar}")).unwrap();
+    session.rn(&["reload"]);
+    is(900, 600);
+    session.rn(&["toggle", "calendar"]);
+    session.rn(&["open", "files", ""]);
+    is(760, 500);
+}
+
+#[test]
+fn a_size_given_to_a_command_is_for_that_call() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let script = |name, mode| {
+        let text = format!("#!/bin/sh\n# @title {name}\n# @mode {mode}\necho one\n");
+        common::add_script(&session, name, &text);
+    };
+    script("names", "list");
+    script("words", "output");
+    script("quiet", "silent");
+    std::fs::write(
+        session.path("config/rn/config.toml"),
+        "[window]\nwidth = 760\nheight = 440\ncompact = false\n\
+         [views.calendar]\nwidth = 1000\nheight = 640\n",
+    )
+    .unwrap();
+    let is = |width, height| wait_size(&session, &|w, h| (w, h) == (width, height));
+
+    session.rn(&["toggle", "--size", "900x600", "calendar"]);
+    is(900, 600);
+    // Another view has its own again, and so has this one opened without.
+    session.rn(&["press", "BackSpace"]);
+    is(760, 440);
+    session.rn(&["type", "cal: "]);
+    is(1000, 640);
+    // The view shown already is resized where it is.
+    session.rn(&["open", "--size", "900x600", "calendar"]);
+    is(900, 600);
+    session.rn(&["open", "calendar"]);
+    is(1000, 640);
+    session.rn(&["toggle", "--size", "900x600", "calendar"]);
+    session.rn(&["toggle", "--size", "880x580", "apps"]);
+    is(880, 580);
+    session.rn(&["toggle", "apps"]);
+    session.rn(&["toggle", "apps"]);
+    is(760, 440);
+
+    for name in ["names", "words"] {
+        session.rn(&["run", "--size", "820x560", name]);
+        is(820, 560);
+        session.rn(&["run", name]);
+        session.rn(&["run", name]);
+        is(760, 440);
+    }
+    // One without a view keeps no size for the next.
+    session.rn(&["run", "--size", "820x560", "quiet"]);
+    session.rn(&["open", "apps"]);
+    is(760, 440);
+
+    let (text, _) = session.rn(&["open", "--size", "big", "apps"]);
+    assert!(text.contains("--size takes a width and a height"), "{text}");
+    // After the name it is part of the query.
+    session.rn(&["open", "apps", "--size", "900x600"]);
+    is(760, 440);
 }
 
 fn glib_year() -> String {
@@ -2157,7 +2284,7 @@ fn dmenu_prints_the_pick_or_what_was_typed() {
     session.rn(&["toggle"]);
     let menu = dmenu(
         &session,
-        &["-p", "Fruit", "--no-quick-look"],
+        &["-p", "Fruit"],
         "apple\nbanana\tyellow\t\tB\ncherry\n",
     );
     let titles = session.wait_titles("menu", |t| t.len() == 3);

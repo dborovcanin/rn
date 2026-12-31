@@ -9,9 +9,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const COMMANDS: &[(&str, &str)] = &[
     ("rn", "show or hide the window on root search"),
-    ("rn toggle [view]", "show or hide it on a view"),
-    ("rn open <view> [query]", "show a view with a query typed"),
-    ("rn run <script> [args]", "open or run one of your scripts"),
+    ("rn toggle [--size WxH] [view]", "show or hide it on a view"),
+    (
+        "rn open [--size WxH] <view> [query]",
+        "show a view with a query typed",
+    ),
+    (
+        "rn run [--size WxH] <script> [args]",
+        "open or run one of your scripts",
+    ),
     ("rn quick <menu>", "show or hide a quick action menu"),
     (
         "<command> | rn dmenu [-p text] [-n title] [--preview]",
@@ -95,9 +101,6 @@ pub fn version() -> String {
 fn describe(daemon: Result<String, String>) -> String {
     let daemon = match daemon {
         Ok(running) if running == VERSION => format!("{running}, running"),
-        Ok(running) if running.starts_with("error: ") => {
-            "running, from before `rn version`; `rn quit` stops it".into()
-        }
         Ok(running) => format!("{running}, running; `rn quit` stops it, for {VERSION} to start"),
         Err(error) if error == ipc::NOT_RUNNING => "not running".into(),
         Err(error) => format!("does not answer: {error}"),
@@ -179,10 +182,6 @@ mod tests {
     #[test]
     fn version_tells_an_old_or_missing_daemon() {
         assert!(describe(Ok("0.0.1".into())).contains("daemon 0.0.1, running; `rn quit`"));
-        assert!(
-            describe(Ok("error: unknown variant `version`".into()))
-                .contains("daemon running, from before")
-        );
         assert!(describe(Err(ipc::NOT_RUNNING.into())).ends_with("daemon not running\n"));
     }
 }

@@ -9,15 +9,20 @@ use crate::calendar::{Calendar, Move as CalendarMove};
 use crate::chat::Chat;
 use crate::copy::{Completion, Copies, CopyRequest};
 use crate::daemon;
+use crate::details::Details;
 use crate::dialog::Dialog;
 use crate::favicons::Favicons;
 use crate::footer::{Footer, Hint, hint};
 use crate::icons;
+use crate::item_search::ItemSearch;
 use crate::loader::Loader;
 use crate::output::Output;
 use crate::prefault;
 use crate::preview::{Preview, Source};
-use crate::rows::{Action, Card, Headings, Icon, PINNED_STAR, Row, RowList};
+use crate::reminders::Reminders;
+use crate::rows::{
+    Action, Card, Headings, Icon, ItemChange, More, PINNED_STAR, Row, RowList, Tool,
+};
 use crate::search::{FileSearch, Found};
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, gio, glib};
@@ -50,6 +55,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+
+mod planner;
 
 /// The footer's share of the height, under the list.
 const FOOTER_HEIGHT: i32 = 32;
@@ -118,6 +125,9 @@ struct Menu {
     preview: Option<PathBuf>,
 }
 
+/// How long the window is hidden before `drop_caches`; tests do not wait.
+const IDLE: Duration = Duration::from_secs(if cfg!(debug_assertions) { 2 } else { 60 });
+
 pub struct Launcher {
     window: gtk::Window,
     /// When the window was hidden, as `prefault::since_boot`.
@@ -167,6 +177,8 @@ pub struct Launcher {
     /// The argument index and path fixed by a folder result.
     folder_scope: RefCell<Option<(usize, String)>>,
     folder_pill: gtk::Label,
+    /// Beside the calendar's chip, while its field searches.
+    search_pill: gtk::Label,
     directory_picker: RefCell<Option<gio::Cancellable>>,
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
@@ -182,6 +194,19 @@ pub struct Launcher {
     actions: Actions,
     preview: Rc<Preview>,
     calendar: OnceCell<Calendar>,
+    /// The day last selected in it, shown again once the field is empty.
+    calendar_day: Cell<chrono::NaiveDate>,
+    /// How many of the rows are items of the day shown.
+    day_items: Cell<usize>,
+    /// The keys are for the list of that day's items, not for the month.
+    in_day: Cell<bool>,
+    /// The calendar's field searches the planner's items.
+    searching: Cell<bool>,
+    /// The item the dialog asks about, its day, and the change.
+    asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
+    /// The user changed an item in `rem:`, which is not listed again yet.
+    item_changed: Cell<bool>,
+    details: OnceCell<Details>,
     output: Output,
     footer: Footer,
     /// Asks before a quick action with a `warning`.
@@ -203,7 +228,14 @@ pub struct Launcher {
     recalling: Cell<bool>,
     /// The prefixes that open `VIEWS`.
     prefixes: RefCell<Prefixes>,
+    /// The width and full height now.
     window_size: Cell<(i32, i32)>,
+    /// Those of each of `VIEWS`, and of what is not in it.
+    view_sizes: Cell<[(i32, i32); VIEWS.len()]>,
+    general_size: Cell<(i32, i32)>,
+    /// `--size` for what is shown, and for the view about to be.
+    call_size: Cell<Option<(i32, i32)>>,
+    next_size: Cell<Option<(i32, i32)>>,
     /// Set while the field's text is changed from here, not typed.
     quiet: Cell<bool>,
     /// Counts refreshes; results for an older one are dropped.
@@ -216,6 +248,7 @@ pub struct Launcher {
     ranker: Rc<RefCell<Ranker>>,
     frecency: RefCell<Frecency>,
     files: FileSearch,
+    items: ItemSearch,
     scripts: RefCell<Scripts>,
     /// The scripts folder as it was read (`scripts::stamp`).
     scripts_stamp: Cell<u64>,
@@ -311,6 +344,7 @@ pub struct Launcher {
     favicon_wait: RefCell<Option<(gdk::FrameClock, glib::SignalHandlerId)>>,
     /// The watcher, to pause and resume the clipboard history.
     background: RefCell<Option<Rc<Background>>>,
+    reminders: OnceCell<Rc<Reminders>>,
 }
 
 /// A key that acts on the selected row.
@@ -321,6 +355,8 @@ enum Pick {
     ShiftReturn,
     CopyPath,
     Actions,
+    /// Edits an item of the planner.
+    Edit,
 }
 
 /// A quick action menu as shown, and the action its warning is about.
@@ -380,7 +416,11 @@ impl Launcher {
         let field = gtk::Overlay::new();
         field.set_child(Some(&entry));
         field.add_overlay(&suggestion);
+        let search_pill = gtk::Label::new(Some("Search"));
+        search_pill.add_css_class("search-pill");
+        search_pill.set_visible(false);
         bar.append(&chip);
+        bar.append(&search_pill);
         bar.append(&field);
         // Right of the field in root: Tab opens the chat, as in vicinae.
         let ask = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -432,10 +472,9 @@ impl Launcher {
         let compact = config.compact();
         let prefixes = view_prefixes(&config);
         let shell = configured_shell(&config.shell);
-        window.set_default_size(
-            config.window.width,
-            if compact[0] { 1 } else { config.window.height },
-        );
+        let view_sizes = config.sizes();
+        let (width, height) = view_sizes[0];
+        window.set_default_size(width, if compact[0] { 1 } else { height });
         footer.root.set_size_request(-1, FOOTER_HEIGHT);
         frame.append(&footer.root);
         let overlay = gtk::Overlay::new();
@@ -445,6 +484,7 @@ impl Launcher {
         window.set_child(Some(&overlay));
 
         let (files, found) = FileSearch::new(rn::index::path());
+        let (items, items_found) = ItemSearch::new();
         let (apps, app_dirs) = apps::scan();
         let launcher = Rc::new_cyclic(|me: &std::rc::Weak<Self>| Self {
             window,
@@ -477,6 +517,7 @@ impl Launcher {
             fields: RefCell::default(),
             folder_scope: RefCell::default(),
             folder_pill,
+            search_pill,
             directory_picker: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
@@ -488,6 +529,13 @@ impl Launcher {
             actions,
             preview,
             calendar: OnceCell::new(),
+            calendar_day: Cell::new(calendar::today()),
+            day_items: Cell::new(0),
+            in_day: Cell::new(false),
+            searching: Cell::new(false),
+            asked_item: Cell::new(None),
+            item_changed: Cell::new(false),
+            details: OnceCell::new(),
             output,
             footer,
             dialog: {
@@ -501,7 +549,11 @@ impl Launcher {
             loader,
             view: Cell::new(0),
             compact: Cell::new(compact),
-            window_size: Cell::new((config.window.width, config.window.height)),
+            window_size: Cell::new(view_sizes[0]),
+            view_sizes: Cell::new(view_sizes),
+            general_size: Cell::new((config.window.width, config.window.height)),
+            call_size: Cell::new(None),
+            next_size: Cell::new(None),
             quiet: Cell::new(false),
             generation: Cell::new(0),
             calculating: Cell::new(false),
@@ -512,6 +564,7 @@ impl Launcher {
             ranker,
             frecency: RefCell::new(Frecency::open(&rn::dirs::data())),
             files,
+            items,
             scripts: RefCell::default(),
             scripts_stamp: Cell::new(0),
             script: RefCell::default(),
@@ -572,6 +625,7 @@ impl Launcher {
             favicons: RefCell::default(),
             favicon_wait: RefCell::default(),
             background: RefCell::default(),
+            reminders: OnceCell::new(),
         });
         overlay.add_overlay(&launcher.dialog.root);
         launcher.connect();
@@ -589,6 +643,9 @@ impl Launcher {
                 this.reload_scripts_if_changed();
                 this.run_due_scripts();
                 this.refresh_weather_if_due();
+                if let Some(reminders) = this.reminders.get() {
+                    reminders.check();
+                }
                 glib::ControlFlow::Continue
             }
             None => glib::ControlFlow::Break,
@@ -597,6 +654,12 @@ impl Launcher {
         glib::spawn_future_local(async move {
             while let Ok(found) = found.recv().await {
                 this.files_found(found);
+            }
+        });
+        let this = launcher.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(found) = items_found.recv().await {
+                this.items_found(found);
             }
         });
         launcher.refresh();
@@ -633,8 +696,30 @@ impl Launcher {
         self.rows.connect_activate(move |i| {
             if this.actions.is_open() {
                 this.leave_actions();
+            } else if let Some(Action::Item { id, day, .. }) = this.rows.action(i) {
+                this.open_item(i, id, day);
             } else {
                 this.activate(i, false);
+            }
+        });
+        let this = self.clone();
+        self.rows.connect_tools(move |tool, i| {
+            let Some(Action::Item { id, day, .. }) = this.rows.action(i) else {
+                return;
+            };
+            this.close_actions();
+            match tool {
+                Tool::Edit => this.open_details(id, day),
+                // Of a repeat only that day, as the key does.
+                Tool::Delete => this.ask_item(id, day, ItemChange::Skip),
+            }
+        });
+        let this = self.clone();
+        self.rows.connect_right_click(move |i| {
+            if !this.actions.is_open()
+                && let Some(Action::Item { id, day, .. }) = this.rows.action(i)
+            {
+                this.item_menu(i, id, day);
             }
         });
         let this = self.clone();
@@ -694,10 +779,53 @@ impl Launcher {
         self.window.set_margin(Edge::Top, top);
     }
 
+    /// Centres the window where it shows; a hidden one is centred once shown.
+    fn recenter(&self) {
+        if let Some(surface) = self.window.surface()
+            && let Some(monitor) =
+                gdk::prelude::SurfaceExt::display(&surface).monitor_at_surface(&surface)
+        {
+            self.center_on(&monitor);
+        }
+    }
+
+    /// The width and full height for what is shown: as it was called with,
+    /// else the view's own, or the general one for what is not in `VIEWS`.
+    fn wanted_size(&self) -> (i32, i32) {
+        if let Some(size) = self.call_size.get() {
+            return size;
+        }
+        match self.kind() {
+            Kind::Script | Kind::Web | Kind::Quick => self.general_size.get(),
+            _ => self.view_sizes.get()[self.view.get()],
+        }
+    }
+
+    /// Takes the size wanted now, for the caller to apply with
+    /// `apply_window_size`. True when it is another one.
+    fn take_wanted_size(&self) -> bool {
+        let size = self.wanted_size();
+        let resized = self.window_size.replace(size) != size;
+        if resized {
+            self.recenter();
+            self.apply_list_width(self.previewed());
+        }
+        resized
+    }
+
+    /// Gives what is shown the size wanted now, its rows staying.
+    fn resize_shown(&self) {
+        if self.take_wanted_size() {
+            self.apply_window_size();
+            // The planner's rows are laid out for the width.
+            self.planner_changed();
+        }
+    }
+
     fn apply_window_size(&self) {
         let (width, height) = self.window_size.get();
         if let Some(calendar) = self.calendar.get() {
-            calendar.fit_window((width, height), self.text_scale.get());
+            self.fit_calendar(calendar);
         }
         let height = if self.body.get_visible() { height } else { 1 };
         self.window.set_default_size(width, height);
@@ -738,6 +866,17 @@ impl Launcher {
 
     pub fn set_background(&self, background: Rc<Background>) {
         *self.background.borrow_mut() = Some(background);
+    }
+
+    pub fn set_reminders(&self, reminders: Rc<Reminders>) {
+        let _ = self.reminders.set(reminders);
+    }
+
+    /// Shows the calendar on `day`, and there item `id` or the first.
+    pub fn open_day(self: &Rc<Self>, day: chrono::NaiveDate, id: Option<i64>) {
+        let view = views::index("calendar").expect("a calendar view");
+        self.open(view, "", None);
+        self.enter_day(day, id);
     }
 
     fn clip_state(&self) -> ClipState {
@@ -802,7 +941,7 @@ impl Launcher {
         let (color, scale) = apply_theme(&self.css);
         self.text_scale.set(scale);
         if let Some(calendar) = self.calendar.get() {
-            calendar.fit_window(self.window_size.get(), scale);
+            self.fit_calendar(calendar);
         }
         self.rows.reload_icons();
         if self.clipboard_match.replace(color) != color {
@@ -812,14 +951,10 @@ impl Launcher {
             }
         }
         let config = apply_config(&self.footer, &[&self.loader, &self.chat_loader]);
-        let compact = config.compact();
+        let (compact, sizes) = (config.compact(), config.sizes());
         if self.kind() == Kind::Calendar {
             self.update_calendar_placeholder();
-            if self.entry.text().is_empty() {
-                self.update_calendar_date_text(true);
-            } else {
-                self.update_calendar(&self.entry.text());
-            }
+            self.update_calendar();
         }
         let prefixes = view_prefixes(&config);
         if self.prefixes.replace(prefixes.clone()) != prefixes {
@@ -864,19 +999,10 @@ impl Launcher {
         }
         let translated = self.set_languages(&config.translate) && self.kind() == Kind::Translate;
         self.reload_scripts_if_changed();
-        let size = (config.window.width, config.window.height);
-        let resized = self.window_size.replace(size) != size;
-        if resized {
-            self.apply_window_size();
-            self.apply_list_width(self.previewed());
-        }
-        if resized
-            && let Some(surface) = self.window.surface()
-            && let Some(monitor) =
-                gdk::prelude::SurfaceExt::display(&surface).monitor_at_surface(&surface)
-        {
-            self.center_on(&monitor);
-        }
+        self.general_size
+            .set((config.window.width, config.window.height));
+        self.view_sizes.set(sizes);
+        self.resize_shown();
         // Root may list a menu, a script, an engine or the weather as it was.
         let view = self.view.get();
         let changed = self.compact.replace(compact)[view] != compact[view];
@@ -1120,6 +1246,14 @@ impl Launcher {
     /// Closes the warning: its action runs, or the menu is back.
     fn answer_warning(self: &Rc<Self>, run: bool) {
         self.dialog.close();
+        if let Some((id, day, change)) = self.asked_item.take() {
+            if run {
+                self.change_item(id, day, change);
+            } else {
+                self.planner_changed();
+            }
+            return;
+        }
         let asked = self
             .quick
             .borrow_mut()
@@ -1902,7 +2036,12 @@ impl Launcher {
 
     /// `rn run <script> [args]`: a silent script runs without showing the
     /// window; one with a view shows it, or hides it when shown already.
-    pub fn run_script(self: &Rc<Self>, name: &str, args: Vec<String>) -> String {
+    pub fn run_script(
+        self: &Rc<Self>,
+        name: &str,
+        args: Vec<String>,
+        size: Option<(i32, i32)>,
+    ) -> String {
         self.reload_scripts_if_changed();
         let shown = self.script.borrow().as_ref().map(|s| s.name == name);
         if self.window.is_visible() && shown == Some(true) {
@@ -1923,7 +2062,10 @@ impl Launcher {
                 }
             );
         };
+        self.next_size.set(size);
         self.start_script(&script, args, "");
+        // One without a view leaves it.
+        self.next_size.set(None);
         String::new()
     }
 
@@ -1977,6 +2119,11 @@ impl Launcher {
         query: &str,
         folder_scope: Option<(usize, String)>,
     ) {
+        // Run again from its own view.
+        let shown = self.script.borrow().as_ref().map(|s| s.path == script.path);
+        if self.window.is_visible() && shown == Some(true) {
+            self.next_size.set(self.call_size.get());
+        }
         self.set_view(0);
         self.ask.set_visible(false);
         self.set_query(query);
@@ -1988,11 +2135,14 @@ impl Launcher {
         };
         self.entry.set_placeholder_text(placeholder);
         *self.script.borrow_mut() = Some(script.clone());
+        // Its own stay while it runs again.
+        if shown != Some(true) || folder_scope.is_some() {
+            self.rows.set(Vec::new(), false);
+        }
         if let Some((_, path)) = &folder_scope {
             self.folder_pill.set_text(path);
             self.folder_pill.set_tooltip_text(Some(path));
             self.folder_pill.set_visible(true);
-            self.rows.set(Vec::new(), false);
         }
         let fixed_arg = folder_scope.as_ref().map(|(i, _)| *i);
         self.folder_scope.replace(folder_scope);
@@ -2832,17 +2982,17 @@ impl Launcher {
     }
 
     /// Shows `view`, or hides the window when it shows that view already.
-    pub fn toggle(self: &Rc<Self>, view: usize) {
+    pub fn toggle(self: &Rc<Self>, view: usize, size: Option<(i32, i32)>) {
         let on_view = self.view.get() == view && self.kind() == VIEWS[view].kind;
         if self.window.is_visible() && on_view {
             self.hide();
         } else {
-            self.open(view, "");
+            self.open(view, "", size);
         }
     }
 
-    /// Shows `view` with `query` typed.
-    pub fn open(self: &Rc<Self>, view: usize, query: &str) {
+    /// Shows `view` with `query` typed, `size` large or as set for it.
+    pub fn open(self: &Rc<Self>, view: usize, query: &str, size: Option<(i32, i32)>) {
         self.record_view_use(view);
         let shown = self.window.is_visible();
         if !shown {
@@ -2856,16 +3006,26 @@ impl Launcher {
         // used rows can change while hidden.
         let stale = !shown
             && match VIEWS[view].kind {
-                Kind::Clipboard | Kind::Calendar | Kind::Emoji => true,
+                Kind::Clipboard | Kind::Calendar | Kind::Reminders | Kind::Emoji => true,
                 Kind::Root => query.is_empty() && !self.compact.get()[view],
                 _ => false,
             };
         let unsettled = !shown && !self.settled.get();
         let overlay = self.kind() != VIEWS[self.view.get()].kind;
-        if stale || unsettled || overlay || view != self.view.get() || self.entry.text() != query {
+        if stale
+            || unsettled
+            || overlay
+            || view != self.view.get()
+            || self.entry.text() != query
+            || self.searching.get()
+        {
+            self.next_size.set(size);
             self.set_view(view);
             self.set_query(query);
             self.refresh();
+        } else {
+            self.call_size.set(size);
+            self.resize_shown();
         }
         self.present();
     }
@@ -2895,6 +3055,14 @@ impl Launcher {
         field.set_position(-1);
     }
 
+    /// Opens `url` with the program that is set for it.
+    fn open_url(self: &Rc<Self>, url: &str) {
+        if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.into()], &[]) {
+            eprintln!("rn: cannot open {url}: {error}");
+        }
+        self.hide();
+    }
+
     fn hide(self: &Rc<Self>) {
         self.hide_with_pick(None);
     }
@@ -2904,6 +3072,7 @@ impl Launcher {
     fn hide_with_pick(self: &Rc<Self>, picked: Option<String>) {
         self.hide_on_escape_release.set(false);
         self.cancel_held.set(false);
+        self.close_details();
         self.close_actions();
         self.close_directory_picker();
         if self.window.is_visible() {
@@ -2926,6 +3095,7 @@ impl Launcher {
         self.first_pick.set(None);
         self.files.cancel(self.next_generation());
         self.files.release();
+        self.items.release();
         self.cancel_lookup();
         self.calc_pending.borrow_mut().take();
         self.preview.clear();
@@ -2947,11 +3117,40 @@ impl Launcher {
                 unsafe { libc::malloc_trim(0) };
             }
         });
+        let me = self.me.clone();
+        glib::timeout_add_local_once(IDLE, move || {
+            if let Some(this) = me.upgrade() {
+                this.drop_caches();
+            }
+        });
+    }
+
+    /// After a while hidden: what is quickly made again is worth less than
+    /// its memory.
+    fn drop_caches(&self) {
+        let hidden = prefault::since_boot().saturating_sub(self.hidden_since.get());
+        if self.window.is_visible() || hidden < IDLE {
+            return;
+        }
+        // The chat has no rows, and stays as it was left.
+        if self.kind() != Kind::Ai {
+            self.rows.forget();
+            // Listed again when shown.
+            self.settled.set(false);
+        }
+        if let Some(reminders) = self.reminders.get() {
+            let _ = reminders.read(|planner| planner.texts().release());
+        }
+        // SAFETY: malloc_trim coordinates with other allocation threads.
+        unsafe { libc::malloc_trim(0) };
     }
 
     fn set_view(&self, view: usize) {
+        self.call_size.set(self.next_size.take());
+        self.close_details();
         self.close_actions();
         let kind = VIEWS[view].kind;
+        let other = self.kind() != kind;
         let chat = kind == Kind::Ai;
         if VIEWS[self.view.get()].kind == Kind::Ai && !chat {
             self.release_chat();
@@ -2964,6 +3163,7 @@ impl Launcher {
         self.recalling.set(false);
         self.script_rows.take();
         self.dialog.close();
+        self.asked_item.set(None);
         if self.script.borrow_mut().take().is_some() {
             self.remove_fields();
             self.output.root.set_visible(false);
@@ -2973,12 +3173,14 @@ impl Launcher {
         if chat {
             self.load_models();
         }
+        self.set_searching(false);
         self.search.set_visible(!chat);
         self.chat.root.set_visible(chat);
         self.ask.set_visible(kind == Kind::Root);
         self.entry.set_placeholder_text(Some(match kind {
             Kind::Weather => "Another place",
             Kind::Translate => "Text, or “text to German”",
+            Kind::Reminders => "Search, or “9am call Ana”",
             _ => "Search",
         }));
         self.footer.set_status("");
@@ -3001,7 +3203,15 @@ impl Launcher {
             self.cancel_favicons();
         }
         self.rows.scroller.set_visible(kind != Kind::Calendar);
+        self.rows.set_empty_text("");
+        // Those of another view must not be picked while this one searches.
+        if other {
+            self.rows.set(Vec::new(), false);
+        }
+        self.in_day.set(false);
+        self.search_pill.set_visible(false);
         if kind == Kind::Calendar {
+            self.calendar_day.set(calendar::today());
             self.update_calendar_placeholder();
             self.calendar().root.set_visible(true);
         } else if let Some(calendar) = self.calendar.get() {
@@ -3014,6 +3224,7 @@ impl Launcher {
             Kind::Weather if self.weather.borrow().enabled => RootItem::Weather,
             Kind::Translate => RootItem::Translate,
             Kind::Calendar => RootItem::Calendar,
+            Kind::Reminders => RootItem::Reminders,
             Kind::Emoji => RootItem::Emoji,
             Kind::Files => RootItem::Files,
             _ => return,
@@ -3026,11 +3237,23 @@ impl Launcher {
     fn calendar(&self) -> &Calendar {
         self.calendar.get_or_init(|| {
             let me = self.me.clone();
-            let calendar = Calendar::new(move |direction| {
+            let navigate = move |direction| {
                 if let Some(this) = me.upgrade() {
-                    this.move_calendar(direction);
+                    this.click_calendar(direction);
                 }
-            });
+            };
+            let me = self.me.clone();
+            let add = move || {
+                if let Some(this) = me.upgrade() {
+                    this.new_item(this.calendar().date());
+                }
+            };
+            let me = self.me.clone();
+            let date_format = move || match me.upgrade() {
+                Some(this) => this.footer.date_format().to_string(),
+                None => String::new(),
+            };
+            let calendar = Calendar::new(navigate, add, date_format);
             let me = self.me.clone();
             self.footer.on_clock_tick(move || {
                 if let Some(this) = me.upgrade()
@@ -3040,9 +3263,8 @@ impl Launcher {
                     this.update_calendar_clock();
                 }
             });
-            calendar.fit_window(self.window_size.get(), self.text_scale.get());
-            calendar.show(calendar.date());
-            self.body.append(&calendar.root);
+            self.fit_calendar(&calendar);
+            self.body.prepend(&calendar.root);
             calendar
         })
     }
@@ -3051,7 +3273,19 @@ impl Launcher {
         calendar::parse(text, chrono::Local::now(), &self.footer.date_format())
     }
 
+    /// The field searches too while a day's list has the keys.
     fn update_calendar_placeholder(&self) {
+        let (searching, in_day) = (self.searching.get(), self.in_day.get());
+        self.search_pill.set_visible(searching || in_day);
+        if in_day && !self.calendar().root.get_visible() {
+            // The month is away, and its date with it.
+            let day = format!("{} · type to search", self.calendar().date_label());
+            return self.entry.set_placeholder_text(Some(&day));
+        }
+        if searching || in_day {
+            let search = "Search notes and reminders";
+            return self.entry.set_placeholder_text(Some(search));
+        }
         let date = chrono::NaiveDate::from_ymd_opt(2026, 1, 15).expect("valid example date");
         let sample = self.footer.format_date(date);
         let sample = if self.parse_calendar_date(&sample) == Some(date) && !sample.is_empty() {
@@ -3060,22 +3294,25 @@ impl Launcher {
             date.to_string()
         };
         self.entry
-            .set_placeholder_text(Some(&format!("{sample}, now, or 14:30 + 2h")));
+            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, or 14:30 + 2h")));
     }
 
     fn update_calendar_clock(&self) {
         let calendar = self.calendar();
         let now = chrono::Local::now();
         let target = calendar::relative_time(&self.entry.text(), now);
-        let time = self.footer.local_time(target.unwrap_or(now));
-        calendar.clock.set_visible(!time.is_empty());
+        let shown = target.or_else(|| self.typed_time());
+        let time = self.footer.local_time(shown.unwrap_or(now));
+        // The footer has the time of day.
+        let wanted = shown.is_some() || !calendar.tight.get();
+        calendar.clock.set_visible(wanted && !time.is_empty());
         calendar.clock.set_text(&time);
-        if target.is_some() {
+        if shown.is_some() {
             calendar.clock.add_css_class("calculated");
         } else {
             calendar.clock.remove_css_class("calculated");
         }
-        let kind = if target.is_some() {
+        let kind = if shown.is_some() {
             "Calculated"
         } else {
             "Current"
@@ -3085,62 +3322,34 @@ impl Launcher {
         if let Some(target) = target
             && calendar.date() != target.date_naive()
         {
-            calendar.show(target.date_naive());
+            self.show_day(target.date_naive(), false);
             self.update_calendar_date_text(true);
+        }
+    }
+
+    /// `date` in the format of the settings, if they have one.
+    fn written_date(&self, date: chrono::NaiveDate) -> String {
+        let text = self.footer.format_date(date);
+        match text.is_empty() {
+            true => date.to_string(),
+            false => text,
         }
     }
 
     fn update_calendar_date_text(&self, valid: bool) {
         let calendar = self.calendar();
         let date = calendar.date();
-        let formatted = self.footer.format_date(date);
-        if formatted.is_empty() {
-            calendar.set_date_label(&date.to_string());
-        } else {
-            calendar.set_date_label(&formatted);
+        let mut label = self.written_date(date);
+        if let Some(repeat) = self.typed_repeat_hidden() {
+            label = repeat;
         }
+        calendar.set_date_label(&label);
         self.footer.set_status(if valid {
             ""
         } else {
             "Enter a date, time or relative offset"
         });
-    }
-
-    fn update_calendar(&self, text: &str) {
-        let result = calendar::evaluate(text, chrono::Local::now(), &self.footer.date_format());
-        let grid = !matches!(result, Some(calendar::ResultView::Rows(_)));
-        self.calendar().root.set_visible(grid);
-        self.rows.scroller.set_visible(!grid);
-        if grid {
-            self.rows.set(Vec::new(), false);
-        }
-        match result {
-            Some(calendar::ResultView::Date(day)) => {
-                self.calendar().show(day);
-                self.update_calendar_date_text(true);
-            }
-            Some(calendar::ResultView::Rows(answers)) => {
-                self.footer.set_status("");
-                self.rows
-                    .set(answers.into_iter().map(calendar_row).collect(), false);
-            }
-            Some(calendar::ResultView::InvalidTime) => self
-                .footer
-                .set_status("Ambiguous or nonexistent time in source zone"),
-            None => self.update_calendar_date_text(false),
-        }
-        if grid {
-            self.update_calendar_clock();
-        }
-    }
-
-    fn move_calendar(&self, direction: CalendarMove) {
-        if let Some(date) = self.calendar().destination(direction) {
-            self.set_query("");
-            self.calendar().show(date);
-            self.update_calendar_date_text(true);
-            self.update_calendar_clock();
-        }
+        self.update_calendar_placeholder();
     }
 
     /// Puts `query` in the field without treating it as typing.
@@ -3209,6 +3418,10 @@ impl Launcher {
             });
             return;
         }
+        if self.slash_typed() {
+            let this = self.clone();
+            return before_next_key(move || this.refresh());
+        }
         self.refresh();
     }
 
@@ -3219,6 +3432,7 @@ impl Launcher {
     }
 
     fn refresh_inner(&self, keep_selection: bool) {
+        self.take_search();
         self.close_actions();
         self.refresh_waiting.set(false);
         let generation = self.next_generation();
@@ -3243,11 +3457,16 @@ impl Launcher {
         let kind = self.kind();
         let full = !text.is_empty()
             || matches!(kind, Kind::Script | Kind::Web | Kind::Quick)
+            || self.searching.get()
             || !self.compact.get()[self.view.get()];
-        if self.body.get_visible() != full {
+        let resized = self.take_wanted_size();
+        let unfolded = self.body.get_visible() != full;
+        if unfolded {
             self.body.set_visible(full);
             self.footer.root.set_visible(full);
             self.loader.root.set_visible(full);
+        }
+        if resized || unfolded {
             self.apply_window_size();
         }
         self.ask
@@ -3330,7 +3549,18 @@ impl Launcher {
             }
             Kind::Calendar => {
                 self.files.cancel(generation);
-                self.update_calendar(&text);
+                self.update_calendar();
+                self.first_pick.set(pick);
+                searching = self.files_pending.get();
+            }
+            Kind::Reminders => {
+                self.files.cancel(generation);
+                self.show_agenda(keep_selection);
+                if keep_selection {
+                    self.rows_stale.set(stale && self.files_pending.get());
+                }
+                self.first_pick.set(pick);
+                searching = self.files_pending.get();
             }
             Kind::Web => {
                 self.files.cancel(generation);
@@ -3688,6 +3918,11 @@ impl Launcher {
                 }
             }
             Pick::Actions => this.open_actions(),
+            Pick::Edit => {
+                if let Some(Action::Item { id, day, .. }) = first {
+                    this.open_details(id, day);
+                }
+            }
         }
     }
 
@@ -3791,6 +4026,7 @@ impl Launcher {
             .chain([
                 RootItem::Files,
                 RootItem::Calendar,
+                RootItem::Reminders,
                 RootItem::Emoji,
                 RootItem::Translate,
             ])
@@ -4136,6 +4372,7 @@ impl Launcher {
         if self.refresh_waiting.get() {
             self.refresh_inner(true);
         }
+        self.planner_changed();
         self.show_hints();
     }
 
@@ -4278,6 +4515,9 @@ impl Launcher {
                 let delete = Action::EditClip(*id, ClipEdit::Delete);
                 add("Delete", "user-trash-symbolic", "Del", delete);
             }
+            Some(Action::Item { id, day, done }) => {
+                return self.item_choices(*id, *day, *done);
+            }
             _ => {}
         }
         if self.kind() == Kind::Clipboard {
@@ -4319,6 +4559,9 @@ impl Launcher {
         if self.dialog.is_open() {
             self.dialog_key(key);
             return glib::Propagation::Stop;
+        }
+        if let Some(propagation) = self.details_key(key, state) {
+            return propagation;
         }
         // Repeats of a cancelling Ctrl+C, also once Ctrl is up: a plain C
         // could be a menu's key.
@@ -4398,6 +4641,8 @@ impl Launcher {
             let mut end = -1;
             self.entry.insert_text(&self.suggestion.text(), &mut end);
             self.entry.set_position(-1);
+        } else if key == gdk::Key::Escape && self.searching.get() {
+            self.end_search();
         } else if key == gdk::Key::Escape {
             self.hide_on_escape_release.set(true);
         } else if ctrl
@@ -4436,7 +4681,8 @@ impl Launcher {
             self.cancel_held.set(true);
             self.select(value, false);
         } else if self.kind() == Kind::Quick && self.quick_key(key, state)
-            || self.kind() == Kind::Calendar && self.calendar_key(key, ctrl, shift)
+            || self.kind() == Kind::Calendar && self.calendar_key(key, state)
+            || self.kind() == Kind::Reminders && self.item_key(key, ctrl)
         {
         } else if (key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab)
             && self.kind() == Kind::Root
@@ -4535,44 +4781,6 @@ impl Launcher {
             return glib::Propagation::Proceed;
         }
         glib::Propagation::Stop
-    }
-
-    fn calendar_key(self: &Rc<Self>, key: gdk::Key, ctrl: bool, shift: bool) -> bool {
-        if !self.calendar().root.get_visible() {
-            if ctrl && key == gdk::Key::Home {
-                self.set_query("");
-                self.update_calendar("");
-                return true;
-            }
-            return false;
-        }
-        let month_step = if shift { 12 } else { 1 };
-        let direction = match key {
-            gdk::Key::Page_Up => CalendarMove::Months(-month_step),
-            gdk::Key::Page_Down => CalendarMove::Months(month_step),
-            gdk::Key::Home if ctrl => CalendarMove::Today,
-            gdk::Key::Left if self.entry.text().is_empty() && !shift => CalendarMove::Days(-1),
-            gdk::Key::Right if self.entry.text().is_empty() && !shift => CalendarMove::Days(1),
-            gdk::Key::Up => CalendarMove::Days(-7),
-            gdk::Key::Down => CalendarMove::Days(7),
-            gdk::Key::Return | gdk::Key::KP_Enter => {
-                if matches!(
-                    calendar::evaluate(
-                        &self.entry.text(),
-                        chrono::Local::now(),
-                        &self.footer.date_format()
-                    ),
-                    Some(calendar::ResultView::Date(_))
-                ) {
-                    let date = self.calendar().date().to_string();
-                    self.copy_and_hide(CopyRequest::Text(date));
-                }
-                return true;
-            }
-            _ => return false,
-        };
-        self.move_calendar(direction);
-        true
     }
 
     /// Starts `[files] terminal` in `path`, or in the folder it is in.
@@ -4703,12 +4911,7 @@ impl Launcher {
             }
             Action::Select(value) => self.select(value, second),
             Action::Countdown(_) => {}
-            Action::OpenUrl(url) => {
-                if let Err(error) = apps::spawn_detached(&["xdg-open".into(), url.clone()], &[]) {
-                    eprintln!("rn: cannot open {url}: {error}");
-                }
-                self.hide();
-            }
+            Action::OpenUrl(url) => self.open_url(&url),
             Action::OpenEngine(i) => self.open_engine_view(i, ""),
             Action::WeatherPlace(i) => {
                 self.places.replace(None);
@@ -4730,6 +4933,17 @@ impl Launcher {
             }
             Action::EditClip(id, edit) => self.edit_clip(id, edit),
             Action::ToggleRecording => self.toggle_recording(),
+            Action::Item { id, day, .. } if self.kind() == Kind::Reminders => {
+                self.open_day(day, Some(id));
+            }
+            Action::Item { id, day, .. } | Action::ItemDetails(id, day) => {
+                self.open_details(id, day);
+            }
+            Action::ChangeItem { id, day, change } => match change {
+                ItemChange::Skip | ItemChange::Delete => self.ask_item(id, day, change),
+                _ => self.change_item(id, day, change),
+            },
+            Action::Typed => self.calendar_return(),
             Action::Unavailable | Action::Nothing => {}
             Action::Clip(id) => self.copy_and_hide(CopyRequest::Entry(id)),
         }
@@ -4828,6 +5042,7 @@ impl Launcher {
 
     /// Waits for what the background still has to store, for a clean exit.
     pub fn finish_writes(&self) {
+        self.close_details();
         self.frecency.borrow_mut().close();
         // The first may be running: again, it changes nothing.
         for write in self.clip_writes.take() {
@@ -4861,9 +5076,17 @@ impl Launcher {
                 .set_hints(&[hint("Choose action", &["↵"]), hint("Back", &["Esc"])]);
             return;
         }
+        if let Some(details) = self.details.get().filter(|d| d.is_open()) {
+            let hints = match details.finds() {
+                true => [hint("Next", &["↵"]), hint("Back", &["Esc"])],
+                false => [hint("Save", &["Esc"]), hint("Date", &["Ctrl", "D"])],
+            };
+            return self.footer.set_hints(&hints);
+        }
         let action = self.current_action();
         let mut hints = match self.kind() {
-            Kind::Calendar if self.calendar().root.get_visible() => vec![hint("Copy date", &["↵"])],
+            Kind::Calendar if !self.calendar_answers() => self.calendar_hints(),
+            Kind::Reminders => self.agenda_hints(),
             Kind::Script if self.output.root.get_visible() && action.is_none() => {
                 vec![hint("Copy output", &["↵"])]
             }
@@ -4885,6 +5108,9 @@ impl Launcher {
         };
         if self.has_actions(action.as_ref()) {
             hints.push(hint("Actions", &["Alt", "↵"]));
+        }
+        if self.searching.get() {
+            hints.push(hint("Month", &["Esc"]));
         }
         if self.recalling.get() {
             hints.push(hint("Back", &["Esc"]));
@@ -4939,9 +5165,6 @@ impl Launcher {
         if self.dialog.is_open() {
             return self.dialog.texts();
         }
-        if self.kind() == Kind::Calendar && self.calendar().root.get_visible() {
-            return vec![self.calendar().selection_texts()];
-        }
         if self.kind() == Kind::Ai {
             return self.chat.texts();
         }
@@ -4955,6 +5178,20 @@ impl Launcher {
         let mut rows = self.rows.texts();
         if let Some(row) = self.rows.selected().and_then(|i| rows.get_mut(i)) {
             row[2].insert(0, '*');
+        }
+        if self.kind() == Kind::Calendar && !self.calendar_answers() {
+            if !self.rows.scroller.get_visible() {
+                rows.clear();
+            }
+            let mut month = self.calendar().selection_texts();
+            if let Some(details) = self.details.get().filter(|d| d.is_open()) {
+                month[1] = details.when();
+                month[2] = details.text().replace('\n', " / ");
+                if !details.found().is_empty() {
+                    month[1] = format!("found {}", details.found());
+                }
+            }
+            rows.insert(0, month);
         }
         rows
     }
@@ -5005,6 +5242,10 @@ impl Launcher {
         if self.dialog.is_open() {
             return "error: a warning is open".into();
         }
+        if let Some(details) = self.details.get().filter(|d| d.has_keys()) {
+            details.type_text(text);
+            return String::new();
+        }
         let field = match self.focused_field() {
             _ if self.kind() == Kind::Ai => self.chat.input.clone(),
             0 => self.entry.clone(),
@@ -5036,11 +5277,12 @@ impl Launcher {
             .map(|s| format!("{}x{}", s.width(), s.height()))
             .unwrap_or_default();
         format!(
-            "window {}x{}, surface {surface}, list shown {}, rows {}, headings {}",
+            "window {}x{}, surface {surface}, list shown {}, rows {}, settled {}, headings {}",
             self.window.width(),
             self.window.height(),
             self.body.get_visible(),
             self.rows.len(),
+            self.settled.get(),
             self.rows.heading_texts().join(" | ")
         )
     }
@@ -5175,7 +5417,7 @@ fn first_hint(action: &Action) -> Option<Hint> {
         Action::OpenView(_) | Action::OpenScript(_) | Action::OpenEngine(_) => "Open view",
         Action::OpenUrl(_) => "Open in browser",
         Action::WeatherPlace(_) | Action::ShowPlace(_) => "Show forecast",
-        Action::Launch(_) | Action::OpenPath { .. } => "Open",
+        Action::Launch(_) | Action::OpenPath { .. } | Action::Item { .. } => "Open",
         Action::Copy { .. } | Action::Emoji(_) | Action::Translation(_) | Action::Clip(_) => "Copy",
         Action::Command | Action::Quick(_) => "Run",
         Action::Recall(_) => "Use",
@@ -5354,6 +5596,7 @@ enum RootItem<'a> {
     Script(&'a Script),
     Weather,
     Calendar,
+    Reminders,
     Emoji,
     Translate,
     /// The files view, for files without apps and the rest around them.
@@ -5368,6 +5611,7 @@ impl RootItem<'_> {
             Self::Script(script) => Cow::Owned(script.key()),
             Self::Weather => Cow::Borrowed("view:weather"),
             Self::Calendar => Cow::Borrowed("view:calendar"),
+            Self::Reminders => Cow::Borrowed("view:reminders"),
             Self::Emoji => Cow::Borrowed("view:emoji"),
             Self::Translate => Cow::Borrowed("view:translate"),
             Self::Files => Cow::Borrowed("view:files"),
@@ -5400,6 +5644,14 @@ impl RootItem<'_> {
                 icon: Icon::Name(calendar::ICON.into()),
                 accessory: launcher.typed_prefix("calendar"),
                 action: Action::OpenView(views::index("calendar").expect("calendar view")),
+                card: None,
+            }),
+            Self::Reminders => Some(Row {
+                title: "Reminders".into(),
+                subtitle: "What is overdue and to come".into(),
+                icon: Icon::Name("alarm-symbolic".into()),
+                accessory: launcher.typed_prefix("reminders"),
+                action: Action::OpenView(views::index("reminders").expect("reminders view")),
                 card: None,
             }),
             Self::Emoji => Some(Row {
@@ -5441,6 +5693,7 @@ impl rank::Item for RootItem<'_> {
             Self::Script(script) => rank::Item::name(*script),
             Self::Weather => "Weather",
             Self::Calendar => "Calendar",
+            Self::Reminders => "Reminders",
             Self::Emoji => "Emoji",
             Self::Translate => "Translate",
             Self::Files => "Search Files",
@@ -5454,6 +5707,7 @@ impl rank::Item for RootItem<'_> {
             Self::Script(script) => rank::Item::haystack(*script),
             Self::Weather => "forecast temperature rain",
             Self::Calendar => "date month today",
+            Self::Reminders => "agenda notes planner todo",
             Self::Emoji => "emoticon smiley symbol picker",
             Self::Translate => "translation language dictionary",
             Self::Files => "find folders documents",

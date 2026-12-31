@@ -7,10 +7,12 @@ use crate::clipboard::{self, Store};
 use crate::config::Config;
 use crate::files::{self, FileIndex};
 use crate::frecency::Frecency;
+use crate::planner::{self, Planner};
 use crate::rank::{self, Ranker, Weights};
 use crate::views::{self, Kind, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use crate::{apps, calc, calendar, emoji, weather, web};
 use serde::Serialize;
+use std::cell::LazyCell;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -20,11 +22,12 @@ pub struct Item {
     pub title: String,
     pub subtitle: String,
     pub icon: String,
-    /// `app`, `file`, `calc`, `weather`, `calendar`, `emoji`, `web` or
-    /// `clipboard`.
+    /// `app`, `file`, `calc`, `weather`, `calendar`, `reminder`, `note`,
+    /// `emoji`, `web` or `clipboard`.
     pub kind: &'static str,
     /// What to act on: a desktop-entry id, an absolute path, a result, a
-    /// reading, an emoji, a URL, or a clipboard entry's id.
+    /// reading, a planner item's local day and time, an emoji, a URL, or a
+    /// clipboard entry's id.
     pub value: String,
 }
 
@@ -87,7 +90,7 @@ pub fn search(
         query: query.trim(),
         limit,
         ranker: Ranker::default(),
-        frecency: Frecency::open_read_only(data),
+        frecency: LazyCell::new(Box::new(|| Frecency::open_read_only(data))),
         items: Vec::new(),
     };
     if let Some(i) = engine(&view) {
@@ -116,6 +119,7 @@ pub fn search(
         Some(Kind::Calc) => search.calc(true),
         Some(Kind::Weather) => search.weather(),
         Some(Kind::Calendar) => search.calendar(),
+        Some(Kind::Reminders) => search.reminders()?,
         Some(Kind::Emoji) => search.emoji(),
         _ => return Err(format!("no view {view:?} to search")),
     }
@@ -130,7 +134,9 @@ struct Search<'a> {
     query: &'a str,
     limit: usize,
     ranker: Ranker,
-    frecency: Frecency,
+    /// Read once something is ranked by it: after years of use that takes
+    /// longer than most searches.
+    frecency: LazyCell<Frecency, Box<dyn FnOnce() -> Frecency + 'a>>,
     items: Vec<Item>,
 }
 
@@ -302,6 +308,31 @@ impl Search<'_> {
             }
             _ => {}
         }
+    }
+
+    fn reminders(&mut self) -> Result<(), String> {
+        let ((items, texts), now) = (Planner::read(self.data)?, clipboard::now());
+        let found = planner::agenda(&items, &texts, self.query, now, &mut self.ranker)?;
+        for listed in found.into_iter().take(self.limit) {
+            let (item, day) = (listed.item, listed.day);
+            let overdue = if listed.overdue { "Overdue" } else { "" };
+            let mut subtitle = vec![
+                overdue.into(),
+                listed.when(),
+                listed.about(&texts, self.query, now, 1),
+            ];
+            subtitle.retain(|text| !text.is_empty());
+            let (kind, icon, value) = match item.time {
+                Some(time) => {
+                    let at = day.and_time(time).format("%Y-%m-%d %H:%M");
+                    ("reminder", "alarm-symbolic", at.to_string())
+                }
+                None => ("note", "text-x-generic-symbolic", day.to_string()),
+            };
+            let parts = [item.title.clone(), subtitle.join(" · "), icon.into(), value];
+            self.push("planner", kind, parts);
+        }
+        Ok(())
     }
 
     fn emoji(&mut self) {

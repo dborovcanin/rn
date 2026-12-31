@@ -82,6 +82,7 @@ pub fn has_actions(action: &Action) -> bool {
         | Action::OpenPath { .. }
         | Action::OpenUrl(_)
         | Action::Clip(_)
+        | Action::Item { .. }
         | Action::Command => true,
         Action::Copy { alt, .. } => !alt.is_empty(),
         _ => false,
@@ -92,7 +93,9 @@ pub fn has_actions(action: &Action) -> bool {
 pub fn keys(key: gdk::Key, state: gdk::ModifierType) -> Option<String> {
     let name = match key {
         gdk::Key::Return | gdk::Key::KP_Enter => "↵",
-        gdk::Key::Delete => "Del",
+        gdk::Key::Delete | gdk::Key::KP_Delete => "Del",
+        gdk::Key::space => "Space",
+        gdk::Key::Tab => "Tab",
         gdk::Key::c | gdk::Key::C => "C",
         gdk::Key::p | gdk::Key::P => "P",
         _ => return None,

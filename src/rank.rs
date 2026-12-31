@@ -6,9 +6,11 @@
 //! at most double a score, so a clearly better match still comes first,
 //! while among similar matches the one you use, or just edited, wins.
 
+use nucleo_matcher::chars::{normalize, to_lower_case};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 use std::ops::Range;
+use unicode_normalization::char::decompose_canonical;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Something a view lists and a query can find.
@@ -17,6 +19,21 @@ pub trait Item {
     fn name(&self) -> &str;
     /// Everything else to match: subtitle, keywords.
     fn haystack(&self) -> &str;
+}
+
+/// `text` for the matcher. It takes the accents off "š" but not off "Š", and
+/// so of a few capital letters more: those are in lower case here.
+pub(crate) fn matchable<'a>(text: &'a str, buf: &'a mut Vec<char>) -> Utf32Str<'a> {
+    if text.is_ascii() || matches!(Utf32Str::new(text, buf), Utf32Str::Ascii(_)) {
+        return Utf32Str::Ascii(text.as_bytes());
+    }
+    for c in buf.iter_mut().filter(|c| !c.is_ascii()) {
+        let lower = to_lower_case(*c);
+        if normalize(*c) == *c && normalize(lower) != lower {
+            *c = lower;
+        }
+    }
+    Utf32Str::Unicode(buf)
 }
 
 /// Fuzzy scoring with `nucleo-matcher`, keeping its buffers between queries.
@@ -40,7 +57,7 @@ impl Ranker {
     /// UTF-8 byte ranges of the characters matched in the displayed text.
     pub fn match_ranges(&mut self, text: &str, query: &str) -> Vec<Range<usize>> {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
-        let haystack = Utf32Str::new(text, &mut self.buf);
+        let haystack = matchable(text, &mut self.buf);
         let mut indices = Vec::new();
         if pattern
             .indices(haystack, &mut self.matcher, &mut indices)
@@ -126,23 +143,51 @@ impl Ranker {
         let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
         let (mut order, mut inside, mut rest) = (Vec::new(), Vec::new(), Vec::new());
         for i in found {
-            let mut fit_in = |text: &str| {
-                let text = Utf32Str::new(text, &mut self.buf);
-                fit(&pattern, text, &mut self.matcher, &mut self.indices).map(|(_, fit)| fit)
-            };
-            let name = items[i].name();
-            match fit_in(name) {
-                Some(Fit::Words) => order.push(i),
-                Some(Fit::Inside) => inside.push(i),
-                Some(Fit::Scattered) if !name.contains(char::is_whitespace) => inside.push(i),
-                _ if fit_in(items[i].haystack()) == Some(Fit::Words) => rest.push(i),
-                _ => {}
+            match self.name_fit(&pattern, items[i].name()) {
+                Some((Fit::Words, _)) => order.push(i),
+                Some(_) => inside.push(i),
+                None => {
+                    let rest_fit = self.fit_in(&pattern, items[i].haystack());
+                    if rest_fit.is_some_and(|(fit, _)| fit == Fit::Words) {
+                        rest.push(i);
+                    }
+                }
             }
         }
         order.append(&mut inside);
         let names = order.len();
         order.append(&mut rest);
         (order, names)
+    }
+
+    /// Indices into `items` of what `query` finds, in their order: in names
+    /// as `names_first` does, with how well, more is better; else `in_text`,
+    /// with `None`. That is for long texts, in which letters picked from here
+    /// and there would find anything, and slowly.
+    pub fn find<T: Item>(
+        &mut self,
+        items: &[T],
+        query: &str,
+        in_text: impl Fn(&T) -> bool,
+    ) -> Vec<(usize, Option<(Fit, u32)>)> {
+        let pattern = Pattern::parse(query, CaseMatching::Ignore, Normalization::Smart);
+        let mut found = |item: &T| match self.name_fit(&pattern, item.name()) {
+            None => in_text(item).then_some(None),
+            found => Some(found),
+        };
+        let found = |(i, item)| Some((i, found(item)?));
+        items.iter().enumerate().filter_map(found).collect()
+    }
+
+    fn fit_in(&mut self, pattern: &Pattern, text: &str) -> Option<(Fit, u32)> {
+        let text = matchable(text, &mut self.buf);
+        fit(pattern, text, &mut self.matcher, &mut self.indices).map(|(score, fit)| (fit, score))
+    }
+
+    /// `None` too for letters picked across the words of a name.
+    fn name_fit(&mut self, pattern: &Pattern, name: &str) -> Option<(Fit, u32)> {
+        self.fit_in(pattern, name)
+            .filter(|(fit, _)| *fit != Fit::Scattered || !name.contains(char::is_whitespace))
     }
 
     /// The match score of every item `query` finds, with its index.
@@ -154,7 +199,7 @@ impl Ranker {
             .filter_map(|(i, item)| {
                 // Letters picked across the words of a name ("atom" in
                 // "Manipulation Program") are as much noise as in other text.
-                let text = Utf32Str::new(item.name(), &mut self.buf);
+                let text = matchable(item.name(), &mut self.buf);
                 let name = if item.name().contains(char::is_whitespace) {
                     tight_score(&pattern, text, &mut self.matcher, &mut self.indices)
                 } else {
@@ -163,7 +208,7 @@ impl Ranker {
                 .map(|s| s.saturating_mul(2));
                 let rest = tight_score(
                     &pattern,
-                    Utf32Str::new(item.haystack(), &mut self.buf),
+                    matchable(item.haystack(), &mut self.buf),
                     &mut self.matcher,
                     &mut self.indices,
                 );
@@ -173,12 +218,97 @@ impl Ranker {
     }
 }
 
+/// The words of `query`, as the planner's index splits them.
+pub(crate) fn words(query: &str) -> impl Iterator<Item = &str> {
+    let words = query.split(|c: char| !in_word(c));
+    words.filter(|word| !word.chars().all(is_accent))
+}
+
+fn in_word(c: char) -> bool {
+    c.is_alphanumeric() || is_accent(c)
+}
+
+/// Whether `c` is an accent of the letter before it, written on its own.
+pub(crate) fn is_accent(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36f}')
+}
+
+/// A letter in lower case and without its accent, as the planner's index has it:
+/// other than Latin ones keep theirs, and of what is no accent, as in an ø, only
+/// that of a đ is left out. The matcher's own `normalize` takes an ạ for an o.
+pub(crate) fn plain(c: char) -> char {
+    if c.is_ascii() {
+        return c.to_ascii_lowercase();
+    }
+    let mut letter = None;
+    decompose_canonical(c, |part| {
+        letter.get_or_insert(part);
+    });
+    match letter {
+        Some(letter) if letter.is_ascii_alphabetic() => letter.to_ascii_lowercase(),
+        _ if matches!(c, 'đ' | 'Đ') => 'd',
+        _ => to_lower_case(c),
+    }
+}
+
+/// The letters of `text`, each `plain`, without accents of their own.
+pub(crate) fn plain_letters(text: &str) -> Vec<char> {
+    text.chars().filter(|c| !is_accent(*c)).map(plain).collect()
+}
+
+/// How many characters at the start of `text` are `letters`, which are `plain`,
+/// if it starts with them.
+pub(crate) fn starts_with(text: &str, letters: &[char]) -> Option<usize> {
+    let mut chars = text.chars().enumerate().filter(|(_, c)| !is_accent(*c));
+    let mut same = |wanted: &char| chars.next().is_some_and(|(_, c)| plain(c) == *wanted);
+    let starts = letters.iter().all(&mut same);
+    starts.then(|| {
+        chars
+            .next()
+            .map_or_else(|| text.chars().count(), |(at, _)| at)
+    })
+}
+
+/// Where the first word of `query` starts one of `text`, if all of them do. As
+/// the planner's index tells it, which does not know of accents nor that "Book"
+/// starts a word in "MacBook".
+pub(crate) fn words_start(text: &str, query: &str) -> Option<usize> {
+    let mut starts = words(query).map(|word| word_start(text, &plain_letters(word)));
+    let first = starts.next()??;
+    starts.all(|start| start.is_some()).then_some(first)
+}
+
+/// Where a word of `text` starts with `word`, which is `plain`.
+fn word_start(text: &str, word: &[char]) -> Option<usize> {
+    let first = word.first()?;
+    let starts = |at: &usize| {
+        let at = *at;
+        // Whether a word starts there is told faster than which letter it is.
+        let last = text[..at].chars().next_back();
+        last.is_none_or(|last| !in_word(last)) && starts_with(&text[at..], word).is_some()
+    };
+    // Only bytes that a letter like the first can start with are looked at;
+    // no text has the byte 255.
+    let first = if first.is_ascii() {
+        *first as u8
+    } else {
+        u8::MAX
+    };
+    if text.is_ascii() {
+        let upper = first.to_ascii_uppercase();
+        return memchr::memchr2_iter(first, upper, text.as_bytes()).find(starts);
+    }
+    let bytes = text.bytes().enumerate();
+    let likely = bytes.filter(|(_, b)| b.to_ascii_lowercase() == first || *b >= 0xC0);
+    likely.map(|(at, _)| at).find(starts)
+}
+
 /// A word of the query this long may match inside a word of the text.
 const TIGHT_RUN: usize = 3;
 
 /// Where the characters a query matched lie in a text, worst first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Fit {
+pub enum Fit {
     /// Some were picked one by one out of the middle of words.
     Scattered,
     /// In one piece, `TIGHT_RUN` or longer, inside a word.
@@ -341,6 +471,80 @@ mod tests {
         It("Foot", "Terminal"),
         It("Settings", "Firewall and more"),
     ];
+
+    #[test]
+    fn capital_letters_with_accents_are_found_without_them() {
+        let mut ranker = Ranker::default();
+        let names = ["Šta", "ĐAK", "Čačak", "Ćao", "Moja Žurka", "Élan", "Łódź"];
+        let items = names.map(|name| It(name, ""));
+        for (query, found) in [
+            ("sta", "Šta"),
+            ("šta", "Šta"),
+            ("ŠTA", "Šta"),
+            ("dak", "ĐAK"),
+            ("đak", "ĐAK"),
+            ("cacak", "Čačak"),
+            ("čačak", "Čačak"),
+            ("cao", "Ćao"),
+            ("zurka", "Moja Žurka"),
+            ("moja žur", "Moja Žurka"),
+            ("elan", "Élan"),
+            ("lodz", "Łódź"),
+        ] {
+            let ranked = ranker.rank(&items, query, usize::MAX);
+            let ranked: Vec<&str> = ranked.into_iter().map(|i| names[i]).collect();
+            assert_eq!(ranked, [found], "{query}");
+            assert_eq!(ranker.find(&items, query, |_| false).len(), 1, "{query}");
+        }
+        // Another accent is another letter.
+        assert!(ranker.rank(&items, "ćačak", usize::MAX).is_empty());
+        assert_eq!(
+            ranker.match_ranges("Moja Žurka", "zur"),
+            std::slice::from_ref(&(5..9))
+        );
+    }
+
+    #[test]
+    fn what_is_found_in_order_starts_words_of_the_rest() {
+        let mut ranker = Ranker::default();
+        for query in ["fi", "fire", "fo", "sett", "wall", "ngs"] {
+            let ranked = ranker.rank(ITEMS, query, usize::MAX);
+            let (mut expected, _) = ranker.names_first(ITEMS, query, ranked);
+            expected.sort_unstable();
+            let in_text = |item: &It| words_start(item.1, query).is_some();
+            let found = ranker.find(ITEMS, query, in_text);
+            let found: Vec<usize> = found.into_iter().map(|(i, _)| i).collect();
+            assert_eq!(found, expected, "{query}");
+        }
+        let text = "Žurka: pozovi Anu i Čedu.\nKafić-bar, MacBook (hitno)";
+        for (query, found) in [
+            ("žurka", "Žurka"),
+            ("zurka", "Žurka"),
+            ("ŽURKA an", "Žurka"),
+            ("cedu kaf", "Čedu"),
+            ("čedu", "Čedu"),
+            ("ćedu", "Čedu"),
+            ("bar", "bar"),
+            ("bar/kafić", "bar"),
+            ("mac", "MacBook"),
+            ("book", ""),
+            ("(hit", "hitno"),
+            ("ozovi", ""),
+            ("zurka sutra", ""),
+            // Only the first letters of words.
+            ("zpa", ""),
+            // One byte, as Unicode counts, but two in the text.
+            ("«", ""),
+            ("ž«", "Žurka"),
+        ] {
+            let at = text.find(found).filter(|_| !found.is_empty());
+            assert_eq!(words_start(text, query), at, "{query}");
+        }
+        let items = [It("Žurka", text), It("x", text)];
+        let found = ranker.find(&items, "zurka", |_| true);
+        let by_name: Vec<bool> = found.iter().map(|(_, name)| name.is_some()).collect();
+        assert_eq!(by_name, [true, false]);
+    }
 
     #[test]
     fn highlight_ranges_follow_fuzzy_matches_and_utf8_boundaries() {

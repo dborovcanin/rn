@@ -8,6 +8,7 @@ edition = "2024"
 cargo-fuzz = true
 
 [dependencies]
+chrono = "0.4"
 libfuzzer-sys = "0.4"
 rn = { path = ".." }
 serde_json = "1"
@@ -67,6 +68,20 @@ bench = false
 [[bin]]
 name = "calc"
 path = "fuzz_targets/calc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "planner"
+path = "fuzz_targets/planner.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "markdown"
+path = "fuzz_targets/markdown.rs"
 test = false
 doc = false
 bench = false

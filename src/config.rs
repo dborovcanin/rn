@@ -41,6 +41,18 @@ impl Config {
         })
     }
 
+    /// The width and full height of each of `VIEWS`: as `[views.<name>]`
+    /// says, else `[window]`.
+    pub fn sizes(&self) -> [(i32, i32); VIEWS.len()] {
+        std::array::from_fn(|i| {
+            let set = self.views.get(VIEWS[i].name);
+            (
+                set.and_then(|v| v.width).unwrap_or(self.window.width),
+                set.and_then(|v| v.height).unwrap_or(self.window.height),
+            )
+        })
+    }
+
     /// The prefix of each view, as `[views.<name>] prefix` says or its
     /// default, and what is wrong with those set.
     pub fn prefixes(&self) -> (Prefixes, Vec<String>) {
@@ -262,6 +274,11 @@ pub struct View {
     /// view's default without.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prefix: Option<String>,
+    /// As in `[window]`, and as set there without.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -384,6 +401,11 @@ pub fn parse(text: &str) -> Result<Config, String> {
     if config.window.width <= 0 || config.window.height <= 0 {
         return Err("[window] width and height must be positive".into());
     }
+    for (name, view) in &config.views {
+        if [view.width, view.height].iter().flatten().any(|n| *n <= 0) {
+            return Err(format!("[views.{name}] width and height must be positive"));
+        }
+    }
     Ok(config)
 }
 
@@ -415,6 +437,24 @@ mod tests {
     fn window_dimensions_must_be_positive() {
         assert!(parse("[window]\nwidth = 0\n").is_err());
         assert!(parse("[window]\nheight = -1\n").is_err());
+        let error = parse("[views.files]\nheight = 0\n").unwrap_err();
+        assert_eq!(error, "[views.files] width and height must be positive");
+        assert!(parse("[views.files]\nwidth = -1\nheight = 400\n").is_err());
+    }
+
+    #[test]
+    fn views_have_their_own_size_or_the_windows() {
+        let size = |text: &str, view: &str| {
+            let i = crate::views::index(view).unwrap();
+            parse(text).unwrap().sizes()[i]
+        };
+        assert_eq!(size("", "calendar"), (960, 620));
+        let set = "[window]\nwidth = 800\nheight = 600\n[views.calendar]\nwidth = 1200\n\
+                   height = 800\n[views.calc]\nheight = 300\n[views.root]\nwidth = 700\n";
+        assert_eq!(size(set, "calendar"), (1200, 800));
+        assert_eq!(size(set, "calc"), (800, 300));
+        assert_eq!(size(set, "root"), (700, 600));
+        assert_eq!(size(set, "files"), (800, 600));
     }
 
     #[test]

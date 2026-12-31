@@ -139,7 +139,8 @@ fn same_rules(a: &TimeZone, b: &TimeZone) -> bool {
     a.to_offset(Timestamp::MIN) == b.to_offset(Timestamp::MIN) && changes(a) == changes(b)
 }
 
-fn clock(s: &str) -> Option<NaiveTime> {
+/// `14:30`, `14:30:05`, `2:30pm`, `2pm`; in lower case.
+pub(crate) fn clock(s: &str) -> Option<NaiveTime> {
     ["%H:%M", "%H:%M:%S", "%I:%M%P"]
         .iter()
         .find_map(|fmt| NaiveTime::parse_from_str(s, fmt).ok())
