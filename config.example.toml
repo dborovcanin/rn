@@ -12,7 +12,8 @@
 
 [files]
 # The directories file search indexes, with all they hold; ~ is the home
-# directory. List a few to narrow the index down, e.g.
+# directory, where a relative path starts too. List a few to narrow the index
+# down, e.g.
 #   dirs = ["~/Documents", "~/Projects", "/srv/media"]
 dirs = ["~"]
 # What to skip inside those directories, even when a listed one holds it,

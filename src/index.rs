@@ -86,15 +86,19 @@ impl Exclude {
     }
 }
 
+/// The folders to walk, as whole paths. One that is not is in the home directory, as in `exclude`.
+fn roots(dirs: &[String]) -> Vec<PathBuf> {
+    let home = crate::dirs::expand("~");
+    dirs.iter()
+        .filter_map(|dir| std::path::absolute(home.join(crate::dirs::expand(dir))).ok())
+        .filter(|dir| dir.is_dir())
+        .collect()
+}
+
 /// Walks `config.dirs` and writes the index to `out`: the number of paths.
 pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
-    let dirs: Vec<PathBuf> = config
-        .dirs
-        .iter()
-        .map(|d| crate::dirs::expand(d))
-        .filter(|d| d.is_dir())
-        .collect();
-    let Some((first, rest)) = dirs.split_first() else {
+    let roots = roots(&config.dirs);
+    let Some((first, rest)) = roots.split_first() else {
         return Err(io::Error::other("none of the [files] dirs exists"));
     };
     if let Some(parent) = out.parent() {
@@ -316,6 +320,16 @@ mod tests {
         assert_eq!(std::fs::read_dir(out.parent().unwrap()).unwrap().count(), 2);
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(root.with_extension("out")).unwrap();
+    }
+
+    #[test]
+    fn relative_dirs_are_in_the_home_directory() {
+        let home = std::env::var("HOME").unwrap();
+        let of = |dirs: &[&str]| roots(&dirs.iter().map(|d| d.to_string()).collect::<Vec<_>>());
+        assert_eq!(
+            of(&["~", ".", "/", "/no/such"]),
+            [&home, &home, "/"].map(PathBuf::from)
+        );
     }
 
     #[test]
