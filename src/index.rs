@@ -1,10 +1,13 @@
-//! `rn index`: the file index. A flat file of absolute paths, one per line,
-//! directories ending in `/`, written beside the old one and renamed over
-//! it, so a reader never sees half of it. The daemon maps it (see `files`).
+//! `rn index`: the file index. A flat file with a line for each path:
+//! directories as absolute paths ending in `/`, and after each the names of
+//! the files in it (see `files`). So a folder is not told again for every file
+//! in it, which would take three times as much. Written beside the old index
+//! and renamed over it, so a reader never sees half of it. The daemon maps it.
 
 use crate::config;
 use ignore::{WalkBuilder, WalkState};
-use std::collections::HashSet;
+use memchr::{memchr, memchr_iter, memrchr};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
@@ -86,7 +89,8 @@ impl Exclude {
     }
 }
 
-/// The folders to walk, as whole paths. One that is not is in the home directory, as in `exclude`.
+/// The folders to walk, as whole paths, which is how an index tells folders
+/// from names. One that is not is in the home directory, as in `exclude`.
 fn roots(dirs: &[String]) -> Vec<PathBuf> {
     let home = crate::dirs::expand("~");
     dirs.iter()
@@ -107,13 +111,7 @@ pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
     // Scheduled and manual builds may overlap. Hold the lock from the
     // start of the walk so publication has the same order as the scans.
     let _lock = lock_index(out)?;
-    let (pending, file) = PendingIndex::create(out)?;
-    let file = io::BufWriter::with_capacity(1 << 20, file);
-    let shared = Arc::new(Mutex::new(Sink {
-        file,
-        count: 0,
-        error: None,
-    }));
+    let shared = Arc::new(Mutex::new(Folders::default()));
 
     let exclude = Arc::new(Exclude::new(&config.exclude));
     let mut walk = WalkBuilder::new(first);
@@ -127,7 +125,6 @@ pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
     walk.build_parallel().run(|| {
         let mut local = Local {
             buf: Vec::with_capacity(1 << 16),
-            count: 0,
             shared: shared.clone(),
         };
         Box::new(move |entry| {
@@ -146,26 +143,22 @@ pub fn build(config: &config::Files, out: &Path) -> io::Result<usize> {
                 local.buf.push(b'/');
             }
             local.buf.push(b'\n');
-            local.count += 1;
             if local.buf.len() >= 1 << 16 {
                 local.flush();
             }
             WalkState::Continue
         })
     });
-    let sink = Arc::try_unwrap(shared)
+    let folders = Arc::try_unwrap(shared)
         .map_err(|_| io::Error::other("the walk did not finish"))?
         .into_inner()
         .map_err(|_| io::Error::other("a walker panicked"))?;
-    if let Some(error) = sink.error {
-        return Err(error);
-    }
-    sink.file
-        .into_inner()
-        .map_err(|e| e.into_error())?
-        .sync_all()?;
+    let (pending, file) = PendingIndex::create(out)?;
+    let mut file = io::BufWriter::with_capacity(1 << 20, file);
+    let count = folders.write(&mut file)?;
+    file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
     std::fs::rename(&pending.0, out)?;
-    Ok(sink.count)
+    Ok(count)
 }
 
 fn lock_index(out: &Path) -> io::Result<File> {
@@ -209,31 +202,89 @@ impl Drop for PendingIndex {
     }
 }
 
-struct Sink {
-    file: io::BufWriter<std::fs::File>,
-    count: usize,
-    error: Option<io::Error>,
+/// After so many bytes of names their folder is told again: a thread that starts
+/// among them looks back for it.
+const FOLDER_EVERY: usize = 16 << 10;
+
+/// The names of the files in each folder, by its path.
+#[derive(Default)]
+pub struct Folders(BTreeMap<Box<[u8]>, Folder>);
+
+#[derive(Default)]
+struct Folder {
+    /// Whether it is a path to find itself. A root of the walk is not.
+    listed: bool,
+    /// Each with a line break after it.
+    names: Vec<u8>,
 }
 
-/// One walker thread's lines, handed to the file in large pieces.
+impl Folders {
+    /// Takes in whole paths, each with a line break after it.
+    pub fn add(&mut self, paths: &[u8]) {
+        let mut rest = paths;
+        while !rest.is_empty() {
+            let end = memchr(b'\n', rest).unwrap_or(rest.len());
+            let dir = &rest[..memrchr(b'/', &rest[..end]).map_or(0, |i| i + 1)];
+            if !self.0.contains_key(dir) {
+                self.0.insert(dir.into(), Folder::default());
+            }
+            let folder = self.0.get_mut(dir).unwrap();
+            // A walk tells most files of a folder one after the other.
+            while let Some(name) = rest.strip_prefix(dir) {
+                let end = memchr(b'\n', name).map_or(name.len(), |i| i + 1);
+                let (name, after) = name.split_at(end);
+                if name.contains(&b'/') {
+                    break;
+                }
+                match name {
+                    b"" | b"\n" => folder.listed = true,
+                    _ => folder.names.extend_from_slice(name),
+                }
+                rest = after;
+                if rest.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Writes them as an index: the number of paths.
+    pub fn write(&self, out: &mut impl Write) -> io::Result<usize> {
+        let mut count = 0;
+        for (path, folder) in &self.0 {
+            // A file starts with its folder where that is not a line itself.
+            out.write_all(path)?;
+            if folder.listed {
+                out.write_all(b"\n")?;
+            }
+            let mut names = &folder.names[..];
+            while let Some(end) = names.get(FOLDER_EVERY..).and_then(|n| memchr(b'\n', n)) {
+                let (told, rest) = names.split_at(FOLDER_EVERY + end + 1);
+                out.write_all(told)?;
+                if !rest.is_empty() {
+                    out.write_all(path)?;
+                }
+                names = rest;
+            }
+            out.write_all(names)?;
+            count += usize::from(folder.listed) + memchr_iter(b'\n', &folder.names).count();
+        }
+        Ok(count)
+    }
+}
+
+/// One walker thread's paths, handed on in large pieces.
 struct Local {
     buf: Vec<u8>,
-    count: usize,
-    shared: Arc<Mutex<Sink>>,
+    shared: Arc<Mutex<Folders>>,
 }
 
 impl Local {
     fn flush(&mut self) {
-        if let Ok(mut sink) = self.shared.lock() {
-            if sink.error.is_none()
-                && let Err(error) = sink.file.write_all(&self.buf)
-            {
-                sink.error = Some(error);
-            }
-            sink.count += self.count;
+        if let Ok(mut folders) = self.shared.lock() {
+            folders.add(&self.buf);
         }
         self.buf.clear();
-        self.count = 0;
     }
 }
 
@@ -271,6 +322,22 @@ mod tests {
         }
     }
 
+    /// What an index lists, as whole paths in order.
+    fn paths(index: &str) -> Vec<String> {
+        let (mut folder, mut paths) = ("", Vec::new());
+        for line in index.lines() {
+            match line.rfind('/') {
+                Some(end) => {
+                    folder = &line[..=end];
+                    paths.push(line.to_string());
+                }
+                None => paths.push(format!("{folder}{line}")),
+            }
+        }
+        paths.sort();
+        paths
+    }
+
     #[test]
     fn index_lists_files_and_dirs_and_skips_excluded() {
         let root = std::env::temp_dir().join(format!("rn-index-{}", std::process::id()));
@@ -297,8 +364,8 @@ mod tests {
         };
         let count = build(&config, &out).unwrap();
         let text = std::fs::read_to_string(&out).unwrap();
-        let mut lines: Vec<&str> = text.lines().collect();
-        lines.sort();
+        assert!(text.ends_with("/proj/src/\nmain.rs\n"), "{text}");
+        let lines = paths(&text);
         let base = root.to_string_lossy();
         let rel: Vec<String> = lines
             .iter()
@@ -320,6 +387,69 @@ mod tests {
         assert_eq!(std::fs::read_dir(out.parent().unwrap()).unwrap().count(), 2);
         std::fs::remove_dir_all(&root).unwrap();
         std::fs::remove_dir_all(root.with_extension("out")).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_a_line_and_its_files_are_names() {
+        let mut folders = Folders::default();
+        folders.add(b"/h/b.txt\n/h/a/\n/h/a/two\n/h/a/\xff\n/h/a/c/deep\n/h/.rc\n");
+        folders.add(b"/h/a/c/\n/h/empty/\n/h/a/three\n/h/ab\n");
+        let mut index = Vec::new();
+        assert_eq!(folders.write(&mut index).unwrap(), 10);
+        // `/h/` itself was not told.
+        let expected = b"/h/b.txt\n.rc\nab\n/h/a/\ntwo\n\xff\nthree\n/h/a/c/\ndeep\n/h/empty/\n";
+        assert_eq!(index, expected);
+    }
+
+    #[test]
+    fn a_root_in_another_and_names_with_line_breaks_are_indexed() {
+        let root = std::env::temp_dir().join(format!("rn-index-roots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        tree(
+            &root,
+            &["top.txt", "in/one.txt", "in/a\nb/two.txt", "in/c\nd"],
+        );
+        let out = root.with_extension("out").join("files.idx");
+        let config = config::Files {
+            dirs: ["", "/in"]
+                .map(|dir| format!("{}{dir}", root.display()))
+                .into(),
+            ..config::Files::default()
+        };
+        let count = build(&config, &out).unwrap();
+        let listed = paths(&std::fs::read_to_string(&out).unwrap());
+        // Both roots tell of it; a search does so once.
+        let expected = ["/in/", "/in/one.txt", "/in/one.txt", "/top.txt"];
+        assert_eq!(
+            listed,
+            expected.map(|path| format!("{}{path}", root.display()))
+        );
+        assert_eq!(count, 4);
+        std::fs::remove_dir_all(&root).unwrap();
+        std::fs::remove_dir_all(root.with_extension("out")).unwrap();
+    }
+
+    #[test]
+    fn a_large_folder_is_told_again() {
+        let mut folders = Folders::default();
+        let name = |i| format!("photo {i:05}");
+        folders.add(b"/h/big/\n");
+        for i in 0..5000 {
+            folders.add(format!("/h/big/{}\n/h/{}\n", name(i), name(i)).as_bytes());
+        }
+        let mut index = Vec::new();
+        assert_eq!(folders.write(&mut index).unwrap(), 10_001);
+        let index = String::from_utf8(index).unwrap();
+        let listed = paths(&index);
+        let whole = |dir: &str| (0..5000).map(|i| format!("{dir}{}", name(i))).collect();
+        let (big, h): (Vec<String>, Vec<String>) = (whole("/h/big/"), whole("/h/"));
+        assert_eq!(listed, [&["/h/big/".into()], &big[..], &h].concat());
+        // A thread that starts anywhere has to look back this far for it.
+        let names = index.split("\n/").map(str::len).max().unwrap();
+        assert!(
+            names < FOLDER_EVERY + 50,
+            "{names} bytes without the folder"
+        );
     }
 
     #[test]

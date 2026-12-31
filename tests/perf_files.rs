@@ -13,14 +13,15 @@ const TYPING: &[&str] = &[
     "zzqxj",
 ];
 
-/// Median per keystroke over 1 000 000 synthetic paths (about 70 MB):
-/// measured 10 ms. (A real home of 760 000 paths, 74 MB: 8 ms.)
+/// Median per keystroke over 1 000 000 synthetic paths in 150 000 folders:
+/// measured 10 ms when they were all written out.
 const BUDGET_SEARCH_1M_MS: u64 = 30;
 /// Building an index of 50 000 files in a temporary tree, warm cache:
 /// measured 9 ms.
 const BUDGET_BUILD_50K_MS: u64 = 100;
 
 fn synthetic_index(n: usize) -> Vec<u8> {
+    const FOLDERS: usize = 150_000;
     const DIRS: &[&str] = &[
         "Documents",
         "Projects",
@@ -56,21 +57,27 @@ fn synthetic_index(n: usize) -> Vec<u8> {
         seed ^= seed << 17;
         (seed % n as u64) as usize
     };
-    let mut out = Vec::with_capacity(n * 70);
-    for i in 0..n {
-        out.extend_from_slice(b"/home/user");
+    let mut paths = Vec::with_capacity(n * 80);
+    for folder in 0..FOLDERS {
+        let start = paths.len();
+        paths.extend_from_slice(b"/home/user/");
         for _ in 0..2 + next(5) {
-            out.push(b'/');
-            out.extend_from_slice(DIRS[next(DIRS.len())].as_bytes());
+            paths.extend_from_slice(DIRS[next(DIRS.len())].as_bytes());
+            paths.push(b'/');
         }
-        let line = format!(
-            "/{}_{i}.{}\n",
-            NAMES[next(NAMES.len())],
-            EXTS[next(EXTS.len())]
-        );
-        out.extend_from_slice(line.as_bytes());
+        paths.extend_from_slice(format!("{folder}/").as_bytes());
+        let dir = paths[start..].to_vec();
+        paths.push(b'\n');
+        for i in (folder..n - FOLDERS).step_by(FOLDERS) {
+            paths.extend_from_slice(&dir);
+            let (name, ext) = (NAMES[next(NAMES.len())], EXTS[next(EXTS.len())]);
+            paths.extend_from_slice(format!("{name}_{i}.{ext}\n").as_bytes());
+        }
     }
-    out
+    let (mut folders, mut index) = (rn::index::Folders::default(), Vec::new());
+    folders.add(&paths);
+    assert_eq!(folders.write(&mut index).unwrap(), n);
+    index
 }
 
 fn time_typing(index: &FileIndex, rounds: usize) -> (Duration, Duration) {
