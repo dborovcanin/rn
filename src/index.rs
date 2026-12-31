@@ -1,6 +1,6 @@
 //! `rn index`: the file index. A flat file of absolute paths, one per line,
 //! directories ending in `/`, written beside the old one and renamed over
-//! it, so a reader never sees half of it. The daemon searches it (see `files`).
+//! it, so a reader never sees half of it. The daemon maps it (see `files`).
 
 use crate::config;
 use ignore::{WalkBuilder, WalkState};

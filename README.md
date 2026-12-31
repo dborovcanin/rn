@@ -30,7 +30,7 @@ Usable day to day:
 - **Files**: `rn index` walks the directories in `[files] dirs` (your home
   by default) at idle priority, honouring `.gitignore` and skipping caches,
   `node_modules`, `target`, the names and paths in `[files] exclude` and the
-  like, into a flat list of paths; the daemon reads it a piece at a time on
+  like, into a flat list of paths; the daemon maps it and searches it on
   every core. 760k paths search in about 8 ms. Re-indexed every 30 minutes.
   With an empty query, Files lists files and folders picked in rn, newest first.
   Beside the list, Files shows the selected picture, the start of a text, or

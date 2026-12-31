@@ -61,7 +61,7 @@ fn parse_swap(status: &str) -> u64 {
 /// needs: the heap and, shared with the compositor and not counted in `VmSwap`,
 /// the window's pixels. A library's variables are a private mapping of its
 /// file, for which the kernel reads the file and not what is in swap, so they
-/// are left to page faults.
+/// are left to page faults. The file index is mapped read-only and left out.
 fn own_memory(line: &str) -> Option<(usize, usize)> {
     let mut fields = line.split_ascii_whitespace();
     let (start, end) = fields.next()?.split_once('-')?;
