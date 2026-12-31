@@ -141,12 +141,14 @@ Usable day to day:
   | `in 20m check the oven` | a reminder in 20 minutes |
   | `every weekday 9:30 standup` | a reminder that repeats |
   | `every month from 2027-01-31 rent` | a repeat with its first day; in shorter months it is on the last one |
-  | `/invoice` | nothing: it searches all items, past and done too, first in titles, then in text |
 
   A repeat is `every` with `day`, `weekday`, `week`, `month`, `year` or
   weekdays (`every mon, wed and friday`); others, as `every 2 weeks`, are not
   understood and stay in the title. What the calendar answers itself, such as
   `9am Paris to London`, is no item.
+
+  Press `/` to search all items, past and done too, first in titles, then in
+  text. Escape, or Backspace with nothing typed, goes back to the month.
 
   Return or a click opens an item to edit it. Above its text is when it is:
   Ctrl+D goes there, to type another day, time or repeat, or to leave the time
@@ -434,6 +436,7 @@ conflicts.
 | Return | in the chat: send; with the input empty, stop the reply |
 | Return, Backspace | in the calendar: open the selected day's list, or the item selected there; go back to the month |
 | Tab | in the calendar: from the field to the list of notes and reminders, and back |
+| / | in the calendar, with nothing typed: search all notes and reminders; Escape goes back |
 | Alt+N | in the calendar: write a new note on the selected day |
 | Left, Right | in the calendar: the previous or next day, also in a day's list |
 | Space, Delete | on an item of the planner: tick it off or not; delete it, of a repeat only that day (Ctrl+Delete: every one) |

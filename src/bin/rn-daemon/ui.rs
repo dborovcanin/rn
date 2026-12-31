@@ -171,6 +171,8 @@ pub struct Launcher {
     /// The argument index and path fixed by a folder result.
     folder_scope: RefCell<Option<(usize, String)>>,
     folder_pill: gtk::Label,
+    /// Beside the calendar's chip, while its field searches.
+    search_pill: gtk::Label,
     directory_picker: RefCell<Option<gio::Cancellable>>,
     arg_memory: RefCell<ArgMemory>,
     body: gtk::Box,
@@ -192,6 +194,8 @@ pub struct Launcher {
     day_items: Cell<usize>,
     /// The keys are for the list of that day's items, not for the month.
     in_day: Cell<bool>,
+    /// The calendar's field searches the planner's items.
+    searching: Cell<bool>,
     /// The item the dialog asks about, its day, and the change.
     asked_item: Cell<Option<(i64, chrono::NaiveDate, ItemChange)>>,
     /// The user changed an item in `rem:`, which is not listed again yet.
@@ -403,7 +407,11 @@ impl Launcher {
         let field = gtk::Overlay::new();
         field.set_child(Some(&entry));
         field.add_overlay(&suggestion);
+        let search_pill = gtk::Label::new(Some("Search"));
+        search_pill.add_css_class("search-pill");
+        search_pill.set_visible(false);
         bar.append(&chip);
+        bar.append(&search_pill);
         bar.append(&field);
         // Right of the field in root: Tab opens the chat, as in vicinae.
         let ask = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -499,6 +507,7 @@ impl Launcher {
             fields: RefCell::default(),
             folder_scope: RefCell::default(),
             folder_pill,
+            search_pill,
             directory_picker: RefCell::default(),
             arg_memory: RefCell::new(ArgMemory::load(ArgMemory::path())),
             body,
@@ -513,6 +522,7 @@ impl Launcher {
             calendar_day: Cell::new(calendar::today()),
             day_items: Cell::new(0),
             in_day: Cell::new(false),
+            searching: Cell::new(false),
             asked_item: Cell::new(None),
             item_changed: Cell::new(false),
             details: OnceCell::new(),
@@ -2982,7 +2992,13 @@ impl Launcher {
             };
         let unsettled = !shown && !self.settled.get();
         let overlay = self.kind() != VIEWS[self.view.get()].kind;
-        if stale || unsettled || overlay || view != self.view.get() || self.entry.text() != query {
+        if stale
+            || unsettled
+            || overlay
+            || view != self.view.get()
+            || self.entry.text() != query
+            || self.searching.get()
+        {
             self.next_size.set(size);
             self.set_view(view);
             self.set_query(query);
@@ -3109,6 +3125,7 @@ impl Launcher {
         if chat {
             self.load_models();
         }
+        self.set_searching(false);
         self.search.set_visible(!chat);
         self.chat.root.set_visible(chat);
         self.ask.set_visible(kind == Kind::Root);
@@ -3204,6 +3221,10 @@ impl Launcher {
     }
 
     fn update_calendar_placeholder(&self) {
+        if self.searching.get() {
+            let search = "Search notes and reminders";
+            return self.entry.set_placeholder_text(Some(search));
+        }
         if self.in_day.get() {
             // The month can be away.
             let day = self.calendar().date_label();
@@ -3342,6 +3363,10 @@ impl Launcher {
             });
             return;
         }
+        if self.slash_typed() {
+            let this = self.clone();
+            return before_next_key(move || this.refresh());
+        }
         self.refresh();
     }
 
@@ -3352,6 +3377,7 @@ impl Launcher {
     }
 
     fn refresh_inner(&self, keep_selection: bool) {
+        self.take_slash();
         self.close_actions();
         self.refresh_waiting.set(false);
         let generation = self.next_generation();
@@ -3376,6 +3402,7 @@ impl Launcher {
         let kind = self.kind();
         let full = !text.is_empty()
             || matches!(kind, Kind::Script | Kind::Web | Kind::Quick)
+            || self.searching.get()
             || !self.compact.get()[self.view.get()];
         let resized = self.take_wanted_size();
         let unfolded = self.body.get_visible() != full;
@@ -4547,6 +4574,8 @@ impl Launcher {
             let mut end = -1;
             self.entry.insert_text(&self.suggestion.text(), &mut end);
             self.entry.set_position(-1);
+        } else if key == gdk::Key::Escape && self.searching.get() {
+            self.end_search();
         } else if key == gdk::Key::Escape {
             self.hide_on_escape_release.set(true);
         } else if ctrl
@@ -5010,6 +5039,9 @@ impl Launcher {
         };
         if self.has_actions(action.as_ref()) {
             hints.push(hint("Actions", &["Alt", "↵"]));
+        }
+        if self.searching.get() {
+            hints.push(hint("Month", &["Esc"]));
         }
         if self.recalling.get() {
             hints.push(hint("Back", &["Esc"]));

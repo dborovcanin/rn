@@ -19,7 +19,7 @@ const ABOUT_LINES: usize = 2;
 /// What the calendar's field says.
 enum Typed {
     Answers(Vec<calendar::Answer>),
-    /// `/text`, to look up in every item.
+    /// To look up in every item.
     Search(String),
     Day(NaiveDate),
     /// An item, which may still be without its title.
@@ -29,15 +29,15 @@ enum Typed {
 }
 
 impl Launcher {
-    /// `None` while the field is empty. What the calendar answers is no item,
+    /// `None` while the field is empty, unless it searches. What the calendar answers is no item,
     /// but for a time alone, after which a title can follow.
     fn typed(&self) -> Option<Typed> {
         let (text, now) = (self.entry.text(), Local::now());
+        if self.searching.get() {
+            return Some(Typed::Search(text.trim().into()));
+        }
         if text.trim().is_empty() {
             return None;
-        }
-        if let Some(query) = text.trim_start().strip_prefix('/') {
-            return Some(Typed::Search(query.trim().into()));
         }
         let format = self.footer.date_format();
         if !calendar::is_time(&text) {
@@ -54,6 +54,37 @@ impl Launcher {
             Some(draft) if has_when(&draft) || draft.is_complete() => Typed::Item(draft),
             _ => Typed::Unknown,
         })
+    }
+
+    pub(super) fn set_searching(&self, searching: bool) {
+        if self.searching.replace(searching) != searching {
+            self.search_pill.set_visible(searching);
+            self.update_calendar_placeholder();
+        }
+    }
+
+    /// Whether the calendar's field says to search, with a `/` before the rest.
+    pub(super) fn slash_typed(&self) -> bool {
+        let calendar = self.kind() == Kind::Calendar && !self.searching.get();
+        calendar && self.entry.text().starts_with('/')
+    }
+
+    /// Searches for what follows the `/`, which goes.
+    pub(super) fn take_slash(&self) {
+        if self.slash_typed() {
+            let query = self.entry.text()[1..].to_string();
+            self.in_day.set(false);
+            self.set_searching(true);
+            self.set_query(&query);
+            self.entry.set_position(-1);
+        }
+    }
+
+    /// Back from the search to the month.
+    pub(super) fn end_search(&self) {
+        self.set_searching(false);
+        self.set_query("");
+        self.refresh();
     }
 
     /// When the reminder typed is due first.
@@ -144,6 +175,9 @@ impl Launcher {
             return;
         };
         self.calendar_day.set(day);
+        if self.searching.get() {
+            return self.end_search();
+        }
         match self.typed() {
             Some(Typed::Item(draft)) => {
                 if draft.day_named || draft.repeat.is_some() {
@@ -725,6 +759,7 @@ impl Launcher {
     /// The same; with `others`, those of other days will do if it has none.
     fn enter_list(&self, day: NaiveDate, id: Option<i64>, others: bool) {
         self.close_details();
+        self.set_searching(false);
         self.set_query("");
         self.calendar_day.set(day);
         self.in_day.set(true);
@@ -780,6 +815,20 @@ impl Launcher {
             self.new_item(self.calendar().date());
             return true;
         }
+        let empty = self.entry.text().is_empty();
+        if self.searching.get() && empty && key == gdk::Key::BackSpace {
+            self.end_search();
+            return true;
+        }
+        if !self.searching.get()
+            && empty
+            && !ctrl
+            && matches!(key, gdk::Key::slash | gdk::Key::KP_Divide)
+        {
+            self.set_query("/");
+            self.refresh();
+            return true;
+        }
         if self.calendar_answers() {
             if ctrl && key == gdk::Key::Home {
                 self.move_calendar(CalendarMove::Today);
@@ -817,7 +866,6 @@ impl Launcher {
             }
         }
         let month_step = if shift { 12 } else { 1 };
-        let empty = self.entry.text().is_empty();
         let direction = match key {
             _ if up => CalendarMove::Days(-7),
             _ if down => CalendarMove::Days(7),
@@ -911,6 +959,9 @@ impl Launcher {
         }
         if self.list_beside_month() && self.rows.len() > 0 {
             hints.push(hint("List", &["Tab"]));
+        }
+        if self.list_beside_month() && self.typed().is_none() {
+            hints.push(hint("Search", &["/"]));
         }
         hints.push(hint("Copy date", &["Ctrl", "C"]));
         hints

@@ -1014,6 +1014,13 @@ fn reminders_to_come_are_listed_found_and_added() {
     assert_eq!(planner.items().len(), 4);
 }
 
+/// The date below the month, if that is shown.
+fn calendar_date(session: &Session) -> Option<String> {
+    let rows = session.rows();
+    let first = rows.first()?[0].clone();
+    first.parse::<chrono::NaiveDate>().is_ok().then_some(first)
+}
+
 #[test]
 fn a_slash_searches_every_item() {
     let Some(session) = Session::try_start() else {
@@ -1039,13 +1046,14 @@ fn a_slash_searches_every_item() {
         "call Ana|Bring: / • the invoice|2030-01-07 14:00",
         "old invoice||2020-03-02",
     ];
-    assert_eq!(run("type", "/"), all);
+    assert_eq!(run("press", "slash"), all);
+    assert!(session.rn(&["footer"]).0.contains("Month Esc"));
     // Titles come before texts.
     let found = [
         "old invoice||*2020-03-02",
         "call Ana|• the invoice|2030-01-07 14:00",
     ];
-    assert_eq!(run("type", "/invoice"), found);
+    assert_eq!(run("type", "invoice"), found);
     run("press", "Down");
     assert!(session.rn(&["footer"]).0.contains("Open ↵"));
     // Back from an item, the search is as it was.
@@ -1060,9 +1068,30 @@ fn a_slash_searches_every_item() {
     run("press", "Delete");
     run("press", "Right");
     assert_eq!(run("press", "Return"), ["old invoice||*2020-03-02"]);
-    assert_eq!(run("type", "/zebra"), [""; 0]);
-    // Without the text the month is back.
+    assert_eq!(run("type", "zebra"), [""; 0]);
+    // Without a text it lists all again; one key more, and the month is back.
     assert_eq!(run("type", "").len(), 2);
+    let month = calendar_date(&session);
+    assert_eq!(month, None);
+    run("press", "BackSpace");
+    assert!(calendar_date(&session).is_some());
+    // Escape does that too, whatever is typed, and does not hide the window.
+    run("press", "slash");
+    run("type", "invoice");
+    run("press", "Escape");
+    assert!(calendar_date(&session).is_some());
+    // The key searches from the day's list, and opening the calendar ends it.
+    run("press", "Tab");
+    run("press", "slash");
+    assert_eq!(calendar_date(&session), None);
+    session.rn(&["open", "calendar", ""]);
+    assert!(calendar_date(&session).is_some());
+    session.rn(&["open", "calendar", "/invoice"]);
+    assert_eq!(rows(), ["old invoice||*2020-03-02"]);
+    // In a text it is a letter.
+    session.rn(&["open", "calendar", ""]);
+    run("type", "call Ana 24/7");
+    assert_eq!(session.rows()[1][0], "call Ana 24/7");
     quit(&session);
     assert_eq!(planner(&session).items().len(), 2);
 }
