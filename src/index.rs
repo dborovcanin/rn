@@ -94,6 +94,7 @@ impl Exclude {
 fn roots(dirs: &[String]) -> Vec<PathBuf> {
     let home = crate::dirs::expand("~");
     dirs.iter()
+        .filter(|dir| !dir.is_empty())
         .filter_map(|dir| std::path::absolute(home.join(crate::dirs::expand(dir))).ok())
         .filter(|dir| dir.is_dir())
         .collect()
@@ -457,7 +458,7 @@ mod tests {
         let home = std::env::var("HOME").unwrap();
         let of = |dirs: &[&str]| roots(&dirs.iter().map(|d| d.to_string()).collect::<Vec<_>>());
         assert_eq!(
-            of(&["~", ".", "/", "/no/such"]),
+            of(&["~", ".", "", "/", "/no/such"]),
             [&home, &home, "/"].map(PathBuf::from)
         );
     }
