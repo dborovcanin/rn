@@ -12,6 +12,7 @@ use crate::rank::{self, Ranker, Weights};
 use crate::views::{self, Kind, ROOT_APPS_FIRST, ROOT_FILES_FROM, VIEWS};
 use crate::{apps, calc, calendar, emoji, weather, web};
 use serde::Serialize;
+use std::cell::LazyCell;
 use std::path::Path;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -89,7 +90,7 @@ pub fn search(
         query: query.trim(),
         limit,
         ranker: Ranker::default(),
-        frecency: Frecency::open_read_only(data),
+        frecency: LazyCell::new(Box::new(|| Frecency::open_read_only(data))),
         items: Vec::new(),
     };
     if let Some(i) = engine(&view) {
@@ -133,7 +134,9 @@ struct Search<'a> {
     query: &'a str,
     limit: usize,
     ranker: Ranker,
-    frecency: Frecency,
+    /// Read once something is ranked by it: after years of use that takes
+    /// longer than most searches.
+    frecency: LazyCell<Frecency, Box<dyn FnOnce() -> Frecency + 'a>>,
     items: Vec<Item>,
 }
 

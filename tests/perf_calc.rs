@@ -95,3 +95,34 @@ fn a_runaway_query_does_not_hold_the_window() {
     eprintln!("perf calc runaway: {took:?} (budget {BUDGET_RUNAWAY_MS} ms)");
     assert!(took <= Duration::from_secs_f64(BUDGET_RUNAWAY_MS / 1000.0));
 }
+
+/// A calculation asked for by another program, after years of use: measured
+/// 0.07 ms, and 14 ms when it read all of that first.
+const BUDGET_QUERY_MS: f64 = 2.0;
+
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timings need a release build: make perf")]
+fn a_calculation_does_not_read_the_usage_history() {
+    let dir = std::env::temp_dir().join(format!("rn-perf-history-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    drop(rn::frecency::Frecency::open(&dir));
+    let store = rusqlite::Connection::open(dir.join("frecency.db")).unwrap();
+    let fill = "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 50000)
+                INSERT INTO uses SELECT 'file:/home/user/' || i, 1, i FROM n";
+    store.execute(fill, []).unwrap();
+    drop(store);
+    let config = rn::config::Config::default();
+    let mut times: Vec<f64> = (0..21)
+        .map(|_| {
+            let start = Instant::now();
+            let found = rn::query::search(&config, &dir, "calc", "2+2", 1).unwrap();
+            assert_eq!(found[0].value, "4");
+            start.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    times.sort_by(f64::total_cmp);
+    let median = times[times.len() / 2];
+    eprintln!("perf calc query: median {median:.2} ms (budget {BUDGET_QUERY_MS} ms)");
+    assert!(median <= BUDGET_QUERY_MS);
+}
