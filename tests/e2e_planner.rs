@@ -1200,6 +1200,21 @@ fn rows_of_the_last_view_are_gone_while_the_next_searches() {
     session.wait_titles("the script's row", |rows| rows == ["found"]);
 }
 
+#[test]
+fn a_query_lists_no_more_than_its_limit() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    for (title, days) in [("second", 2), ("first", 1), ("third", 3)] {
+        add(&mut prepared, title, days * 24 * 3600);
+    }
+    drop(prepared);
+    let (found, _) = session.rn(&["query", "--limit", "2", "reminders"]);
+    let lines: Vec<&str> = found.lines().collect();
+    assert!(lines.len() == 2 && lines[0].contains("first") && lines[1].contains("second"));
+}
+
 /// The date below the month, if that is shown.
 fn calendar_date(session: &Session) -> Option<String> {
     let rows = listed(session);

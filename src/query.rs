@@ -309,7 +309,8 @@ impl Search<'_> {
 
     fn reminders(&mut self) -> Result<(), String> {
         let ((items, texts), now) = (Planner::read(self.data)?, clipboard::now());
-        for listed in planner::agenda(&items, &texts, self.query, now, &mut self.ranker)? {
+        let found = planner::agenda(&items, &texts, self.query, now, &mut self.ranker)?;
+        for listed in found.into_iter().take(self.limit) {
             let (item, day) = (listed.item, listed.day);
             let overdue = if listed.overdue { "Overdue" } else { "" };
             let mut subtitle = vec![
