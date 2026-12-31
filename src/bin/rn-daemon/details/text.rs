@@ -1,13 +1,33 @@
 //! The text of the details, with a checkbox drawn in place of the markup of
-//! each task.
+//! each task, and marks behind what is found in it. These are no tags: GTK
+//! takes long to change many, and only those in sight have to be drawn.
 
-use super::styles::{Checkbox, Styles};
+use super::styles::{Checkbox, Styles, in_sight};
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
-use gtk4::{self as gtk, cairo, gdk, glib};
-use std::cell::OnceCell;
+use gtk4::{self as gtk, cairo, gdk, glib, graphene};
+use std::cell::{OnceCell, Ref, RefCell};
 use std::f64::consts::{FRAC_PI_2, PI};
+use std::ops::Range;
 use std::rc::Rc;
+
+/// How much of the accent is behind what is found, and behind the place shown.
+const MARKED: f32 = 0.25;
+const SHOWN: f32 = 0.6;
+
+/// The places found, in characters and in order.
+#[derive(Default)]
+pub struct Found {
+    pub at: Vec<Range<i32>>,
+    /// Which of them is shown.
+    pub shown: usize,
+}
+
+impl Found {
+    pub fn current(&self) -> Option<Range<i32>> {
+        self.at.get(self.shown).cloned()
+    }
+}
 
 mod imp {
     use super::*;
@@ -15,6 +35,7 @@ mod imp {
     #[derive(Default)]
     pub struct Text {
         pub styles: OnceCell<Rc<Styles>>,
+        pub found: RefCell<Found>,
     }
 
     #[glib::object_subclass]
@@ -32,8 +53,17 @@ mod imp {
             let Some(styles) = self.styles.get() else {
                 return;
             };
-            let colors = styles.colors.get();
-            if let (gtk::TextViewLayer::AboveText, Some((faint, accent))) = (layer, colors) {
+            let Some((faint, accent)) = styles.colors.get() else {
+                return;
+            };
+            if layer == gtk::TextViewLayer::BelowText {
+                mark(
+                    &snapshot,
+                    self.obj().upcast_ref(),
+                    &self.found.borrow(),
+                    accent,
+                );
+            } else {
                 for checkbox in styles.checkboxes(self.obj().upcast_ref()) {
                     draw(&snapshot, &checkbox, &faint, &accent);
                 }
@@ -62,6 +92,51 @@ impl Text {
     pub fn styles(&self) -> &Rc<Styles> {
         self.imp().styles.get().expect("set when it was made")
     }
+
+    pub fn found(&self) -> Ref<'_, Found> {
+        self.imp().found.borrow()
+    }
+
+    pub fn set_found(&self, found: Found) {
+        self.imp().found.replace(found);
+        self.queue_draw();
+    }
+}
+
+/// Marks those of the places `found` that are in sight.
+fn mark(snapshot: &gtk::Snapshot, view: &gtk::TextView, found: &Found, accent: gdk::RGBA) {
+    if found.at.is_empty() {
+        return;
+    }
+    let seen = in_sight(view);
+    let first = found.at.partition_point(|at| at.end <= *seen.start());
+    let after = found.at.partition_point(|at| at.start < *seen.end());
+    for i in first..after {
+        let mut color = accent;
+        color.set_alpha(if i == found.shown { SHOWN } else { MARKED });
+        let mut iter = view.buffer().iter_at_offset(found.at[i].start);
+        // One for each line that it is on, as wrapped.
+        let mut place: Option<gdk::Rectangle> = None;
+        for _ in found.at[i].clone() {
+            let letter = view.iter_location(&iter);
+            place = Some(match place {
+                Some(place) if place.y() == letter.y() => place.union(&letter),
+                Some(place) => {
+                    fill(snapshot, &place, &color);
+                    letter
+                }
+                None => letter,
+            });
+            iter.forward_char();
+        }
+        place.inspect(|place| fill(snapshot, place, &color));
+    }
+}
+
+fn fill(snapshot: &gtk::Snapshot, place: &gdk::Rectangle, color: &gdk::RGBA) {
+    let [x, y, width, height] =
+        [place.x(), place.y(), place.width(), place.height()].map(|n| n as f32);
+    snapshot.append_color(color, &graphene::Rect::new(x, y, width, height));
 }
 
 /// An empty box, or one filled with the tick left out of it.

@@ -4,6 +4,7 @@
 //! whichever way it closes.
 
 use chrono::NaiveDate;
+use find::Find;
 use gtk4::prelude::*;
 use gtk4::{self as gtk, gdk, glib};
 use rn::markdown::edit::{self, Edit};
@@ -12,6 +13,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use text::Text;
 
+mod find;
 pub mod styles;
 mod text;
 
@@ -76,6 +78,7 @@ pub struct Edited {
 pub struct Details {
     pub root: gtk::Box,
     when: gtk::Text,
+    find: Rc<Find>,
     text: Text,
     opened: RefCell<Option<Opened>>,
 }
@@ -87,6 +90,7 @@ impl Details {
         let when = gtk::Text::new();
         when.add_css_class("item-when");
         when.set_hexpand(true);
+        when.set_propagate_text_width(true);
         when.set_tooltip_text(Some("Day, time and repeat (Ctrl+D)"));
         when.connect_changed(move |when| changed(&when.text()));
         let text = Text::new();
@@ -103,6 +107,8 @@ impl Details {
         root.set_visible(false);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         line.append(&when);
+        let find = Find::new(&text);
+        line.append(&find.root);
         for (format, markup, tooltip, ..) in BUTTONS {
             let label = gtk::Label::new(None);
             label.set_markup(markup);
@@ -120,6 +126,7 @@ impl Details {
         Self {
             root,
             when,
+            find,
             text,
             opened: RefCell::new(None),
         }
@@ -141,10 +148,23 @@ impl Details {
 
     /// As if typed where the cursor is.
     pub fn type_text(&self, text: &str) {
-        match self.when.is_focus() {
-            true => self.when.set_text(text),
-            false => self.set_text(text),
+        if self.finds() {
+            self.find.set_query(text);
+        } else if self.when.is_focus() {
+            self.when.set_text(text);
+        } else {
+            self.set_text(text);
         }
+    }
+
+    /// Whether what is typed is to be found in the text.
+    pub fn finds(&self) -> bool {
+        self.find.has_keys()
+    }
+
+    /// Which of the places found is shown, and how many there are.
+    pub fn found(&self) -> String {
+        self.find.told()
     }
 
     pub fn when(&self) -> String {
@@ -171,7 +191,7 @@ impl Details {
     }
 
     pub fn has_keys(&self) -> bool {
-        self.is_open() && (self.text.is_focus() || self.when.is_focus())
+        self.is_open() && (self.text.is_focus() || self.when.is_focus() || self.finds())
     }
 
     /// A key that edits more than a letter; `false` leaves it to the text.
@@ -180,6 +200,13 @@ impl Details {
         let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
         let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
         let to_when = ctrl && !shift && key.to_lower() == gdk::Key::d;
+        if ctrl && !shift && key.to_lower() == gdk::Key::f {
+            return self.find.open();
+        }
+        if self.finds() && !to_when {
+            let tab = matches!(key, gdk::Key::Tab | gdk::Key::ISO_Left_Tab);
+            return tab && self.text.grab_focus();
+        }
         if self.when.is_focus() {
             use gdk::Key;
             let back = to_when
@@ -237,6 +264,7 @@ impl Details {
         let opened = self.opened.take()?;
         let (text, when) = (self.text(), self.when());
         self.root.set_visible(false);
+        self.find.set_query("");
         self.set_text("");
         let text = text.trim_start_matches(['\n', ' ']);
         let (title, details) = text.split_once('\n').unwrap_or((text, ""));

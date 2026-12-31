@@ -288,6 +288,12 @@ textview, textview text {{ background: transparent; color: inherit; }}
 .item-details {{ padding: 6px 10px; }}
 .item-details separator {{ background: {line}; min-height: 1px; }}
 .item-when {{ caret-color: {accent_hex}; color: {accent_hex}; }}
+.item-find {{
+  background: {hover}; border-radius: 4px; padding: 1px 6px;
+  caret-color: {accent_hex}; font-size: {small};
+}}
+.item-find > placeholder {{ color: {placeholder}; }}
+.item-found {{ opacity: 0.7; padding: 0 4px; font-size: {small}; }}
 .item-details button {{
   min-width: 1.9em; min-height: 1.6em; padding: 0; opacity: 0.7;
   background: none; border: none; box-shadow: none; color: inherit; font-size: {small};

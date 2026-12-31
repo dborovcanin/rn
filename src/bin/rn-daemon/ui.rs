@@ -5183,6 +5183,9 @@ impl Launcher {
             if let Some(details) = self.details.get().filter(|d| d.is_open()) {
                 month[1] = details.when();
                 month[2] = details.text().replace('\n', " / ");
+                if !details.found().is_empty() {
+                    month[1] = format!("found {}", details.found());
+                }
             }
             rows.insert(0, month);
         }

@@ -1370,6 +1370,29 @@ fn details_are_edited_as_markdown() {
 }
 
 #[test]
+fn a_text_is_found_in_an_open_item() {
+    let Some(session) = Session::try_start() else {
+        return;
+    };
+    let mut prepared = planner(&session);
+    let id = add_text(&mut prepared, "2030-01-07 trip");
+    prepared.set_details(id, "Žurka 1\nmoja žurka 2");
+    drop(prepared);
+    session.rn(&["open", "calendar", "2030-01-07"]);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "Return"]);
+    session.rn(&["press", "ctrl+f"]);
+    for (query, found) in [
+        ("zurka", "found 1/2"),
+        ("a 2", "found 1/1"),
+        ("x", "found 0/0"),
+    ] {
+        session.rn(&["type", query]);
+        assert_eq!(listed(&session)[0][1], found, "{query}");
+    }
+}
+
+#[test]
 fn a_new_note_is_kept_once_it_has_text() {
     let Some(session) = Session::try_start() else {
         return;

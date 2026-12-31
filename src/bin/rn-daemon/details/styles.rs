@@ -7,7 +7,7 @@ use gtk4::{self as gtk, gdk, glib, graphene, pango};
 use rn::markdown::source::{self, Look};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -273,11 +273,7 @@ impl Styles {
 
     /// The checkboxes in sight.
     pub fn checkboxes(&self, view: &gtk::TextView) -> Vec<Checkbox> {
-        let seen = view.visible_rect();
-        let first = view.line_at_y(seen.y()).0.offset();
-        let mut last = view.line_at_y(seen.y() + seen.height()).0;
-        last.forward_to_line_end();
-        let (seen, side) = (first..=last.offset(), self.side.get());
+        let (seen, side) = (in_sight(view), self.side.get());
         let edges = self.edges.borrow();
         let ticks = edges.iter().filter(|edge| edge.tick && edge.hidden);
         let ticks = ticks.filter(|edge| seen.contains(&edge.at.start));
@@ -330,6 +326,15 @@ impl Styles {
         letter.set_font_description(Some(&font));
         tag(BOX).set_letter_spacing(side as i32 * pango::SCALE - letter.size().0);
     }
+}
+
+/// The lines in sight, in characters.
+pub fn in_sight(view: &gtk::TextView) -> RangeInclusive<i32> {
+    let seen = view.visible_rect();
+    let first = view.line_at_y(seen.y()).0.offset();
+    let mut last = view.line_at_y(seen.y() + seen.height()).0;
+    last.forward_to_line_end();
+    first..=last.offset()
 }
 
 pub fn is_link(at: &gtk::TextIter) -> bool {

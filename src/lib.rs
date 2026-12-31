@@ -17,6 +17,7 @@ pub mod dirs;
 pub mod emoji;
 pub mod fetch;
 pub mod files;
+pub mod find;
 pub mod frecency;
 pub mod help;
 pub mod icons;
