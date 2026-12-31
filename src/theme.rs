@@ -251,7 +251,8 @@ textview, textview text {{ background: transparent; color: inherit; }}
   border-color: {line}; min-height: 1.65em; padding: 0 0.65em;
 }}
 .calendar-header button {{ min-width: 1.7em; min-height: 1.8em; }}
-.calendar-header button:not(.calendar-heading) {{ opacity: 0.7; }}
+.calendar-header .calendar-new {{ min-width: 1.4em; padding: 0; }}
+.calendar-header .calendar-new label {{ color: {accent_hex}; font-size: 1.6em; font-weight: 600; }}
 .calendar-header .calendar-heading label {{ font-size: {entry}; font-weight: 600; }}
 .calendar-weekday {{ opacity: 0.6; font-size: {small}; }}
 .calendar-panel .calendar-day {{ min-width: 2.1em; min-height: 2.1em; }}

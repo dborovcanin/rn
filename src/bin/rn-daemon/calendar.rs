@@ -93,11 +93,8 @@ impl Calendar {
         month.set_max_width_chars(1);
         heading.set_child(Some(&month));
         header.append(&heading);
-        header.append(&button("«", "Previous year", Move::Months(-12)));
-        header.append(&button("‹", "Previous month", Move::Months(-1)));
-        header.append(&button("›", "Next month", Move::Months(1)));
-        header.append(&button("»", "Next year", Move::Months(12)));
         let new = gtk::Button::with_label("+");
+        new.add_css_class("calendar-new");
         new.set_focusable(false);
         new.set_tooltip_text(Some("New note on this day (Alt+N)"));
         new.update_property(&[accessible::Property::Label("New note")]);

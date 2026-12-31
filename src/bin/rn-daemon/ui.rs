@@ -3198,7 +3198,7 @@ impl Launcher {
             date.to_string()
         };
         self.entry
-            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, 14:30 + 2h, /find")));
+            .set_placeholder_text(Some(&format!("{sample}, 9am call Ana, or 14:30 + 2h")));
     }
 
     fn update_calendar_clock(&self) {

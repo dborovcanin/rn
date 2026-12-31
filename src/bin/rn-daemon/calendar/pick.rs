@@ -271,6 +271,7 @@ impl Picker {
         let popover = gtk::Popover::builder()
             .child(&scroller)
             .has_arrow(false)
+            .position(gtk::PositionType::Top)
             .build();
         popover.add_css_class("date-list");
         popover.set_parent(&self.label);
